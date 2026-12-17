@@ -55,6 +55,10 @@ internal partial class SettingsWindow : Window
         _keyTimeout.Tick += (_, _) => StopBinding("未检测到按键，请试试菜单键或鼠标侧键。");
         try { Startup.IsChecked = LoginStartup.Enabled; }
         catch (Exception ex) { Startup.IsEnabled = false; Notify(ex.Message); }
+        Startup.Checked += MoveSwitch;
+        Startup.Unchecked += MoveSwitch;
+        AutoSend.Checked += MoveSwitch;
+        AutoSend.Unchecked += MoveSwitch;
         _initialized = true;
         RefreshHint();
         Loaded += (_, _) => RefreshDevices();
@@ -71,6 +75,16 @@ internal partial class SettingsWindow : Window
         AppList.LostKeyboardFocus += (_, _) => _binding(_capturing);
         Folder.GotKeyboardFocus += (_, _) => _binding(true);
         Folder.LostKeyboardFocus += (_, _) => _binding(_capturing);
+    }
+
+    private static void MoveSwitch(object sender, RoutedEventArgs e)
+    {
+        if (!SystemParameters.ClientAreaAnimation) return;
+        var toggle = (CheckBox)sender;
+        if (toggle.Template.FindName("Slide", toggle) is not TranslateTransform slide) return;
+        double from = slide.X + (toggle.IsChecked == true ? -18 : 18);
+        slide.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(from, 0, TimeSpan.FromMilliseconds(150))
+            { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }, FillBehavior = FillBehavior.Stop });
     }
 
     internal void Notify(string message)

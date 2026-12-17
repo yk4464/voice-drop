@@ -1,14 +1,14 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <BooleanToVisibilityConverter x:Key="VisibleWhenTrue"/>
-    <SolidColorBrush x:Key="Card" Color="#29292C"/>
-    <SolidColorBrush x:Key="Edge" Color="#39393D"/>
-    <SolidColorBrush x:Key="Well" Color="#1D1D20"/>
-    <SolidColorBrush x:Key="Ink" Color="#F2F5F8"/>
-    <SolidColorBrush x:Key="Sub" Color="#BFBEC4"/>
-    <SolidColorBrush x:Key="Accent" Color="#FF8067"/>
+    <SolidColorBrush x:Key="Card" Color="#242426"/>
+    <SolidColorBrush x:Key="Edge" Color="#343436"/>
+    <SolidColorBrush x:Key="Well" Color="#171719"/>
+    <SolidColorBrush x:Key="Ink" Color="#F5F5F5"/>
+    <SolidColorBrush x:Key="Sub" Color="#B0B0B4"/>
+    <SolidColorBrush x:Key="Accent" Color="#F3F3F4"/>
     <SolidColorBrush x:Key="Hover" Color="#343437"/>
-    <SolidColorBrush x:Key="Warn" Color="#FFCE8C"/>
+    <SolidColorBrush x:Key="Warn" Color="#E3E3E4"/>
 
     <Style TargetType="TextBlock">
         <Setter Property="VerticalAlignment" Value="Center"/>
@@ -65,7 +65,7 @@
     </Style>
     <Style x:Key="Primary" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
         <Setter Property="Background" Value="{StaticResource Accent}"/>
-        <Setter Property="Foreground" Value="#291611"/>
+        <Setter Property="Foreground" Value="#121214"/>
         <Setter Property="BorderBrush" Value="{StaticResource Accent}"/>
         <Setter Property="FontWeight" Value="SemiBold"/>
         <Setter Property="Padding" Value="20,0"/>
@@ -90,6 +90,11 @@
         <Setter Property="Width" Value="19"/>
         <Setter Property="Height" Value="19"/>
         <Setter Property="Margin" Value="0,0,11,0"/>
+    </Style>
+    <Style x:Key="SettingIcon" TargetType="Path" BasedOn="{StaticResource Outline}">
+        <Setter Property="Stroke" Value="{StaticResource Sub}"/>
+        <Setter Property="StrokeThickness" Value="1.45"/>
+        <Setter Property="Margin" Value="0,0,10,0"/>
     </Style>
     <Style x:Key="KeyCap" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
         <Setter Property="Height" Value="42"/>
@@ -120,7 +125,7 @@
     </Style>
     <Style x:Key="Navigation" TargetType="RadioButton">
         <Setter Property="Cursor" Value="Hand"/>
-        <Setter Property="Foreground" Value="#C1C0C6"/>
+        <Setter Property="Foreground" Value="#B6B6BA"/>
         <Setter Property="Margin" Value="0,0,0,6"/>
         <Setter Property="Height" Value="42"/>
         <Setter Property="FontSize" Value="15"/>
@@ -136,7 +141,7 @@
                             <Setter Property="Foreground" Value="{StaticResource Ink}"/>
                         </Trigger>
                         <Trigger Property="IsChecked" Value="True">
-                            <Setter Property="Foreground" Value="#FF9A82"/>
+                            <Setter Property="Foreground" Value="#FFFFFF"/>
                             <Setter TargetName="Surface" Property="Background" Value="Transparent"/>
                             <Setter Property="FontWeight" Value="SemiBold"/>
                         </Trigger>
@@ -172,7 +177,7 @@
                         <Trigger Property="IsChecked" Value="True">
                             <Setter Property="Foreground" Value="#FFFFFF"/>
                             <Setter Property="FontWeight" Value="SemiBold"/>
-                            <Setter TargetName="Box" Property="Background" Value="#48484F"/>
+                            <Setter TargetName="Box" Property="Background" Value="#404044"/>
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -186,12 +191,15 @@
             <Setter.Value>
                 <ControlTemplate TargetType="CheckBox">
                     <Border Width="42" Height="24" x:Name="Pill" CornerRadius="12" Background="#535359" Padding="3">
-                        <Ellipse x:Name="Thumb" Fill="#FFFFFF" Width="18" Height="18" HorizontalAlignment="Left"/>
+                        <Ellipse x:Name="Thumb" Fill="#FFFFFF" Width="18" Height="18" HorizontalAlignment="Left">
+                            <Ellipse.RenderTransform><TranslateTransform x:Name="Slide"/></Ellipse.RenderTransform>
+                        </Ellipse>
                     </Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Pill" Property="Opacity" Value=".85"/></Trigger>
                         <Trigger Property="IsChecked" Value="True">
                             <Setter TargetName="Pill" Property="Background" Value="{StaticResource Accent}"/>
+                            <Setter TargetName="Thumb" Property="Fill" Value="#18181A"/>
                             <Setter TargetName="Thumb" Property="HorizontalAlignment" Value="Right"/>
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Pill" Property="Opacity" Value=".4"/></Trigger>
@@ -202,7 +210,7 @@
     </Style>
     <Style TargetType="TextBox">
         <Setter Property="CaretBrush" Value="{StaticResource Accent}"/>
-        <Setter Property="SelectionBrush" Value="#B16D55"/>
+        <Setter Property="SelectionBrush" Value="#646469"/>
         <Setter Property="Foreground" Value="{StaticResource Ink}"/>
         <Setter Property="Background" Value="{StaticResource Well}"/>
         <Setter Property="VerticalContentAlignment" Value="Center"/>
@@ -236,7 +244,7 @@
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsSelected" Value="True">
                             <Setter Property="Foreground" Value="{StaticResource Accent}"/>
-                            <Setter TargetName="Item" Property="Background" Value="#41302C"/>
+                            <Setter TargetName="Item" Property="Background" Value="#353538"/>
                         </Trigger>
                         <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="Item" Property="Background" Value="#38383B"/></Trigger>
                     </ControlTemplate.Triggers>
@@ -257,12 +265,12 @@
                                       IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
                             <ToggleButton.Template>
                                 <ControlTemplate TargetType="ToggleButton">
-                                    <Border Background="{StaticResource Well}" CornerRadius="8" BorderBrush="#39393D" BorderThickness="1" x:Name="Box">
+                                    <Border Background="{StaticResource Well}" CornerRadius="8" BorderBrush="#343436" BorderThickness="1" x:Name="Box">
                                         <Path Data="M0,0 L4,4 L8,0" StrokeThickness="1.4" Stroke="{StaticResource Sub}" StrokeLineJoin="Round"
                                               HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,14,0"/>
                                     </Border>
                                     <ControlTemplate.Triggers>
-                                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="#998780"/></Trigger>
+                                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="#818185"/></Trigger>
                                         <Trigger Property="IsChecked" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="{StaticResource Accent}"/></Trigger>
                                     </ControlTemplate.Triggers>
                                 </ControlTemplate>

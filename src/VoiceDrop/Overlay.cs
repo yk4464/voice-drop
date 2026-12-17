@@ -12,7 +12,7 @@ internal sealed class Overlay : Window
     private nint _handle;
     private bool _animating;
 
-    public Overlay(Func<float> volume)
+    public Overlay(Func<float> volume, Action cancel, Action finish)
     {
         _volume = volume;
         Title = "VoiceDrop 录音提示";
@@ -23,33 +23,46 @@ internal sealed class Overlay : Window
         ShowActivated = false;
         AllowsTransparency = true;
         Topmost = true;
-        Focusable = IsHitTestVisible = false;
+        Focusable = false;
+        _pill.CancelRequested += cancel;
+        _pill.FinishRequested += finish;
         Width = _pill.Width;
         Height = _pill.Height;
         Content = _pill;
         SourceInitialized += (_, _) =>
         {
             _handle = new WindowInteropHelper(this).Handle;
-            var flags = GetWindowLongPtrW(_handle, -20);
-            SetWindowLongPtrW(_handle, -20, flags | 0x08000000 | 0x80 | 0x20);
             HwndSource.FromHwnd(_handle)?.AddHook(HitTest);
         };
         Closed += (_, _) => StopRefresh();
     }
 
-    private static nint HitTest(nint hwnd, int msg, nint w, nint l, ref bool handled)
+    private void SetInteractive(bool recording)
     {
-        if (msg == 0x84) { handled = true; return -1; }
+        // WS_EX_NOACTIVATE 始终保留。非录音阶段恢复 WS_EX_TRANSPARENT，跨进程也能穿透。
+        var flags = GetWindowLongPtrW(_handle, -20) | 0x08000000 | 0x80;
+        SetWindowLongPtrW(_handle, -20, recording ? flags & ~0x20 : flags | 0x20);
+    }
+
+    private nint HitTest(nint hwnd, int msg, nint w, nint l, ref bool handled)
+    {
+        if (msg == 0x84)
+        {
+            var screen = new Point((short)l, (short)(l >> 16));
+            handled = true;
+            return _pill.ContainsPointer(_pill.PointFromScreen(screen)) ? 1 : -1;
+        }
         if (msg == 0x21) { handled = true; return 3; }
         return 0;
     }
 
     public void Present(Feedback item)
     {
+        if (!IsVisible && item.Phase == Phase.Attached) return;
+        if (_handle == 0) new WindowInteropHelper(this).EnsureHandle();
+        SetInteractive(item.Phase == Phase.Recording);
         if (!IsVisible)
         {
-            if (item.Phase == Phase.Attached) return;
-            new WindowInteropHelper(this).EnsureHandle();
             Position(item.Anchor);
             Show();
             Position(item.Anchor);

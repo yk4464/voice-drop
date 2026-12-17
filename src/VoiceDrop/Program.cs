@@ -62,7 +62,7 @@ internal sealed class DesktopHost : IDisposable
     {
         _app = app;
         _controller = new TalkController(_library);
-        _overlay = new Overlay(_controller.Peak);
+        _overlay = new Overlay(_controller.Peak, _controller.Cancel, _controller.Finish);
         _controller.Changed += Feedback;
         _controller.Idle += () =>
         {
