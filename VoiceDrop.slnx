@@ -1,9 +1,11 @@
 <Solution>
   <Folder Name="/src/">
+    <Project Path="src/VoiceDrop.Audio/VoiceDrop.Audio.csproj" />
     <Project Path="src/VoiceDrop.Delivery/VoiceDrop.Delivery.csproj" />
     <Project Path="src/VoiceDrop.Input/VoiceDrop.Input.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/VoiceDrop.Audio.Tests/VoiceDrop.Audio.Tests.csproj" />
     <Project Path="tests/VoiceDrop.Probe/VoiceDrop.Probe.csproj" />
     <Project Path="tests/VoiceDrop.Input.Tests/VoiceDrop.Input.Tests.csproj" />
   </Folder>
