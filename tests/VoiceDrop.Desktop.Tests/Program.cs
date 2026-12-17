@@ -84,10 +84,25 @@ internal static class Program
                 max = Math.Max(max, pill.BodyWidth);
                 if (frame == hz / 2) widthAtHalf = pill.BodyWidth;
             }
-            Check(max > 158 && max < 164 && Math.Abs(widthAtHalf - 154) < .5, "回弹位置不稳定");
+            bool animate = SystemParameters.ClientAreaAnimation;
+            Check((animate ? max > 158 && max < 164 : max == 154) && Math.Abs(widthAtHalf - 154) < .5, "回弹位置不稳定");
             Console.WriteLine($"{hz} Hz 峰宽 {max:F1}，0.5 秒宽度 {widthAtHalf:F2}。");
-            pill.Present(Phase.Attached, "", 1);
-            for (int f = 0; f < hz / 4; f++) pill.Step(1 + (double)f / hz, 0);
+            pill.SetHovered(true);
+            for (int f = 0; f < hz / 2; f++) pill.Step(1 + (double)f / hz, 0);
+            Check(Math.Abs(pill.BodyWidth - 154) < .5 && Math.Abs(pill.BodyHeight - 36) < .5 &&
+                Math.Abs(pill.FinishOffset.X - 98) < .5, "展开时主体变形或按钮位置不稳定");
+            pill.SetHovered(false);
+            pill.Step(1.52, 0);
+            double reversing = pill.FinishOffset.X;
+            pill.SetHovered(true);
+            pill.Step(1.53, 0);
+            Check(!animate || Math.Abs(pill.FinishOffset.X - reversing) < 5, "快速移入时发生跳变");
+            pill.SetHovered(false);
+            for (int f = 0; f < hz / 2; f++) pill.Step(1.54 + (double)f / hz, 0);
+            Check(Math.Abs(pill.BodyWidth - 154) < .5 && pill.Actions.Opacity == 0 &&
+                !pill.Actions.IsHitTestVisible, "鼠标移出未恢复");
+            pill.Present(Phase.Attached, "", 2.1);
+            for (int f = 0; f < hz / 4; f++) pill.Step(2.1 + (double)f / hz, 0);
             Check(!pill.VisibleNow && !pill.InMotion, "退出动画未结束");
         }
     }
@@ -113,6 +128,9 @@ internal static class Program
         {
             double time = (double)frame / hz;
             if (frame == start - 8) pill.Present(Phase.Recording, "", time);
+            if (frame == start + 32) pill.SetHovered(true);
+            if (frame == start + 100) pill.SetHovered(false);
+            if (frame == end - 44) pill.SetHovered(true);
             if (frame == end) pill.Present(Phase.Processing, "", time);
             if (frame == end + 12) pill.Present(Phase.Attached, "", time);
             int peak = 0;
@@ -241,7 +259,11 @@ internal static class Program
         Check(!binding && saved == null, "切换面板不应隐式保存");
         Check(Element<ScrollViewer>(window, "View").ScrollableHeight <= 1, "指定应用设置需要额外滚动");
         Element<TextBox>(window, "AppList").Text = "Codex，notepad.exe";
-        Element<CheckBox>(window, "AutoSend").IsChecked = true;
+        var autoSend = Element<CheckBox>(window, "AutoSend");
+        var togglePeer = new System.Windows.Automation.Peers.CheckBoxAutomationPeer(autoSend);
+        ((System.Windows.Automation.Provider.IToggleProvider)togglePeer).Toggle();
+        await Layout(window);
+        Check(autoSend.IsChecked == true, "点击自动发送开关未切换");
         Element<ComboBox>(window, "Retention").SelectedIndex = 4;
         Element<Button>(window, "ApplyButton").RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
         Check(!window.IsVisible && saved is { Mode: TalkMode.Toggle, Format: AudioFormat.Mp3, Restricted: true,
@@ -258,14 +280,55 @@ internal static class Program
 
     private static async Task Meter(string? images, nint original)
     {
-        var overlay = new Overlay(() => 0);
+        int canceled = 0, finished = 0;
+        var pointer = new Point(-100000, -100000);
+        var overlay = new Overlay(() => .1f, () => canceled++, () => finished++, () => pointer);
+        var pill = (VoicePill)overlay.Content;
+        Point At(double x, double y = 0) => pill.PointToScreen(new Point(pill.Width / 2 + x, pill.Height / 2 + y));
         var before = WindowTarget.Foreground;
         overlay.Present(new(Phase.Recording, "正在录音", original));
         await Task.Delay(images == null ? 450 : 1240);
         Check(overlay.IsVisible && before != new System.Windows.Interop.WindowInteropHelper(overlay).Handle, "悬浮窗未出现");
         Check(WindowTarget.Foreground != new System.Windows.Interop.WindowInteropHelper(overlay).Handle, "悬浮窗抢占焦点");
         if (images != null) Capture((FrameworkElement)overlay.Content, images, "Recording", 192);
+        var hwnd = new System.Windows.Interop.WindowInteropHelper(overlay).Handle;
+        nint Hit(double x, double y = 0)
+        {
+            Point p = At(x, y);
+            return SendMessageW(hwnd, 0x84, 0, ((int)p.X & 0xffff) | ((int)p.Y << 16));
+        }
+        Check(Hit(0) == 1 && Hit(155) == -1 && SendMessageW(hwnd, 0x21, 0, 0) == 3, "悬浮窗命中或激活规则错误");
+        Check((GetWindowLongPtrW(hwnd, -20) & 0x08000020) == 0x08000000, "录音时需要可点击且不激活");
+        Check(!pill.Actions.IsHitTestVisible && Hit(98) == -1, "远离录音条时不应有隐藏按钮拦截点击");
+        pointer = At(98, -28);
+        await Task.Delay(360);
+        await Layout(overlay);
+        Check(pill.Actions.IsHitTestVisible && Hit(98, -28) == -1, "直接靠近右侧时应展开，周边空白仍可穿透");
+        Check(finished == 0 && canceled == 0, "靠近按钮不应触发录音操作");
+        pointer = At(98, -38);
+        await Task.Delay(120);
+        Check(pill.Actions.IsHitTestVisible, "在展开边界附近轻微移动不应收起");
+        pointer = At(150);
+        await Task.Delay(320);
+        Check(pill.Actions.Opacity == 0 && !pill.Actions.IsHitTestVisible, "移远后按钮未收起");
+        pointer = At(98);
+        await Task.Delay(320);
+        Check(pill.Actions.IsHitTestVisible, "直接移到完成按钮位置应展开");
+        if (images != null) Capture(pill, images, "Hover", 192);
+        foreach (var button in new[] { pill.CancelButton, pill.FinishButton })
+        {
+            double dx = button == pill.CancelButton ? -98 : 98;
+            Point center = button.TranslatePoint(new Point(button.ActualWidth / 2, button.ActualHeight / 2), pill);
+            Check(Hit(dx) == 1 && Math.Abs(center.X - pill.Width / 2 - dx) < 1 && button.IsHitTestVisible &&
+                pill.InputHitTest(center) is DependencyObject hit && button.IsAncestorOf(hit), "录音按钮位置或点击范围错误");
+        }
+        Check(Hit(-81) == 1 && Hit(81) == 1, "按钮和录音条之间不应中断悬停");
+        void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        Click(pill.FinishButton);
+        Click(pill.CancelButton);
+        Check(finished == 1 && canceled == 0, "完成后重复触发录音操作");
         overlay.Present(new(Phase.Processing, "正在整理录音", original));
+        Check(Hit(0) == -1 && (GetWindowLongPtrW(hwnd, -20) & 0x20) != 0, "处理中应恢复穿透");
         await Task.Delay(110);
         overlay.Present(new(Phase.Attached, "", original));
         await Task.Delay(380);
@@ -275,9 +338,20 @@ internal static class Program
         if (images != null) Capture((FrameworkElement)overlay.Content, images, "Copied", 192);
         await Task.Delay(1250);
         Check(!overlay.IsVisible, "悬浮窗没有自动消失");
+        overlay.Present(new(Phase.Recording, "", original));
+        pointer = At(-98);
+        await Task.Delay(350);
+        Check(pill.Actions.IsHitTestVisible && Hit(-98) == 1, "直接停在取消按钮位置应展开");
+        Click(pill.CancelButton);
+        Click(pill.FinishButton);
+        Check(finished == 1 && canceled == 1, "取消后重复触发录音操作");
+        Check(WindowTarget.Foreground != hwnd, "按钮抢占焦点");
         overlay.Close();
         Console.WriteLine($"设置渲染、切页、悬浮窗进出通过，前台窗口全程未切换={before == WindowTarget.Foreground}");
     }
+
+    [DllImport("user32.dll")] private static extern nint SendMessageW(nint hwnd, int message, nint w, nint l);
+    [DllImport("user32.dll")] private static extern nint GetWindowLongPtrW(nint hwnd, int index);
 
     private static void Capture(FrameworkElement visual, string folder, string name, int dpi = 96)
     {
@@ -308,7 +382,7 @@ internal static class Program
         await AudioEncoder.EncodeAsync(source, audio, AudioFormat.M4a, CancellationToken.None);
         var target = WindowTarget.Read(WindowTarget.Foreground);
         using var guard = new FocusGuard(target);
-        var focus = await AttachmentDelivery.CaptureAsync(target);
+        var focus = await guard.CaptureAsync();
         Check(focus is { Empty: true, HasSelection: false } && guard.Current, "请先聚焦空白 Codex 主对话框");
         await Task.Delay(700);
         Console.WriteLine($"粘贴前焦点连续={guard.Current}");

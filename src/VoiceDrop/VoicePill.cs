@@ -3,32 +3,36 @@ using System.Globalization;
 namespace VoiceDrop;
 
 /// <summary>所有坐标均为设备无关像素。录音能量取自采集线程，动画由合成器逐帧推进。</summary>
-internal sealed class VoicePill : FrameworkElement
+internal sealed partial class VoicePill : Grid
 {
     private const int Columns = 19;
     private const double Interval = .036;
+    private const double MeterWidth = 154;
+    private const double ButtonOffset = MeterWidth / 2 + 21;
     private static readonly Typeface ClockFace = new(new FontFamily("Segoe UI Variable Text, Segoe UI"),
         FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal);
     private static readonly Typeface MessageFace = new(new FontFamily("Microsoft YaHei UI, Segoe UI"),
         FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
-    private static readonly Brush White = Solid(249, 248, 247);
+    private static readonly Brush White = Solid(249, 249, 249);
     private static readonly Brush RecordDot = Solid(255, 102, 80);
     private static readonly Brush DotGlow = Solid(255, 101, 78, 35);
-    private static readonly Brush Muted = Solid(172, 170, 174);
-    private static readonly Brush Gold = Solid(255, 192, 121);
+    private static readonly Brush Muted = Solid(167, 167, 167);
+    private static readonly Brush HitArea = Solid(0, 0, 0, 1);
     private static readonly Brush Fill = Gradient();
     private static readonly Pen Rim = Stroke(Solid(255, 255, 255, 39), .75);
     private static readonly Brush[] Shadow = Enumerable.Range(1, 7)
         .Select(i => Solid(0, 0, 0, (byte)(22 - 3 * i))).ToArray();
     private static readonly Pen Tick = Stroke(White, 1.7);
     private static readonly Pen Cancel = Stroke(Muted, 1.55);
-    private static readonly Pen Warning = Stroke(Gold, 1.8);
+    private static readonly Pen Warning = Stroke(Solid(255, 192, 121), 1.8);
     private static readonly Pen Error = Stroke(RecordDot, 1.8);
     private readonly double[] _energy = new double[Columns + 1];
     private readonly double[] _heights = new double[Columns];
     private readonly double[] _velocity = new double[Columns];
     private readonly TranslateTransform _move = new();
     private readonly ScaleTransform _scale = new(1, 1);
+    private double _expansion, _expansionSpeed, _exitOpacity;
+    private bool _hovered, _submitted;
     private Phase _phase;
     private double _time, _since, _last, _meterStart, _nextSample, _hideAt;
     private double _width, _widthSpeed, _height, _heightSpeed, _target, _pop, _popSpeed, _alpha;
@@ -41,14 +45,44 @@ internal sealed class VoicePill : FrameworkElement
     public bool InMotion => _visible && (Measuring || _closing || _time - _since < .65 || _hideAt < double.MaxValue);
     public double BodyWidth => _width;
     public double BodyHeight => _height;
+    public event Action? CancelRequested;
+    public event Action? FinishRequested;
 
     public VoicePill()
     {
-        Width = 334; Height = 76;
-        IsHitTestVisible = false;
-        SnapsToDevicePixels = false;
-        UseLayoutRounding = false;
-        TextOptions.SetTextFormattingMode(this, TextFormattingMode.Ideal);
+        InitializeComponent();
+        CancelButton.Click += (_, _) => Submit(CancelRequested);
+        FinishButton.Click += (_, _) => Submit(FinishRequested);
+    }
+
+    internal void SetHovered(bool hovered) => _hovered = hovered && Measuring && !_submitted;
+
+    internal void UpdatePointer(Point p)
+    {
+        // 两侧尚未显示的按钮也能直接接近。移出时多留一点余量，避免在边缘反复开合。
+        double radius = _hovered ? 42 : 34;
+        double x = Math.Max(0, Math.Abs(p.X - Width / 2) - ButtonOffset);
+        double y = p.Y - Height / 2;
+        SetHovered(x * x + y * y <= radius * radius);
+    }
+
+    private void Submit(Action? action)
+    {
+        if (!Measuring || _submitted || !Actions.IsHitTestVisible) return;
+        _submitted = true;
+        _hovered = Actions.IsHitTestVisible = false;
+        action?.Invoke();
+    }
+
+    // 阴影和透明留白不占用下方应用的鼠标区域。展开时保留到两侧按钮的连续路径。
+    internal bool ContainsPointer(Point p)
+    {
+        if (!Measuring || _submitted || _alpha <= 0) return false;
+        double h = _hovered ? 36 : _height;
+        double w = _hovered ? 2 * ButtonOffset + h : BodyWidth;
+        double x = Math.Max(0, Math.Abs(p.X - Width / 2) / _pop - (w - h) / 2);
+        double y = (p.Y - Height / 2 - (1 - _pop) * 24) / _pop;
+        return x * x + y * y <= h * h / 4;
     }
 
     private static Brush Solid(byte r, byte g, byte b, byte a = 255)
@@ -60,7 +94,7 @@ internal sealed class VoicePill : FrameworkElement
 
     private static Brush Gradient()
     {
-        var value = new LinearGradientBrush(Color.FromArgb(246, 35, 35, 38), Color.FromArgb(246, 18, 18, 20), 90);
+        var value = new LinearGradientBrush(Color.FromArgb(251, 28, 28, 31), Color.FromArgb(251, 9, 9, 11), 90);
         value.Freeze();
         return value;
     }
@@ -76,6 +110,7 @@ internal sealed class VoicePill : FrameworkElement
     {
         _time = _since = _last = now;
         _hideAt = double.MaxValue;
+        _hovered = _submitted = Actions.IsHitTestVisible = false;
         if (phase == Phase.Attached)
         {
             ClosePill();
@@ -85,7 +120,8 @@ internal sealed class VoicePill : FrameworkElement
         bool wasMeter = _meter && _visible;
         if (!_visible)
         {
-            _width = 28; _height = 24; _pop = .72;
+            _width = 36; _height = 24; _pop = .91;
+            _expansion = _expansionSpeed = 0;
             _widthSpeed = _heightSpeed = _popSpeed = _alpha = 0;
         }
         _visible = true;
@@ -102,7 +138,7 @@ internal sealed class VoicePill : FrameworkElement
                 _second = -1;
                 UpdateClock();
             }
-            _target = phase == Phase.Recording ? 154 : 124;
+            _target = phase == Phase.Recording ? MeterWidth : 124;
         }
         else
         {
@@ -121,7 +157,7 @@ internal sealed class VoicePill : FrameworkElement
     private FormattedText Text(string content, bool clock)
     {
         var text = new FormattedText(content, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight,
-            clock ? ClockFace : MessageFace, clock ? 12 : 12.5, White, VisualTreeHelper.GetDpi(this).PixelsPerDip);
+            clock ? ClockFace : MessageFace, 13, White, VisualTreeHelper.GetDpi(this).PixelsPerDip);
         if (!clock)
         {
             text.MaxTextWidth = Math.Min(246, Math.Ceiling(text.WidthIncludingTrailingWhitespace + 1));
@@ -142,6 +178,8 @@ internal sealed class VoicePill : FrameworkElement
     private void ClosePill()
     {
         _closing = true;
+        _exitOpacity = _alpha;
+        _hovered = Actions.IsHitTestVisible = false;
         _since = _time;
         _hideAt = double.MaxValue;
         _target = 34;
@@ -166,16 +204,35 @@ internal sealed class VoicePill : FrameworkElement
         _time = _last = seconds;
         if (_time >= _hideAt) ClosePill();
         double age = _time - _since;
-        if (_closing && age >= .21)
+        bool animate = SystemParameters.ClientAreaAnimation;
+        if (_closing && age >= (animate ? .19 : .1))
         {
             _visible = false;
+            Actions.Opacity = 0;
             InvalidateVisual();
             return;
         }
-        Spring(ref _width, ref _widthSpeed, _target, dt, _closing ? 27 : 23, _closing ? .92 : .69);
-        Spring(ref _height, ref _heightSpeed, _closing ? 20 : 34, dt, 28, .63);
-        Spring(ref _pop, ref _popSpeed, _closing ? .74 : 1, dt, 25, .64);
-        _alpha = _closing ? 1 - Ease((age - .035) / .175) : Math.Min(1, _alpha + dt / .084);
+        double height = Measuring ? 36 : 34;
+        if (animate)
+        {
+            Spring(ref _width, ref _widthSpeed, _target, dt, _closing ? 32 : 26, _closing ? .9 : .66);
+            Spring(ref _height, ref _heightSpeed, _closing ? 20 : height, dt, 32, .61);
+            Spring(ref _pop, ref _popSpeed, _closing ? .9 : 1, dt, 28, .6);
+            Spring(ref _expansion, ref _expansionSpeed, _hovered ? 1 : 0, dt, _hovered ? 29 : 36, _hovered ? .64 : .84);
+        }
+        else
+        {
+            if (!_closing) { _width = _target; _height = height; }
+            _expansion = _hovered ? 1 : 0;
+            _pop = 1;
+            _widthSpeed = _heightSpeed = _popSpeed = _expansionSpeed = 0;
+        }
+        _alpha = _closing ? _exitOpacity * (1 - Ease(age / (animate ? .19 : .1))) : Math.Min(1, _alpha + dt / .084);
+        double reveal = Ease((_expansion - .14) / .76) * Ease((_width - 128) / 24);
+        Actions.Opacity = reveal * _alpha;
+        Actions.IsHitTestVisible = _hovered && reveal > .65;
+        FinishOffset.X = animate ? ButtonOffset - 15 * (1 - _expansion) : ButtonOffset;
+        CancelOffset.X = -FinishOffset.X;
         if (_meter)
         {
             if (Measuring)
@@ -193,10 +250,10 @@ internal sealed class VoicePill : FrameworkElement
             double fraction = Ease(1 - (_nextSample - _time) / Interval);
             for (int i = 0; i < Columns; i++)
             {
-                double shape = .60 + .40 * Math.Sin((i + .5) * Math.PI / Columns);
+                double shape = .78 + .22 * Math.Sin((i + .5) * Math.PI / Columns);
                 double level = _energy[i] + (_energy[i + 1] - _energy[i]) * fraction;
                 double target = Measuring ? shape * level : 0;
-                Spring(ref _heights[i], ref _velocity[i], target, dt, 80, .74);
+                Spring(ref _heights[i], ref _velocity[i], target, dt, 65, .72);
             }
         }
         InvalidateVisual();
@@ -211,13 +268,16 @@ internal sealed class VoicePill : FrameworkElement
     protected override void OnRender(DrawingContext dc)
     {
         if (!_visible || _alpha <= 0) return;
-        double width = Math.Clamp(_width, 24, 308), h = Math.Clamp(_height, 18, 38);
+        double width = Math.Clamp(_width, 24, 308), h = Math.Clamp(_height, 18, 48);
         _move.X = Width / 2;
         _move.Y = Height / 2 + (1 - _pop) * 24;
         _scale.ScaleX = _scale.ScaleY = _pop;
         dc.PushTransform(_move);
         dc.PushTransform(_scale);
         dc.PushOpacity(_alpha);
+        // Windows 分层窗口会跳过完全透明的像素，圆钮和主体之间需要可命中的窄缝。
+        if (_hovered)
+            dc.DrawRoundedRectangle(HitArea, null, new Rect(-ButtonOffset - 18, -18, 2 * ButtonOffset + 36, 36), 18, 18);
         var rect = new Rect(-width / 2, -h / 2, width, h);
         for (int i = 0; i < Shadow.Length; i++)
         {
@@ -241,7 +301,7 @@ internal sealed class VoicePill : FrameworkElement
             double gap = Math.Max(0, (width - 85) / (Columns - 1));
             for (int i = 0; i < Columns; i++)
             {
-                double height = 2.15 + 15.5 * Math.Max(0, _heights[i]) * open;
+                double height = 2.35 + 19.5 * Math.Max(0, _heights[i]) * open;
                 double x = start + gap * i;
                 if (gap < 1 && i > 0) break;
                 double edge = Math.Min(i, Columns - i - 1);

@@ -1,5 +1,6 @@
 using System.Windows.Input;
 using System.Windows.Media.Animation;
+using System.Windows.Media.Imaging;
 using Microsoft.Win32;
 using System.Windows.Interop;
 using System.Runtime.InteropServices;
@@ -37,6 +38,8 @@ internal partial class SettingsWindow : Window
         _busy = busy ?? (() => false);
         _hotkey = settings.Hotkey;
         InitializeComponent();
+        // Window.Icon 默认取 ICO 的首帧，放大到侧栏尺寸会发虚。
+        AppIcon.Source = ((BitmapFrame)Icon).Decoder!.Frames.MaxBy(frame => frame.PixelWidth);
         MaxHeight = Math.Max(MinHeight, SystemParameters.WorkArea.Height - 16);
         Height = Math.Min(Height, MaxHeight);
         KeyName.Text = _hotkey.DisplayName;
@@ -45,17 +48,19 @@ internal partial class SettingsWindow : Window
         AutoSend.IsChecked = settings.AutoSend;
         (settings.Restricted ? Restricted : Everywhere).IsChecked = true;
         AppList.Text = string.Join(", ", settings.AllowedApps);
-        Retention.ItemsSource = Days.Select(x => x == 0 ? "不自动清理" : $"保留 {x} 天").ToArray();
+        Retention.ItemsSource = Days.Select(x => x == 0 ? "不自动清理" : $"{x} 天").ToArray();
         Retention.SelectedIndex = Array.IndexOf(Days, settings.KeepDays);
         Folder.Text = settings.Folder;
         RecordTab.IsChecked = true;
-        _keyTimeout.Tick += (_, _) => StopBinding("未收到按键信号。若刚按了 Fn，键盘可能只在内部使用它，可试菜单键或鼠标侧键。");
+        _keyTimeout.Tick += (_, _) => StopBinding("未检测到按键，请试试菜单键或鼠标侧键。");
         try { Startup.IsChecked = LoginStartup.Enabled; }
         catch (Exception ex) { Startup.IsEnabled = false; Notify(ex.Message); }
+        Startup.Checked += MoveSwitch;
+        Startup.Unchecked += MoveSwitch;
+        AutoSend.Checked += MoveSwitch;
+        AutoSend.Unchecked += MoveSwitch;
         _initialized = true;
         RefreshHint();
-        RefreshScope();
-        UpdateStatus();
         Loaded += (_, _) => RefreshDevices();
         Closed += (_, _) => { _keyTimeout.Stop(); StopBinding(); };
         SourceInitialized += (_, _) =>
@@ -72,10 +77,14 @@ internal partial class SettingsWindow : Window
         Folder.LostKeyboardFocus += (_, _) => _binding(_capturing);
     }
 
-    private void UpdateStatus()
+    private static void MoveSwitch(object sender, RoutedEventArgs e)
     {
-        Status.Foreground = (Brush)FindResource("Sub");
-        Status.Text = "关闭窗口后仍在托盘运行";
+        if (!SystemParameters.ClientAreaAnimation) return;
+        var toggle = (CheckBox)sender;
+        if (toggle.Template.FindName("Slide", toggle) is not TranslateTransform slide) return;
+        double from = slide.X + (toggle.IsChecked == true ? -18 : 18);
+        slide.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(from, 0, TimeSpan.FromMilliseconds(150))
+            { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }, FillBehavior = FillBehavior.Stop });
     }
 
     internal void Notify(string message)
@@ -86,11 +95,9 @@ internal partial class SettingsWindow : Window
 
     private void RefreshHint()
     {
-        if (!_initialized || _capturing) return;
-        string press = Hold.IsChecked == true ? "松开结束" : "再按一次结束";
-        KeyHint.Text = _hotkey.AffectsTyping ? "这个快捷键会占用原有按键功能，建议限定生效范围。" :
-            $"{press}，按 Esc 取消";
-        KeyHint.Foreground = (Brush)FindResource(_hotkey.AffectsTyping ? "Warn" : "Sub");
+        KeyHint.Visibility = _hotkey.AffectsTyping ? Visibility.Visible : Visibility.Collapsed;
+        KeyHint.Text = "此键会影响输入，建议限定生效范围。";
+        KeyHint.Foreground = (Brush)FindResource("Warn");
     }
 
     private void SwitchTab(object sender, RoutedEventArgs e)
@@ -100,17 +107,21 @@ internal partial class SettingsWindow : Window
         DeliveryPanel.Visibility = sender == DeliveryTab ? Visibility.Visible : Visibility.Collapsed;
         HistoryPanel.Visibility = sender == HistoryTab ? Visibility.Visible : Visibility.Collapsed;
         Heading.Text = sender == HistoryTab ? "最近录音" : sender == DeliveryTab ? "发送与存储" : "录音设置";
-        double offset = sender == HistoryTab ? 90 : sender == DeliveryTab ? 45 : 0;
+        var easing = new CubicEase { EasingMode = EasingMode.EaseOut };
+        double current = NavOffset.Y;
+        NavOffset.BeginAnimation(TranslateTransform.YProperty, null);
+        NavOffset.Y = ((RadioButton)sender).TranslatePoint(new Point(), (UIElement)NavHighlight.Parent).Y;
         if (_initialized && SystemParameters.ClientAreaAnimation)
         {
-            var easing = new CubicEase { EasingMode = EasingMode.EaseOut };
             NavOffset.BeginAnimation(TranslateTransform.YProperty,
-                new DoubleAnimation(NavOffset.Y, offset, TimeSpan.FromMilliseconds(185)) { EasingFunction = easing });
+                new DoubleAnimation(current, NavOffset.Y, TimeSpan.FromMilliseconds(180)) { EasingFunction = easing, FillBehavior = FillBehavior.Stop });
             PageOffset.BeginAnimation(TranslateTransform.YProperty,
-                new DoubleAnimation(5, 0, TimeSpan.FromMilliseconds(180)) { EasingFunction = easing });
-            Page.BeginAnimation(OpacityProperty, new DoubleAnimation(.5, 1, TimeSpan.FromMilliseconds(150)));
+                new DoubleAnimation(4, 0, TimeSpan.FromMilliseconds(150)) { EasingFunction = easing, FillBehavior = FillBehavior.Stop });
         }
-        else NavOffset.Y = offset;
+        else PageOffset.BeginAnimation(TranslateTransform.YProperty, null);
+        if (_initialized)
+            Page.BeginAnimation(OpacityProperty, new DoubleAnimation(.72, 1, TimeSpan.FromMilliseconds(125))
+                { EasingFunction = easing, FillBehavior = FillBehavior.Stop });
         if (sender == HistoryTab) RefreshHistory();
         View.ScrollToTop();
     }
@@ -118,55 +129,20 @@ internal partial class SettingsWindow : Window
     internal void RefreshHistory()
     {
         if (HistoryTab.IsChecked != true) return;
-        HistoryList.Children.Clear();
-        var entries = _library.Items.Where(c => _library.AvailablePath(c) != null)
-            .OrderByDescending(c => c.Pending).ThenByDescending(c => c.CreatedUtc).Take(80).ToArray();
+        var entries = _library.Items.Select(clip => new { Clip = clip, FilePath = _library.AvailablePath(clip) })
+            .Where(entry => entry.FilePath != null)
+            .OrderByDescending(entry => entry.Clip.Pending).ThenByDescending(entry => entry.Clip.CreatedUtc)
+            .Take(80)
+            .Select(entry => new { entry.Clip, entry.FilePath, Format = Path.GetExtension(entry.FilePath!).TrimStart('.').ToUpperInvariant() })
+            .ToArray();
         Empty.Visibility = entries.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-        foreach (var clip in entries)
-        {
-            string path = _library.AvailablePath(clip)!;
-            var copy = new Button
-            {
-                Content = clip.Pending ? "重试复制" : "复制文件",
-                HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center
-            };
-            copy.Click += (_, _) =>
-            {
-                if (_busy()) { Notify("请先结束正在进行的录音或处理。"); return; }
-                _copy(clip);
-            };
-            var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 100, 0) };
-            text.Children.Add(new TextBlock
-            {
-                Text = clip.Label + "     " + Path.GetExtension(path)[1..].ToUpperInvariant(),
-                Foreground = (Brush)FindResource(clip.Pending ? "Warn" : "Ink")
-            });
-            text.Children.Add(new TextBlock
-            {
-                Text = Path.GetFileName(path), FontSize = 12, Foreground = (Brush)FindResource("Sub"),
-                TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = path, Margin = new Thickness(0, 4, 0, 0)
-            });
-            var row = new Grid { Height = 70 };
-            row.Children.Add(text);
-            row.Children.Add(copy);
-            HistoryList.Children.Add(new Border { Style = (Style)FindResource("Section"), Child = row, Margin = new Thickness(0, 0, 0, 9) });
-        }
+        HistoryList.ItemsSource = entries;
     }
 
-    private void ModeChanged(object sender, RoutedEventArgs e) => RefreshHint();
-    private void FormatChanged(object sender, RoutedEventArgs e)
+    private void CopyClip(object sender, RoutedEventArgs e)
     {
-        FormatHint.Text = sender == Wav ? "无损  ·  约 5.8 MB / 分钟" :
-            sender == Mp3 ? "128 kbps  ·  约 960 KB / 分钟" : "96 kbps  ·  约 720 KB / 分钟";
-    }
-    private void ScopeChanged(object sender, RoutedEventArgs e) { if (_initialized) RefreshScope(); }
-
-    private void RefreshScope()
-    {
-        bool restricted = Restricted.IsChecked == true;
-        AppList.Visibility = restricted ? Visibility.Visible : Visibility.Collapsed;
-        ScopeHint.Text = restricted ? "填 Codex 或程序名，用逗号分隔，例如 Codex, notepad.exe。"
-            : "聚焦 Codex 对话框时自动附加，其他位置只复制录音文件。";
+        if (_busy()) { Notify("请先结束正在进行的录音或处理。"); return; }
+        _copy((Clip)((Button)sender).Tag);
     }
 
     internal void BeginBinding()
@@ -177,7 +153,8 @@ internal partial class SettingsWindow : Window
         _modifier = 0;
         KeyName.Text = "请按键…";
         KeyHint.Foreground = (Brush)FindResource("Accent");
-        KeyHint.Text = "请按下单键、组合键或鼠标侧键。按 Esc 放弃。";
+        KeyHint.Visibility = Visibility.Visible;
+        KeyHint.Text = "支持组合键和鼠标侧键，按 Esc 取消。";
         _keyTimeout.Stop();
         _keyTimeout.Start();
         BindButton.Focus();
@@ -199,6 +176,7 @@ internal partial class SettingsWindow : Window
         RefreshHint();
         if (warning != null)
         {
+            KeyHint.Visibility = Visibility.Visible;
             KeyHint.Text = warning;
             KeyHint.Foreground = (Brush)FindResource("Warn");
         }

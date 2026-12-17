@@ -7,14 +7,16 @@ namespace VoiceDrop;
 internal sealed class Overlay : Window
 {
     private readonly Func<float> _volume;
+    private readonly Func<Point> _screenPointer;
     private readonly VoicePill _pill = new();
     private readonly Stopwatch _time = Stopwatch.StartNew();
     private nint _handle;
     private bool _animating;
 
-    public Overlay(Func<float> volume)
+    public Overlay(Func<float> volume, Action cancel, Action finish, Func<Point>? screenPointer = null)
     {
         _volume = volume;
+        _screenPointer = screenPointer ?? ReadPointer;
         Title = "VoiceDrop 录音提示";
         Background = Brushes.Transparent;
         WindowStyle = WindowStyle.None;
@@ -23,33 +25,46 @@ internal sealed class Overlay : Window
         ShowActivated = false;
         AllowsTransparency = true;
         Topmost = true;
-        Focusable = IsHitTestVisible = false;
+        Focusable = false;
+        _pill.CancelRequested += cancel;
+        _pill.FinishRequested += finish;
         Width = _pill.Width;
         Height = _pill.Height;
         Content = _pill;
         SourceInitialized += (_, _) =>
         {
             _handle = new WindowInteropHelper(this).Handle;
-            var flags = GetWindowLongPtrW(_handle, -20);
-            SetWindowLongPtrW(_handle, -20, flags | 0x08000000 | 0x80 | 0x20);
             HwndSource.FromHwnd(_handle)?.AddHook(HitTest);
         };
         Closed += (_, _) => StopRefresh();
     }
 
-    private static nint HitTest(nint hwnd, int msg, nint w, nint l, ref bool handled)
+    private void SetInteractive(bool recording)
     {
-        if (msg == 0x84) { handled = true; return -1; }
+        // WS_EX_NOACTIVATE 始终保留。非录音阶段恢复 WS_EX_TRANSPARENT，跨进程也能穿透。
+        var flags = GetWindowLongPtrW(_handle, -20) | 0x08000000 | 0x80;
+        SetWindowLongPtrW(_handle, -20, recording ? flags & ~0x20 : flags | 0x20);
+    }
+
+    private nint HitTest(nint hwnd, int msg, nint w, nint l, ref bool handled)
+    {
+        if (msg == 0x84)
+        {
+            var screen = new Point((short)l, (short)(l >> 16));
+            handled = true;
+            return _pill.ContainsPointer(_pill.PointFromScreen(screen)) ? 1 : -1;
+        }
         if (msg == 0x21) { handled = true; return 3; }
         return 0;
     }
 
     public void Present(Feedback item)
     {
+        if (!IsVisible && item.Phase == Phase.Attached) return;
+        if (_handle == 0) new WindowInteropHelper(this).EnsureHandle();
+        SetInteractive(item.Phase == Phase.Recording);
         if (!IsVisible)
         {
-            if (item.Phase == Phase.Attached) return;
-            new WindowInteropHelper(this).EnsureHandle();
             Position(item.Anchor);
             Show();
             Position(item.Anchor);
@@ -60,8 +75,16 @@ internal sealed class Overlay : Window
         CompositionTarget.Rendering += RenderFrame;
     }
 
+    private static Point ReadPointer()
+    {
+        var p = System.Windows.Forms.Cursor.Position;
+        return new Point(p.X, p.Y);
+    }
+
     private void RenderFrame(object? sender, EventArgs e)
     {
+        // 透明区不产生 MouseEnter。只在录音帧读取屏幕坐标，不扩大窗口的点击范围。
+        if (_pill.Measuring) _pill.UpdatePointer(_pill.PointFromScreen(_screenPointer()));
         _pill.Step(_time.Elapsed.TotalSeconds, _pill.Measuring ? _volume() : 0);
         if (!_pill.InMotion) StopRefresh();
         if (!_pill.VisibleNow) Hide();
