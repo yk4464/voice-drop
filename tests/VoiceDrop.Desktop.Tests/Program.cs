@@ -308,7 +308,7 @@ internal static class Program
         await AudioEncoder.EncodeAsync(source, audio, AudioFormat.M4a, CancellationToken.None);
         var target = WindowTarget.Read(WindowTarget.Foreground);
         using var guard = new FocusGuard(target);
-        var focus = await AttachmentDelivery.CaptureAsync(target);
+        var focus = await guard.CaptureAsync();
         Check(focus is { Empty: true, HasSelection: false } && guard.Current, "请先聚焦空白 Codex 主对话框");
         await Task.Delay(700);
         Console.WriteLine($"粘贴前焦点连续={guard.Current}");

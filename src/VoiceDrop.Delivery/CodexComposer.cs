@@ -7,6 +7,7 @@ namespace VoiceDrop.Delivery;
 
 public sealed record ComposerFocus(WindowTarget Window, string EditorId, string BodyId, bool Empty, bool HasSelection)
 {
+    public bool Recovered { get; init; }
     public bool Matches(ComposerFocus? other) => other != null && Window == other.Window
         && EditorId == other.EditorId && BodyId == other.BodyId;
 }
@@ -26,17 +27,31 @@ public static class CodexComposer
     internal static Observation? Read(WindowTarget window, string? fileName)
     {
         if (!window.IsCurrent || !window.IsCodex) return null;
+        var first = ReadOnce(window, fileName, out bool retry);
+        if (!retry) return first;
+
+        // Chromium 刷新控件树时，旧节点可能在枚举中途失效。只重读一次，不重试粘贴或发送。
+        Thread.Sleep(60);
+        if (!window.IsCurrent) return null;
+        var second = ReadOnce(window, fileName, out _);
+        return second == null ? null : second with { Focus = second.Focus with { Recovered = true } };
+    }
+
+    private static Observation? ReadOnce(WindowTarget window, string? fileName, out bool retry)
+    {
+        retry = false;
         try
         {
             var editor = AutomationElement.FocusedElement;
-            if (editor is null) return null;
+            if (editor is null) { retry = true; return null; }
             var e = editor.Current;
             if (e.ProcessId != window.ProcessId || e.ControlType != ControlType.Edit || !e.HasKeyboardFocus
                 || e.IsPassword || !e.IsEnabled || e.IsOffscreen || e.FrameworkId != "Chrome"
                 || !e.ClassName.Split(' ').Contains("ProseMirror")) return null;
             var walker = TreeWalker.RawViewWalker;
             var body = walker.GetParent(editor);
-            if (body == null || !body.Current.ClassName.Contains("ComposerLayoutBody-", StringComparison.Ordinal)) return null;
+            if (body == null) { retry = true; return null; }
+            if (!body.Current.ClassName.Contains("ComposerLayoutBody-", StringComparison.Ordinal)) return null;
             if (!editor.TryGetCurrentPattern(ValuePattern.Pattern, out var value) ||
                 value is not ValuePattern v || v.Current.IsReadOnly) return null;
             bool empty = string.IsNullOrWhiteSpace(v.Current.Value);
@@ -92,6 +107,7 @@ public static class CodexComposer
             or System.ComponentModel.Win32Exception or UnauthorizedAccessException or NotSupportedException)
         {
             Debug.WriteLine(ex.Message);
+            retry = ex is ElementNotAvailableException or InvalidOperationException or COMException;
             return null;
         }
     }

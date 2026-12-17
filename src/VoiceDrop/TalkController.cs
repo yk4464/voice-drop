@@ -90,7 +90,7 @@ internal sealed class TalkController(RecordingLibrary library) : IDisposable
         var started = Stopwatch.StartNew();
         var target = WindowTarget.Read(_anchor);
         using var guard = new FocusGuard(target);
-        var focusTask = AttachmentDelivery.CaptureAsync(target);
+        var focusTask = guard.CaptureAsync();
         Clip? clip = null;
         string? source = null;
         try
