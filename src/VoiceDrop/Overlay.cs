@@ -7,14 +7,16 @@ namespace VoiceDrop;
 internal sealed class Overlay : Window
 {
     private readonly Func<float> _volume;
+    private readonly Func<Point> _screenPointer;
     private readonly VoicePill _pill = new();
     private readonly Stopwatch _time = Stopwatch.StartNew();
     private nint _handle;
     private bool _animating;
 
-    public Overlay(Func<float> volume, Action cancel, Action finish)
+    public Overlay(Func<float> volume, Action cancel, Action finish, Func<Point>? screenPointer = null)
     {
         _volume = volume;
+        _screenPointer = screenPointer ?? ReadPointer;
         Title = "VoiceDrop 录音提示";
         Background = Brushes.Transparent;
         WindowStyle = WindowStyle.None;
@@ -73,8 +75,16 @@ internal sealed class Overlay : Window
         CompositionTarget.Rendering += RenderFrame;
     }
 
+    private static Point ReadPointer()
+    {
+        var p = System.Windows.Forms.Cursor.Position;
+        return new Point(p.X, p.Y);
+    }
+
     private void RenderFrame(object? sender, EventArgs e)
     {
+        // 透明区不产生 MouseEnter。只在录音帧读取屏幕坐标，不扩大窗口的点击范围。
+        if (_pill.Measuring) _pill.UpdatePointer(_pill.PointFromScreen(_screenPointer()));
         _pill.Step(_time.Elapsed.TotalSeconds, _pill.Measuring ? _volume() : 0);
         if (!_pill.InMotion) StopRefresh();
         if (!_pill.VisibleNow) Hide();

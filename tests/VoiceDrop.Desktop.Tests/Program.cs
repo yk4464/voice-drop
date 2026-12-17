@@ -281,8 +281,10 @@ internal static class Program
     private static async Task Meter(string? images, nint original)
     {
         int canceled = 0, finished = 0;
-        var overlay = new Overlay(() => .1f, () => canceled++, () => finished++);
+        var pointer = new Point(-100000, -100000);
+        var overlay = new Overlay(() => .1f, () => canceled++, () => finished++, () => pointer);
         var pill = (VoicePill)overlay.Content;
+        Point At(double x, double y = 0) => pill.PointToScreen(new Point(pill.Width / 2 + x, pill.Height / 2 + y));
         var before = WindowTarget.Foreground;
         overlay.Present(new(Phase.Recording, "正在录音", original));
         await Task.Delay(images == null ? 450 : 1240);
@@ -290,16 +292,28 @@ internal static class Program
         Check(WindowTarget.Foreground != new System.Windows.Interop.WindowInteropHelper(overlay).Handle, "悬浮窗抢占焦点");
         if (images != null) Capture((FrameworkElement)overlay.Content, images, "Recording", 192);
         var hwnd = new System.Windows.Interop.WindowInteropHelper(overlay).Handle;
-        nint Hit(double x)
+        nint Hit(double x, double y = 0)
         {
-            Point p = pill.PointToScreen(new Point(pill.Width / 2 + x, pill.Height / 2));
+            Point p = At(x, y);
             return SendMessageW(hwnd, 0x84, 0, ((int)p.X & 0xffff) | ((int)p.Y << 16));
         }
         Check(Hit(0) == 1 && Hit(155) == -1 && SendMessageW(hwnd, 0x21, 0, 0) == 3, "悬浮窗命中或激活规则错误");
         Check((GetWindowLongPtrW(hwnd, -20) & 0x08000020) == 0x08000000, "录音时需要可点击且不激活");
-        pill.SetHovered(true);
+        Check(!pill.Actions.IsHitTestVisible && Hit(98) == -1, "远离录音条时不应有隐藏按钮拦截点击");
+        pointer = At(98, -28);
         await Task.Delay(360);
         await Layout(overlay);
+        Check(pill.Actions.IsHitTestVisible && Hit(98, -28) == -1, "直接靠近右侧时应展开，周边空白仍可穿透");
+        Check(finished == 0 && canceled == 0, "靠近按钮不应触发录音操作");
+        pointer = At(98, -38);
+        await Task.Delay(120);
+        Check(pill.Actions.IsHitTestVisible, "在展开边界附近轻微移动不应收起");
+        pointer = At(150);
+        await Task.Delay(320);
+        Check(pill.Actions.Opacity == 0 && !pill.Actions.IsHitTestVisible, "移远后按钮未收起");
+        pointer = At(98);
+        await Task.Delay(320);
+        Check(pill.Actions.IsHitTestVisible, "直接移到完成按钮位置应展开");
         if (images != null) Capture(pill, images, "Hover", 192);
         foreach (var button in new[] { pill.CancelButton, pill.FinishButton })
         {
@@ -325,8 +339,9 @@ internal static class Program
         await Task.Delay(1250);
         Check(!overlay.IsVisible, "悬浮窗没有自动消失");
         overlay.Present(new(Phase.Recording, "", original));
-        pill.SetHovered(true);
+        pointer = At(-98);
         await Task.Delay(350);
+        Check(pill.Actions.IsHitTestVisible && Hit(-98) == 1, "直接停在取消按钮位置应展开");
         Click(pill.CancelButton);
         Click(pill.FinishButton);
         Check(finished == 1 && canceled == 1, "取消后重复触发录音操作");

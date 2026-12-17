@@ -114,9 +114,9 @@
                                     <Border Style="{StaticResource SegmentGroup}">
                                         <UniformGrid Columns="2">
                                             <RadioButton x:Name="Hold" Content="按住说话" Style="{StaticResource Segment}"
-                                                         ToolTip="松开快捷键结束，按 Esc 取消。鼠标移到录音条上也可取消或完成。"/>
+                                                         ToolTip="松开快捷键结束，按 Esc 取消。鼠标靠近录音条可点击左侧取消或右侧完成。"/>
                                             <RadioButton x:Name="Toggle" Content="单击切换" Style="{StaticResource Segment}"
-                                                         ToolTip="再按一次快捷键结束，按 Esc 取消。鼠标移到录音条上也可取消或完成。"/>
+                                                         ToolTip="再按一次快捷键结束，按 Esc 取消。鼠标靠近录音条可点击左侧取消或右侧完成。"/>
                                         </UniformGrid>
                                     </Border>
                                 </Grid>

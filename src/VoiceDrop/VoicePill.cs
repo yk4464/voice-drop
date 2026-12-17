@@ -49,13 +49,20 @@ internal sealed partial class VoicePill : Grid
     public VoicePill()
     {
         InitializeComponent();
-        MouseEnter += (_, _) => SetHovered(true);
-        MouseLeave += (_, _) => SetHovered(false);
         CancelButton.Click += (_, _) => Submit(CancelRequested);
         FinishButton.Click += (_, _) => Submit(FinishRequested);
     }
 
     internal void SetHovered(bool hovered) => _hovered = hovered && Measuring && !_submitted;
+
+    internal void UpdatePointer(Point p)
+    {
+        // 两侧尚未显示的按钮也能直接接近。移出时多留一点余量，避免在边缘反复开合。
+        double radius = _hovered ? 42 : 34;
+        double x = Math.Max(0, Math.Abs(p.X - Width / 2) - ButtonOffset);
+        double y = p.Y - Height / 2;
+        SetHovered(x * x + y * y <= radius * radius);
+    }
 
     private void Submit(Action? action)
     {
@@ -130,7 +137,6 @@ internal sealed partial class VoicePill : Grid
                 UpdateClock();
             }
             _target = phase == Phase.Recording ? MeterWidth : 124;
-            SetHovered(IsMouseOver);
         }
         else
         {
