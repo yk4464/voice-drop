@@ -14,7 +14,7 @@ public sealed record ComposerFocus(WindowTarget Window, string EditorId, string 
 internal sealed record Observation(ComposerFocus Focus, bool NameFound, bool RemoveFound,
     bool Busy, bool Failed, bool OtherAttachments, AutomationElement? SendButton, AutomationElement? RemoveButton)
 {
-    public bool Confirmed => RemoveFound && !Busy && !Failed;
+    public bool Confirmed => NameFound && RemoveFound && !Busy && !Failed;
 }
 
 public static class CodexComposer

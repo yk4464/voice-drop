@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 
 namespace VoiceDrop;
 
-internal enum Phase { Starting, Recording, Processing, Success, Cancel, Warning, Error }
+internal enum Phase { Starting, Recording, Processing, Attached, Success, Cancel, Warning, Error }
 internal readonly record struct Feedback(Phase Phase, string Message, nint Anchor);
 
 internal sealed class TalkController(RecordingLibrary library) : IDisposable
@@ -147,7 +147,14 @@ internal sealed class TalkController(RecordingLibrary library) : IDisposable
                 () => guard.Current && !_interrupted, cancellation: token);
             bool success = result.Status is DeliveryStatus.Copied or DeliveryStatus.Attached or DeliveryStatus.Submitted;
             if (success) library.Complete(clip);
-            Show(success ? Phase.Success : Phase.Warning, result.Message);
+            var phase = result.Status switch
+            {
+                DeliveryStatus.Attached when _settings.AutoSend => Phase.Warning,
+                DeliveryStatus.Attached or DeliveryStatus.Submitted => Phase.Attached,
+                DeliveryStatus.Copied => Phase.Success,
+                _ => Phase.Warning
+            };
+            Show(phase, result.Message);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {

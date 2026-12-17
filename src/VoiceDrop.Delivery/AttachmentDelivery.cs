@@ -76,9 +76,11 @@ public static class AttachmentDelivery
                 stable = current.Confirmed ? stable + 1 : 0;
                 if (stable < 2) continue;
                 restored = Restore(clip);
-                if (!autoSend || !original.Empty || !before.Focus.Empty || !current.Focus.Empty
-                    || current.OtherAttachments || current.SendButton == null || !Safe())
+                if (!autoSend)
                     return new(DeliveryStatus.Attached, "附件已就绪", restored);
+                if (!original.Empty || !before.Focus.Empty || !current.Focus.Empty || current.OtherAttachments
+                    || current.SendButton == null || !Safe())
+                    return new(DeliveryStatus.Attached, "请手动发送", restored);
 
                 return await TrySubmit(original, name, restored, Safe, cancellation);
             }

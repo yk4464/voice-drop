@@ -1,8 +1,6 @@
 using System.Diagnostics;
 using Drawing = System.Drawing;
 using Forms = System.Windows.Forms;
-using System.Windows.Interop;
-using Microsoft.Win32;
 
 namespace VoiceDrop;
 
@@ -43,7 +41,12 @@ internal sealed class DesktopHost : IDisposable
     private readonly TalkController _controller;
     private readonly Overlay _overlay;
     private readonly Forms.NotifyIcon _tray;
-    private readonly Forms.ContextMenuStrip _menu = new();
+    private readonly Forms.ContextMenuStrip _menu = new()
+    {
+        ShowImageMargin = false, ShowCheckMargin = false, Renderer = new TrayRenderer(),
+        BackColor = Drawing.Color.FromArgb(34,34,38), ForeColor = Drawing.Color.FromArgb(245,244,243),
+        Padding = new Forms.Padding(5, 5, 5, 5)
+    };
     private readonly Drawing.Icon _icon;
     private readonly RegisteredWaitHandle _activation;
     private readonly DispatcherTimer _cleanup = new() { Interval = TimeSpan.FromHours(6) };
@@ -72,7 +75,11 @@ internal sealed class DesktopHost : IDisposable
             _icon = (Drawing.Icon)icon.Clone();
         _tray = new Forms.NotifyIcon { Icon = _icon, ContextMenuStrip = _menu, Text = "VoiceDrop" };
         _tray.MouseClick += (_, e) => { if (e.Button == Forms.MouseButtons.Left) ShowSettings(); };
-        _menu.Opening += (_, _) => BuildMenu();
+        _menu.Opening += (_, e) =>
+        {
+            BuildMenu();
+            e.Cancel = false;
+        };
         _activation = ThreadPool.RegisterWaitForSingleObject(activation,
             (_, _) => _app.Dispatcher.BeginInvoke(ShowSettings), null, Timeout.Infinite, false);
         _cleanup.Tick += (_, _) => Cleanup();
@@ -110,7 +117,7 @@ internal sealed class DesktopHost : IDisposable
             Cleanup();
             _cleanup.Start();
         }
-        if (!background && (first || problem != null)) ShowSettings();
+        if (!background) ShowSettings();
         if (problem != null) Notice(problem);
     }
 
@@ -133,7 +140,7 @@ internal sealed class DesktopHost : IDisposable
         {
             _keyCapture = value;
             UpdateTray();
-        }, _controller.Retry);
+        }, _controller.Retry, () => _controller.Busy);
         _settingsWindow = window;
         window.Closed += (_, _) =>
         {
@@ -184,7 +191,7 @@ internal sealed class DesktopHost : IDisposable
 
     private void UpdateTray()
     {
-        _controller.Enabled = _libraryOk && _configured && !_paused && !_keyCapture && !_exiting;
+        _controller.Enabled = _libraryOk && _configured && !_paused && (!_keyCapture || _controller.Recording) && !_exiting;
         if (!_controller.Recording) _tray.Text = NormalText();
     }
 
@@ -193,7 +200,11 @@ internal sealed class DesktopHost : IDisposable
         while (_menu.Items.Count > 0) _menu.Items[0].Dispose();
         void Add(string title, Action action, bool enabled = true)
         {
-            var item = new Forms.ToolStripMenuItem(title) { Enabled = enabled };
+            var item = new Forms.ToolStripMenuItem(title)
+            {
+                Enabled = enabled, ForeColor = _menu.ForeColor,
+                Padding = new Forms.Padding(10, 6, 15, 6), TextAlign = Drawing.ContentAlignment.MiddleLeft
+            };
             item.Click += (_, _) =>
             {
                 try { action(); }

@@ -1,15 +1,15 @@
 <Window x:Class="VoiceDrop.SettingsWindow" x:ClassModifier="internal"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="VoiceDrop 设置" Width="610" Height="660" MinWidth="560" MinHeight="460"
+        Title="VoiceDrop 设置" Width="708" Height="548" MinWidth="662" MinHeight="422"
         WindowStartupLocation="CenterScreen" WindowStyle="None" ResizeMode="CanResize"
-        Background="#141415" Foreground="#F2F5F8" FontSize="14"
+        Background="#19191C" Foreground="#F5F4F2" FontSize="14"
         FontFamily="Segoe UI Variable Text, Microsoft YaHei UI, Microsoft YaHei"
         UseLayoutRounding="True" TextOptions.TextFormattingMode="Display"
         PreviewKeyDown="KeyPressed" PreviewKeyUp="KeyReleased" PreviewMouseDown="MousePressed"
         Deactivated="OnDeactivated" Icon="/VoiceDrop;component/Assets/VoiceDrop.ico">
     <WindowChrome.WindowChrome>
-        <WindowChrome CaptionHeight="49" CornerRadius="12" GlassFrameThickness="1" UseAeroCaptionButtons="False" ResizeBorderThickness="5"/>
+        <WindowChrome CaptionHeight="48" CornerRadius="12" GlassFrameThickness="1" UseAeroCaptionButtons="False" ResizeBorderThickness="5"/>
     </WindowChrome.WindowChrome>
     <Window.Resources>
         <ResourceDictionary>
@@ -18,183 +18,204 @@
             </ResourceDictionary.MergedDictionaries>
         </ResourceDictionary>
     </Window.Resources>
-    <Grid Background="{StaticResource Base}">
-        <Grid.RowDefinitions>
-            <RowDefinition Height="68"/>
-            <RowDefinition Height="45"/>
-            <RowDefinition/>
-            <RowDefinition Height="73"/>
-        </Grid.RowDefinitions>
-        <Grid Margin="27,4,18,0">
-            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                <Viewbox Width="31" Height="31">
-                    <Canvas Width="64" Height="64">
-                        <Rectangle Width="64" Height="64" RadiusX="17" RadiusY="17">
-                            <Rectangle.Fill><LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-                                <GradientStop Color="#FFA481" Offset="0"/>
-                                <GradientStop Color="#F86C54" Offset="1"/>
-                            </LinearGradientBrush></Rectangle.Fill>
-                        </Rectangle>
-                        <Path Data="M13 29 V36 M22.5 21 V41 M32 27 V48 M41.5 16 V39 M51 26 V33"
-                              Stroke="#361B18" StrokeThickness="6" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
-                    </Canvas>
-                </Viewbox>
-                <TextBlock Text="VoiceDrop" FontSize="21" FontWeight="SemiBold" Margin="11,-2,0,0"/>
-            </StackPanel>
-            <StackPanel HorizontalAlignment="Right" Orientation="Horizontal" WindowChrome.IsHitTestVisibleInChrome="True">
+    <Grid Background="#1B1B1E">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="172"/>
+            <ColumnDefinition Width="*"/>
+        </Grid.ColumnDefinitions>
+        <Border Background="#121214" BorderBrush="#2A2A2E" BorderThickness="0,0,1,0">
+            <Grid Margin="13,0">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="86"/>
+                    <RowDefinition/>
+                    <RowDefinition Height="70"/>
+                </Grid.RowDefinitions>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="9,-4,0,0">
+                    <Viewbox Width="28" Height="28">
+                        <Canvas Width="64" Height="64">
+                            <Rectangle Width="64" Height="64" RadiusX="17" RadiusY="17">
+                                <Rectangle.Fill><LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                                    <GradientStop Color="#FFA481" Offset="0"/>
+                                    <GradientStop Color="#F86C54" Offset="1"/>
+                                </LinearGradientBrush></Rectangle.Fill>
+                            </Rectangle>
+                            <Path Data="M13 29 V36 M22.5 21 V41 M32 27 V48 M41.5 16 V39 M51 26 V33"
+                                  Stroke="#361B18" StrokeThickness="6" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                        </Canvas>
+                    </Viewbox>
+                    <TextBlock Text="VoiceDrop" FontSize="18.5" FontWeight="SemiBold" Margin="9,-2,0,0"/>
+                </StackPanel>
+                <Grid Grid.Row="1" VerticalAlignment="Top">
+                    <Border Height="40" Background="#27272B" CornerRadius="10" VerticalAlignment="Top"
+                            IsHitTestVisible="False" x:Name="NavHighlight">
+                        <Border.RenderTransform><TranslateTransform x:Name="NavOffset"/></Border.RenderTransform>
+                    </Border>
+                    <StackPanel>
+                        <RadioButton x:Name="RecordTab" Style="{StaticResource Navigation}" Checked="SwitchTab" AutomationProperties.Name="录音设置">
+                            <StackPanel Orientation="Horizontal">
+                                <Path Style="{StaticResource Outline}" Data="M5.5,4.25 A3.5,3.5 0 0 1 12.5,4.25 V9 A3.5,3.5 0 0 1 5.5,9 Z M2.5,8.5 A6.5,6.5 0 0 0 15.5,8.5 M9,15 V17.5"/>
+                                <TextBlock Text="录音设置"/>
+                            </StackPanel>
+                        </RadioButton>
+                        <RadioButton x:Name="DeliveryTab" Style="{StaticResource Navigation}" Checked="SwitchTab" AutomationProperties.Name="发送与存储">
+                            <StackPanel Orientation="Horizontal">
+                                <Path Style="{StaticResource Outline}" Data="M1.5,7.2 L16.6,1.5 L11,16.6 L7.7,10.4 Z M7.7,10.4 L16.3,1.7"/>
+                                <TextBlock Text="发送与存储"/>
+                            </StackPanel>
+                        </RadioButton>
+                        <RadioButton x:Name="HistoryTab" Style="{StaticResource Navigation}" Checked="SwitchTab" AutomationProperties.Name="最近录音">
+                            <StackPanel Orientation="Horizontal">
+                                <Path Style="{StaticResource Outline}" Data="M1.4,7.1 A7.7,7.7 0 1 1 2,12.2 M1.4,3.2 V7.2 H5.4 M9,5 V9 L12,10.7"/>
+                                <TextBlock Text="最近录音"/>
+                            </StackPanel>
+                        </RadioButton>
+                    </StackPanel>
+                </Grid>
+                <Grid Grid.Row="2" Margin="9,0">
+                    <TextBlock Text="开机自启" Foreground="#B2B0B6" FontSize="13"/>
+                    <CheckBox x:Name="Startup" HorizontalAlignment="Right" AutomationProperties.Name="开机自启动"/>
+                </Grid>
+            </Grid>
+        </Border>
+        <Grid Grid.Column="1">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="83"/>
+                <RowDefinition/>
+                <RowDefinition Height="70"/>
+            </Grid.RowDefinitions>
+            <TextBlock x:Name="Heading" Margin="30,4,0,0" FontSize="21" FontWeight="SemiBold" Text="录音设置"/>
+            <StackPanel HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,12,11,0"
+                        Orientation="Horizontal" WindowChrome.IsHitTestVisibleInChrome="True">
                 <Button Style="{StaticResource Tool}" Content="&#xE921;" Click="Minimize" ToolTip="最小化" AutomationProperties.Name="最小化"/>
                 <Button Style="{StaticResource Tool}" Content="&#xE8BB;" Click="Dismiss" ToolTip="关闭设置，保留托盘运行" AutomationProperties.Name="关闭设置"/>
             </StackPanel>
-        </Grid>
-        <Grid Grid.Row="1">
-            <Border Style="{StaticResource Line}" VerticalAlignment="Bottom"/>
-            <StackPanel Orientation="Horizontal" Margin="28,0">
-                <RadioButton x:Name="RecordTab" Content="录音" Style="{StaticResource Navigation}" Checked="SwitchTab"/>
-                <RadioButton x:Name="DeliveryTab" Content="发送与存储" Style="{StaticResource Navigation}" Checked="SwitchTab"/>
-                <RadioButton x:Name="HistoryTab" Content="最近录音" Style="{StaticResource Navigation}" Checked="SwitchTab"/>
-            </StackPanel>
-        </Grid>
-        <ScrollViewer Grid.Row="2" x:Name="View" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
-            <Grid Margin="26,22,26,16">
-                <StackPanel x:Name="RecordingPanel">
-                    <Border Style="{StaticResource Section}">
-                        <StackPanel>
-                            <Grid Margin="0,18,0,0">
-                                <StackPanel Orientation="Horizontal">
-                                    <TextBlock Text="&#xE765;" Style="{StaticResource Icon}"/>
-                                    <TextBlock Text="录音快捷键" FontWeight="Medium"/>
-                                </StackPanel>
-                                <Button x:Name="BindButton" HorizontalAlignment="Right" Click="StartBinding"
-                                        AutomationProperties.Name="更改录音快捷键" Height="39" Padding="13,0">
-                                    <StackPanel Orientation="Horizontal">
-                                        <TextBlock x:Name="KeyName" FontWeight="SemiBold" MinWidth="24" TextAlignment="Center" Foreground="{StaticResource Accent}"/>
-                                        <Border Width="1" Height="15" Background="#46464B" Margin="12,0"/>
-                                        <TextBlock Text="&#xE70F;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="13" Foreground="{StaticResource Sub}"/>
+            <ScrollViewer Grid.Row="1" x:Name="View" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+                <Grid x:Name="Page" Margin="30,0,30,12">
+                    <Grid.RenderTransform><TranslateTransform x:Name="PageOffset"/></Grid.RenderTransform>
+                    <StackPanel x:Name="RecordingPanel">
+                        <Border CornerRadius="14" BorderThickness="1" BorderBrush="#3D393A" Padding="19,18,19,18">
+                            <Border.Background>
+                                <LinearGradientBrush StartPoint="0,0" EndPoint="1,0.5">
+                                    <GradientStop Offset="0" Color="#302827"/>
+                                    <GradientStop Offset=".9" Color="#252529"/>
+                                </LinearGradientBrush>
+                            </Border.Background>
+                            <Grid>
+                                <Grid.RowDefinitions><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                                <Grid>
+                                    <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                    <StackPanel VerticalAlignment="Center" Margin="0,0,10,0">
+                                        <TextBlock Text="录音快捷键" FontWeight="SemiBold" FontSize="15"/>
+                                        <TextBlock x:Name="KeyHint" Margin="0,7,0,0" Style="{StaticResource Hint}"/>
                                     </StackPanel>
-                                </Button>
-                            </Grid>
-                            <TextBlock x:Name="KeyHint" Margin="0,10,0,16" Style="{StaticResource Hint}"/>
-                            <Border Style="{StaticResource Line}"/>
-                            <Grid Height="75">
-                                <StackPanel Orientation="Horizontal">
-                                    <TextBlock Text="&#xE9D9;" Style="{StaticResource Icon}"/>
-                                    <TextBlock Text="录音模式"/>
-                                </StackPanel>
-                                <Border HorizontalAlignment="Right" VerticalAlignment="Center" Padding="3" CornerRadius="10" Background="{StaticResource Well}">
+                                    <Button Grid.Column="1" x:Name="BindButton" Style="{StaticResource KeyCap}" Click="StartBinding"
+                                            AutomationProperties.Name="更改录音快捷键" ToolTip="点击后按下新的快捷键">
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock x:Name="KeyName" MinWidth="35" MaxWidth="147" TextTrimming="CharacterEllipsis"
+                                                       TextAlignment="Center" FontSize="14" FontWeight="SemiBold"/>
+                                            <Path Style="{StaticResource Outline}" Margin="11,0,0,0" Height="13" Width="13" Stretch="Uniform"
+                                                  Stroke="#BFBEC2" Data="M1.2,16.7 L2.1,12.8 L12.4,2.3 A2.4,2.4 0 1 1 15.8,5.7 L5.3,15.9 Z M10.8,4 L14.1,7.3"/>
+                                        </StackPanel>
+                                    </Button>
+                                </Grid>
+                                <Border Grid.Row="1" CornerRadius="10" Padding="3" Margin="0,18,0,0" Background="#18181A">
                                     <UniformGrid Columns="2">
-                                        <RadioButton x:Name="Hold" Content="按住说话" Style="{StaticResource Segment}" Checked="ModeChanged"/>
-                                        <RadioButton x:Name="Toggle" Content="单击切换" Style="{StaticResource Segment}" Checked="ModeChanged"/>
+                                        <RadioButton x:Name="Hold" Style="{StaticResource Segment}" Checked="ModeChanged" Height="37" AutomationProperties.Name="按住说话">
+                                            <StackPanel Orientation="Horizontal">
+                                                <Path Style="{StaticResource Outline}" Margin="0,0,8,0" Width="16" Height="16" Stretch="Uniform"
+                                                      Data="M1,8 V11 M5,5 V14 M9,1 V17 M13,4 V13 M17,7 V11"/>
+                                                <TextBlock Text="按住说话"/>
+                                            </StackPanel>
+                                        </RadioButton>
+                                        <RadioButton x:Name="Toggle" Style="{StaticResource Segment}" Checked="ModeChanged" Height="37" AutomationProperties.Name="单击切换">
+                                            <StackPanel Orientation="Horizontal">
+                                                <Path Style="{StaticResource Outline}" Margin="0,0,8,0" Width="16" Height="16" Stretch="Uniform"
+                                                      Data="M2.2,6 H15.5 L12.2,2.6 M15.5,12 H2.2 L5.5,15.4"/>
+                                                <TextBlock Text="单击切换"/>
+                                            </StackPanel>
+                                        </RadioButton>
                                     </UniformGrid>
                                 </Border>
                             </Grid>
-                        </StackPanel>
-                    </Border>
-                    <Border Style="{StaticResource Section}" Margin="0,14,0,0">
-                        <StackPanel>
-                            <Grid Height="74">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="138"/>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="39"/>
-                                </Grid.ColumnDefinitions>
-                                <StackPanel Orientation="Horizontal">
-                                    <TextBlock Text="&#xE720;" Style="{StaticResource Icon}"/>
-                                    <TextBlock Text="输入设备"/>
-                                </StackPanel>
-                                <ComboBox Grid.Column="1" x:Name="Device" AutomationProperties.Name="选择麦克风"
-                                          ToolTip="{Binding SelectedItem.Name, RelativeSource={RelativeSource Self}}">
-                                    <ComboBox.ItemTemplate>
-                                        <DataTemplate><TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis"/></DataTemplate>
-                                    </ComboBox.ItemTemplate>
-                                </ComboBox>
-                                <Button Grid.Column="2" Style="{StaticResource Tool}" Content="&#xE72C;" ToolTip="刷新输入设备"
-                                        AutomationProperties.Name="刷新输入设备" Click="Reload" HorizontalAlignment="Right"/>
-                            </Grid>
-                            <Border Style="{StaticResource Line}"/>
-                            <Grid Height="72">
-                                <StackPanel Orientation="Horizontal">
-                                    <TextBlock Text="&#xE8A5;" Style="{StaticResource Icon}"/>
-                                    <TextBlock Text="音频格式"/>
-                                </StackPanel>
-                                <Border HorizontalAlignment="Right" VerticalAlignment="Center" Padding="3" CornerRadius="10" Background="{StaticResource Well}">
-                                    <UniformGrid Columns="3">
-                                        <RadioButton x:Name="M4a" Content="M4A" Style="{StaticResource Segment}" ToolTip="AAC，48 kHz，96 kbps"/>
-                                        <RadioButton x:Name="Mp3" Content="MP3" Style="{StaticResource Segment}" ToolTip="48 kHz，128 kbps"/>
-                                        <RadioButton x:Name="Wav" Content="WAV" Style="{StaticResource Segment}" ToolTip="无损 PCM，48 kHz，16 位"/>
-                                    </UniformGrid>
-                                </Border>
-                            </Grid>
-                        </StackPanel>
-                    </Border>
-                    <Grid Margin="7,18,6,0">
-                        <StackPanel Orientation="Horizontal">
-                            <TextBlock Style="{StaticResource Icon}" Text="&#xE7E8;"/>
-                            <TextBlock Text="登录 Windows 后自动启动" FontSize="13" Foreground="{StaticResource Sub}"/>
-                        </StackPanel>
-                        <CheckBox x:Name="Startup" HorizontalAlignment="Right" AutomationProperties.Name="开机自启动"/>
-                    </Grid>
-                </StackPanel>
-                <StackPanel x:Name="DeliveryPanel" Visibility="Collapsed">
-                    <Border Style="{StaticResource Section}">
-                        <StackPanel>
-                            <Grid MinHeight="82">
-                                <StackPanel VerticalAlignment="Center" Margin="0,9,55,9">
-                                    <TextBlock Text="在 Codex 中自动发送"/>
-                                    <TextBlock Margin="0,5,0,0" Style="{StaticResource Hint}" Text="仅限空白草稿。核实录音附件后才会提交，否则由你发送。"/>
-                                </StackPanel>
-                                <CheckBox x:Name="AutoSend" HorizontalAlignment="Right" AutomationProperties.Name="在 Codex 中自动发送"/>
-                            </Grid>
-                            <Border Style="{StaticResource Line}"/>
-                            <Grid Height="68">
-                                <TextBlock Text="快捷键生效范围"/>
-                                <Border HorizontalAlignment="Right" VerticalAlignment="Center" Padding="3" CornerRadius="10" Background="{StaticResource Well}">
-                                    <UniformGrid Columns="2">
-                                        <RadioButton x:Name="Everywhere" Content="全局" Style="{StaticResource Segment}" Checked="ScopeChanged"/>
-                                        <RadioButton x:Name="Restricted" Content="指定应用" Style="{StaticResource Segment}" Checked="ScopeChanged"/>
-                                    </UniformGrid>
-                                </Border>
-                            </Grid>
-                            <TextBox x:Name="AppList" Visibility="Collapsed" Margin="0,0,0,10" AutomationProperties.Name="允许的程序名"/>
-                            <TextBlock x:Name="ScopeHint" Style="{StaticResource Hint}" Margin="0,-1,0,15"/>
-                        </StackPanel>
-                    </Border>
-                    <Border Style="{StaticResource Section}" Margin="0,14,0,0">
-                        <StackPanel>
-                            <TextBlock Text="录音保存位置" Margin="0,15,0,9"/>
-                            <DockPanel LastChildFill="True">
-                                <Button Content="浏览" Click="Browse" DockPanel.Dock="Right" Margin="8,0,0,0"/>
-                                <TextBox x:Name="Folder" AutomationProperties.Name="录音文件夹" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
-                            </DockPanel>
-                            <Grid Height="66">
-                                <TextBlock Text="自动清理"/>
-                                <ComboBox x:Name="Retention" HorizontalAlignment="Right" Width="162" AutomationProperties.Name="自动清理时间"/>
-                            </Grid>
-                            <TextBlock Text="只清理本工具生成的录音，跳过待重试及剪贴板仍引用的文件。" Style="{StaticResource Hint}" Margin="0,-2,0,15"/>
-                        </StackPanel>
-                    </Border>
-                </StackPanel>
-                <StackPanel x:Name="HistoryPanel" Visibility="Collapsed">
-                    <DockPanel Margin="2,0,0,16">
-                        <Button DockPanel.Dock="Right" Content="打开文件夹" Click="OpenFolder"/>
-                        <TextBlock Style="{StaticResource Hint}" Text="可重新复制音频文件，粘贴到你选择的位置。"/>
-                    </DockPanel>
-                    <Border x:Name="Empty" Style="{StaticResource Section}" Height="268">
-                        <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
-                            <TextBlock Text="&#xE8D6;" Style="{StaticResource Icon}" FontSize="30" Foreground="{StaticResource Accent}" Margin="0,0,0,14" HorizontalAlignment="Center"/>
-                            <TextBlock Text="还没有录音" FontSize="16" HorizontalAlignment="Center"/>
-                            <TextBlock Text="录音保存在本机，可随时回来复制。" Style="{StaticResource Hint}" Margin="0,8,0,0"/>
-                        </StackPanel>
-                    </Border>
-                    <StackPanel x:Name="HistoryList"/>
-                </StackPanel>
-            </Grid>
-        </ScrollViewer>
-        <Grid Grid.Row="3">
-            <Border Style="{StaticResource Line}" VerticalAlignment="Top"/>
-            <Grid Margin="26,0">
+                        </Border>
+                        <Grid Margin="1,24,0,10">
+                            <TextBlock Text="麦克风" FontWeight="Medium"/>
+                            <Button Style="{StaticResource Tool}" Content="&#xE72C;" ToolTip="刷新输入设备" Width="24" Height="22"
+                                    FontSize="14" AutomationProperties.Name="刷新输入设备" Click="Reload" HorizontalAlignment="Right"/>
+                        </Grid>
+                        <ComboBox x:Name="Device" Height="42" AutomationProperties.Name="选择麦克风" ToolTip="{Binding SelectedItem.Name, RelativeSource={RelativeSource Self}}">
+                            <ComboBox.ItemTemplate>
+                                <DataTemplate><TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis"/></DataTemplate>
+                            </ComboBox.ItemTemplate>
+                        </ComboBox>
+                        <Grid Margin="1,24,0,11">
+                            <TextBlock Text="音频格式" FontWeight="Medium"/>
+                            <TextBlock x:Name="FormatHint" HorizontalAlignment="Right" Style="{StaticResource Hint}"/>
+                        </Grid>
+                        <Border Padding="3" CornerRadius="10" Background="#121214">
+                            <UniformGrid Columns="3">
+                                <RadioButton x:Name="M4a" Content="M4A" Style="{StaticResource Segment}" Checked="FormatChanged" ToolTip="AAC，48 kHz，96 kbps"/>
+                                <RadioButton x:Name="Mp3" Content="MP3" Style="{StaticResource Segment}" Checked="FormatChanged" ToolTip="48 kHz，128 kbps"/>
+                                <RadioButton x:Name="Wav" Content="WAV" Style="{StaticResource Segment}" Checked="FormatChanged" ToolTip="无损 PCM，48 kHz，16 位"/>
+                            </UniformGrid>
+                        </Border>
+                    </StackPanel>
+                    <StackPanel x:Name="DeliveryPanel" Visibility="Collapsed">
+                        <Grid Margin="0,0,1,18">
+                            <StackPanel VerticalAlignment="Center" Margin="0,0,45,0">
+                                <TextBlock Text="自动发送" FontWeight="Medium"/>
+                                <TextBlock Margin="0,6,0,0" Style="{StaticResource Hint}" Text="仅在 Codex 空白草稿中，确认附件就绪后提交。"/>
+                            </StackPanel>
+                            <CheckBox x:Name="AutoSend" HorizontalAlignment="Right" AutomationProperties.Name="在 Codex 中自动发送"/>
+                        </Grid>
+                        <Border Style="{StaticResource Line}"/>
+                        <Grid Margin="0,15,0,0">
+                            <TextBlock Text="快捷键生效范围"/>
+                            <Border HorizontalAlignment="Right" VerticalAlignment="Center" Padding="3" CornerRadius="10" Background="#121214">
+                                <UniformGrid Columns="2">
+                                    <RadioButton x:Name="Everywhere" Content="全局" Style="{StaticResource Segment}" Checked="ScopeChanged"/>
+                                    <RadioButton x:Name="Restricted" Content="指定应用" Style="{StaticResource Segment}" Checked="ScopeChanged"/>
+                                </UniformGrid>
+                            </Border>
+                        </Grid>
+                        <TextBox x:Name="AppList" Visibility="Collapsed" Margin="0,12,0,0" AutomationProperties.Name="允许的程序名"/>
+                        <TextBlock x:Name="ScopeHint" Style="{StaticResource Hint}" Margin="0,9,0,16"/>
+                        <Border Style="{StaticResource Line}"/>
+                        <TextBlock Text="录音保存位置" Margin="0,16,0,10"/>
+                        <DockPanel LastChildFill="True">
+                            <Button Content="浏览" Click="Browse" DockPanel.Dock="Right" Margin="8,0,0,0"/>
+                            <TextBox x:Name="Folder" AutomationProperties.Name="录音文件夹" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                        </DockPanel>
+                        <Grid Margin="0,17,0,0">
+                            <TextBlock Text="自动清理"/>
+                            <ComboBox x:Name="Retention" HorizontalAlignment="Right" Width="156" AutomationProperties.Name="自动清理时间"/>
+                        </Grid>
+                        <TextBlock Text="待重试或剪贴板仍在使用的录音会保留。" Style="{StaticResource Hint}" Margin="0,6,0,0"/>
+                    </StackPanel>
+                    <StackPanel x:Name="HistoryPanel" Visibility="Collapsed">
+                        <DockPanel Margin="0,0,0,16">
+                            <Button DockPanel.Dock="Right" Content="打开文件夹" Click="OpenFolder"/>
+                            <TextBlock Style="{StaticResource Hint}" Text="重新复制音频，粘贴到任意支持文件的应用。"/>
+                        </DockPanel>
+                        <Border x:Name="Empty" Height="248">
+                            <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+                                <Viewbox Height="34" Margin="0,0,0,20">
+                                    <Path Stroke="{StaticResource Accent}" StrokeThickness="2.3" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                          Data="M1 12 V16 M6 9 V19 M11 4 V24 M16 8 V20 M21 1 V27 M26 6 V22 M31 11 V17"/>
+                                </Viewbox>
+                                <TextBlock Text="还没有录音" FontSize="16" HorizontalAlignment="Center"/>
+                                <TextBlock Text="录音保存在本机，可随时回来复制。" Style="{StaticResource Hint}" Margin="0,8,0,0"/>
+                            </StackPanel>
+                        </Border>
+                        <StackPanel x:Name="HistoryList"/>
+                    </StackPanel>
+                </Grid>
+            </ScrollViewer>
+            <Grid Grid.Row="2" Margin="30,0">
+                <Border Style="{StaticResource Line}" VerticalAlignment="Top"/>
                 <DockPanel LastChildFill="True">
-                    <Button DockPanel.Dock="Right" Style="{StaticResource Primary}" Content="保存设置" Click="Apply" Height="38" Margin="12,0,0,0"/>
-                    <TextBlock x:Name="Status" Style="{StaticResource Hint}" TextTrimming="CharacterEllipsis" MaxHeight="55" Cursor="Arrow"
+                    <Button DockPanel.Dock="Right" x:Name="ApplyButton" Style="{StaticResource Primary}" Content="保存设置" Click="Apply" Height="36" Margin="12,0,0,0"/>
+                    <TextBlock x:Name="Status" Style="{StaticResource Hint}" TextTrimming="CharacterEllipsis" MaxHeight="55"
                                ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
                 </DockPanel>
             </Grid>

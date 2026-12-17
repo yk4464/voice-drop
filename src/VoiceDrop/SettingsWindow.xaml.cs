@@ -1,4 +1,5 @@
 using System.Windows.Input;
+using System.Windows.Media.Animation;
 using Microsoft.Win32;
 using System.Windows.Interop;
 using System.Runtime.InteropServices;
@@ -17,6 +18,7 @@ internal partial class SettingsWindow : Window
     private readonly Action<AppSettings, bool> _save;
     private readonly Action<bool> _binding;
     private readonly Action<Clip> _copy;
+    private readonly Func<bool> _busy;
     private readonly DispatcherTimer _keyTimeout = new() { Interval = TimeSpan.FromSeconds(6) };
     private Shortcut _hotkey;
     private bool _capturing;
@@ -25,13 +27,14 @@ internal partial class SettingsWindow : Window
     private bool _initialized;
 
     public SettingsWindow(AppSettings settings, RecordingLibrary library, Action<AppSettings, bool> save,
-        Action<bool> binding, Action<Clip> copy)
+        Action<bool> binding, Action<Clip> copy, Func<bool>? busy = null)
     {
         _settings = settings;
         _library = library;
         _save = save;
         _binding = binding;
         _copy = copy;
+        _busy = busy ?? (() => false);
         _hotkey = settings.Hotkey;
         InitializeComponent();
         MaxHeight = Math.Max(MinHeight, SystemParameters.WorkArea.Height - 16);
@@ -62,6 +65,7 @@ internal partial class SettingsWindow : Window
             DwmSetWindowAttribute(handle, 33, ref rounded, sizeof(int));
             DwmSetWindowAttribute(handle, 20, ref dark, sizeof(int));
         };
+        Activated += (_, _) => _binding(_capturing || AppList.IsKeyboardFocused || Folder.IsKeyboardFocused);
         AppList.GotKeyboardFocus += (_, _) => _binding(true);
         AppList.LostKeyboardFocus += (_, _) => _binding(_capturing);
         Folder.GotKeyboardFocus += (_, _) => _binding(true);
@@ -71,7 +75,7 @@ internal partial class SettingsWindow : Window
     private void UpdateStatus()
     {
         Status.Foreground = (Brush)FindResource("Sub");
-        Status.Text = "关闭设置后，VoiceDrop 会继续在托盘运行。";
+        Status.Text = "关闭窗口后仍在托盘运行";
     }
 
     internal void Notify(string message)
@@ -83,10 +87,9 @@ internal partial class SettingsWindow : Window
     private void RefreshHint()
     {
         if (!_initialized || _capturing) return;
-        string key = _hotkey.DisplayName;
-        string press = Hold.IsChecked == true ? $"按住 {key} 说话，松开结束" : $"按一次 {key} 开始，再按一次结束";
+        string press = Hold.IsChecked == true ? "松开结束" : "再按一次结束";
         KeyHint.Text = _hotkey.AffectsTyping ? "这个快捷键会占用原有按键功能，建议限定生效范围。" :
-            $"{press}。按 Esc 取消。";
+            $"{press}，按 Esc 取消";
         KeyHint.Foreground = (Brush)FindResource(_hotkey.AffectsTyping ? "Warn" : "Sub");
     }
 
@@ -96,6 +99,18 @@ internal partial class SettingsWindow : Window
         RecordingPanel.Visibility = sender == RecordTab ? Visibility.Visible : Visibility.Collapsed;
         DeliveryPanel.Visibility = sender == DeliveryTab ? Visibility.Visible : Visibility.Collapsed;
         HistoryPanel.Visibility = sender == HistoryTab ? Visibility.Visible : Visibility.Collapsed;
+        Heading.Text = sender == HistoryTab ? "最近录音" : sender == DeliveryTab ? "发送与存储" : "录音设置";
+        double offset = sender == HistoryTab ? 90 : sender == DeliveryTab ? 45 : 0;
+        if (_initialized && SystemParameters.ClientAreaAnimation)
+        {
+            var easing = new CubicEase { EasingMode = EasingMode.EaseOut };
+            NavOffset.BeginAnimation(TranslateTransform.YProperty,
+                new DoubleAnimation(NavOffset.Y, offset, TimeSpan.FromMilliseconds(185)) { EasingFunction = easing });
+            PageOffset.BeginAnimation(TranslateTransform.YProperty,
+                new DoubleAnimation(5, 0, TimeSpan.FromMilliseconds(180)) { EasingFunction = easing });
+            Page.BeginAnimation(OpacityProperty, new DoubleAnimation(.5, 1, TimeSpan.FromMilliseconds(150)));
+        }
+        else NavOffset.Y = offset;
         if (sender == HistoryTab) RefreshHistory();
         View.ScrollToTop();
     }
@@ -115,7 +130,11 @@ internal partial class SettingsWindow : Window
                 Content = clip.Pending ? "重试复制" : "复制文件",
                 HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center
             };
-            copy.Click += (_, _) => _copy(clip);
+            copy.Click += (_, _) =>
+            {
+                if (_busy()) { Notify("请先结束正在进行的录音或处理。"); return; }
+                _copy(clip);
+            };
             var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 100, 0) };
             text.Children.Add(new TextBlock
             {
@@ -135,6 +154,11 @@ internal partial class SettingsWindow : Window
     }
 
     private void ModeChanged(object sender, RoutedEventArgs e) => RefreshHint();
+    private void FormatChanged(object sender, RoutedEventArgs e)
+    {
+        FormatHint.Text = sender == Wav ? "无损  ·  约 5.8 MB / 分钟" :
+            sender == Mp3 ? "128 kbps  ·  约 960 KB / 分钟" : "96 kbps  ·  约 720 KB / 分钟";
+    }
     private void ScopeChanged(object sender, RoutedEventArgs e) { if (_initialized) RefreshScope(); }
 
     private void RefreshScope()
@@ -147,6 +171,7 @@ internal partial class SettingsWindow : Window
 
     internal void BeginBinding()
     {
+        if (_busy()) { Notify("当前录音结束后可修改快捷键。"); return; }
         _capturing = true;
         _binding(true);
         _modifier = 0;
@@ -239,7 +264,11 @@ internal partial class SettingsWindow : Window
         else if (!BindButton.IsMouseOver) StopBinding();
     }
 
-    private void OnDeactivated(object? sender, EventArgs e) => StopBinding();
+    private void OnDeactivated(object? sender, EventArgs e)
+    {
+        StopBinding();
+        _binding(false);
+    }
 
     private async void RefreshDevices()
     {

@@ -37,7 +37,11 @@ internal static class Program
             Directory.CreateDirectory(folder);
             try
             {
-                if (args is ["--codex-paste"])
+                if (args is ["--frames", var pcm, var frameFolder])
+                {
+                    Preview(pcm, frameFolder);
+                }
+                else if (args is ["--codex-paste"])
                 {
                     await CheckAttachment(folder);
                 }
@@ -47,6 +51,7 @@ internal static class Program
                     library.Load();
                     await Storage(folder, library);
                     Hook();
+                    Motion();
                     string? images = args is ["--render", var destination] ? Path.GetFullPath(destination) : null;
                     if (args.Length > 0 && images == null) throw new ArgumentException("不支持的测试选项。");
                     if (images != null) Directory.CreateDirectory(images);
@@ -64,6 +69,62 @@ internal static class Program
         };
         app.Run();
         return result;
+    }
+
+    private static void Motion()
+    {
+        foreach (int hz in new[] { 60, 90, 120, 144, 240 })
+        {
+            var pill = new VoicePill();
+            pill.Present(Phase.Recording, "", 0);
+            double max = 0, widthAtHalf = 0;
+            for (int frame = 0; frame < hz; frame++)
+            {
+                pill.Step((double)frame / hz, 0);
+                max = Math.Max(max, pill.BodyWidth);
+                if (frame == hz / 2) widthAtHalf = pill.BodyWidth;
+            }
+            Check(max > 158 && max < 164 && Math.Abs(widthAtHalf - 154) < .5, "回弹位置不稳定");
+            Console.WriteLine($"{hz} Hz 峰宽 {max:F1}，0.5 秒宽度 {widthAtHalf:F2}。");
+            pill.Present(Phase.Attached, "", 1);
+            for (int f = 0; f < hz / 4; f++) pill.Step(1 + (double)f / hz, 0);
+            Check(!pill.VisibleNow && !pill.InMotion, "退出动画未结束");
+        }
+    }
+
+    private static void Preview(string pcmPath, string folder)
+    {
+        byte[] samples = File.ReadAllBytes(pcmPath);
+        if (samples.Length < 96000 || samples.Length > 96000 * 30 || samples.Length % 2 != 0)
+            throw new InvalidDataException("需要 1—30 秒、单声道 48 kHz 16 位 PCM 音频。");
+        Directory.CreateDirectory(folder);
+        var pill = new VoicePill();
+        var host = new Grid
+        {
+            Background = new SolidColorBrush(Color.FromRgb(219, 217, 213)),
+            Width = 334, Height = 114, Children = { pill }
+        };
+        host.Measure(new Size(host.Width, host.Height));
+        host.Arrange(new Rect(0, 0, host.Width, host.Height));
+        host.UpdateLayout();
+        const int hz = 60, perFrame = 48000 / hz, start = 20;
+        int end = start + (int)Math.Ceiling(samples.Length / 2d / perFrame);
+        for (int frame = 0; frame <= end + 55; frame++)
+        {
+            double time = (double)frame / hz;
+            if (frame == start - 8) pill.Present(Phase.Recording, "", time);
+            if (frame == end) pill.Present(Phase.Processing, "", time);
+            if (frame == end + 12) pill.Present(Phase.Attached, "", time);
+            int peak = 0;
+            int pos = (frame - start) * 2 * perFrame;
+            if (pos >= 0)
+                for (int k = pos; k < Math.Min(samples.Length, pos + 2 * perFrame); k += 2)
+                    peak = Math.Max(peak, Math.Abs((int)BitConverter.ToInt16(samples, k)));
+            pill.Step(time, peak / 32768f);
+            pill.UpdateLayout();
+            Capture(host, folder, $"frame-{frame:D4}", 192);
+        }
+        Check(!pill.VisibleNow, "退出动画未结束");
     }
 
     private static void Check(bool condition, string message)
@@ -160,6 +221,7 @@ internal static class Program
         foreach (string tab in new[] { "RecordTab", "DeliveryTab", "HistoryTab" })
         {
             Element<RadioButton>(window, tab).IsChecked = true;
+            await Task.Delay(230);
             await Layout(window);
             var scroll = Element<ScrollViewer>(window, "View");
             Console.WriteLine($"{tab} 视口={scroll.ViewportWidth:0}×{scroll.ViewportHeight:0} 内容高度={scroll.ExtentHeight:0}");
@@ -172,11 +234,19 @@ internal static class Program
         Element<RadioButton>(window, "Mp3").IsChecked = true;
         Element<RadioButton>(window, "DeliveryTab").IsChecked = true;
         Element<RadioButton>(window, "Restricted").IsChecked = true;
+        await Task.Delay(230);
         await Layout(window);
         Check(Element<TextBox>(window, "AppList").IsVisible, "指定应用输入框未显示");
         if (images != null) Capture((FrameworkElement)window.Content, images, "Restricted", 144);
-        window.Close();
-        Check(!binding && saved == null, "关闭设置不应隐式保存");
+        Check(!binding && saved == null, "切换面板不应隐式保存");
+        Check(Element<ScrollViewer>(window, "View").ScrollableHeight <= 1, "指定应用设置需要额外滚动");
+        Element<TextBox>(window, "AppList").Text = "Codex，notepad.exe";
+        Element<CheckBox>(window, "AutoSend").IsChecked = true;
+        Element<ComboBox>(window, "Retention").SelectedIndex = 4;
+        Element<Button>(window, "ApplyButton").RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        Check(!window.IsVisible && saved is { Mode: TalkMode.Toggle, Format: AudioFormat.Mp3, Restricted: true,
+            KeepDays: 30, AutoSend: true } && saved.AllowedApps.SequenceEqual(new[] { "Codex", "notepad.exe" }),
+            "设置界面没有正确收集配置");
         await Meter(images, original);
     }
 
@@ -188,8 +258,7 @@ internal static class Program
 
     private static async Task Meter(string? images, nint original)
     {
-        var phase = Stopwatch.StartNew();
-        var overlay = new Overlay(() => (float)(.0003 + .48 * Math.Pow(Math.Abs(Math.Sin(phase.Elapsed.TotalSeconds * 8)), 5)));
+        var overlay = new Overlay(() => 0);
         var before = WindowTarget.Foreground;
         overlay.Present(new(Phase.Recording, "正在录音", original));
         await Task.Delay(images == null ? 450 : 1240);
@@ -198,7 +267,7 @@ internal static class Program
         if (images != null) Capture((FrameworkElement)overlay.Content, images, "Recording", 192);
         overlay.Present(new(Phase.Processing, "正在整理录音", original));
         await Task.Delay(110);
-        overlay.Present(new(Phase.Success, "附件已就绪", original));
+        overlay.Present(new(Phase.Attached, "", original));
         await Task.Delay(380);
         Check(!overlay.IsVisible, "自动附加成功后应静默收起");
         overlay.Present(new(Phase.Success, "文件已复制", original));
