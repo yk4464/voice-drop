@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/VoiceDrop.Delivery/VoiceDrop.Delivery.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/VoiceDrop.Probe/VoiceDrop.Probe.csproj" />
+  </Folder>
+</Solution>

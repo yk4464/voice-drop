@@ -1,0 +1,15 @@
+**/bin/
+**/obj/
+.vs/
+.idea/
+*.user
+*.suo
+*.nupkg
+*.pfx
+artifacts/
+TestResults/
+*.wav
+*.m4a
+*.mp3
+*.dmp
+*.log
