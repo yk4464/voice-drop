@@ -5,5 +5,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Using Include="System.IO" />
+    <InternalsVisibleTo Include="VoiceDrop.Probe" />
+    <InternalsVisibleTo Include="VoiceDrop.Desktop.Tests" />
   </ItemGroup>
 </Project>
