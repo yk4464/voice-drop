@@ -36,7 +36,7 @@
                     <TextBlock Text="VoiceDrop" FontSize="19" FontWeight="SemiBold" Margin="9,-2,0,0"/>
                 </StackPanel>
                 <Grid Grid.Row="1" VerticalAlignment="Top">
-                    <Border Height="42" Background="#333335" CornerRadius="10" VerticalAlignment="Top"
+                    <Border Height="42" Background="#402A27" CornerRadius="10" VerticalAlignment="Top"
                             IsHitTestVisible="False" x:Name="NavHighlight">
                         <Border.RenderTransform><TranslateTransform x:Name="NavOffset"/></Border.RenderTransform>
                     </Border>

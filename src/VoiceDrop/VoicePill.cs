@@ -14,7 +14,8 @@ internal sealed partial class VoicePill : Grid
     private static readonly Typeface MessageFace = new(new FontFamily("Microsoft YaHei UI, Segoe UI"),
         FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
     private static readonly Brush White = Solid(249, 249, 249);
-    private static readonly Brush DotGlow = Solid(255, 255, 255, 40);
+    private static readonly Brush RecordDot = Solid(255, 102, 80);
+    private static readonly Brush DotGlow = Solid(255, 101, 78, 35);
     private static readonly Brush Muted = Solid(167, 167, 167);
     private static readonly Brush HitArea = Solid(0, 0, 0, 1);
     private static readonly Brush Fill = Gradient();
@@ -23,7 +24,8 @@ internal sealed partial class VoicePill : Grid
         .Select(i => Solid(0, 0, 0, (byte)(22 - 3 * i))).ToArray();
     private static readonly Pen Tick = Stroke(White, 1.7);
     private static readonly Pen Cancel = Stroke(Muted, 1.55);
-    private static readonly Pen Warning = Stroke(White, 1.8);
+    private static readonly Pen Warning = Stroke(Solid(255, 192, 121), 1.8);
+    private static readonly Pen Error = Stroke(RecordDot, 1.8);
     private readonly double[] _energy = new double[Columns + 1];
     private readonly double[] _heights = new double[Columns];
     private readonly double[] _velocity = new double[Columns];
@@ -293,7 +295,7 @@ internal sealed partial class VoicePill : Grid
             if (Measuring)
                 dc.DrawEllipse(DotGlow, null, new Point(indicator, 0), 5.2 + vitality * 1.8, 5.2 + vitality * 1.8);
             double radius = 3.15 + vitality * .7;
-            dc.DrawEllipse(Measuring ? White : Muted, null, new Point(indicator, 0), radius, radius);
+            dc.DrawEllipse(Measuring ? RecordDot : Muted, null, new Point(indicator, 0), radius, radius);
             dc.PushOpacity(open);
             double start = indicator + 13;
             double gap = Math.Max(0, (width - 85) / (Columns - 1));
@@ -344,8 +346,9 @@ internal sealed partial class VoicePill : Grid
                 dc.DrawLine(Cancel, new Point(p.X - 3, 3), new Point(p.X + 3, -3));
                 break;
             case Phase.Error or Phase.Warning:
-                dc.DrawLine(Warning, new Point(p.X, -4.7), new Point(p.X, .8));
-                dc.DrawEllipse(White, null, new Point(p.X, 4.2), 1, 1);
+                Pen pen = _phase == Phase.Warning ? Warning : Error;
+                dc.DrawLine(pen, new Point(p.X, -4.7), new Point(p.X, .8));
+                dc.DrawEllipse(pen.Brush, null, new Point(p.X, 4.2), 1, 1);
                 break;
             default:
                 dc.DrawEllipse(Muted, null, p, 3.1, 3.1);

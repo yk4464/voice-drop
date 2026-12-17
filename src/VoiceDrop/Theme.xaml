@@ -6,9 +6,9 @@
     <SolidColorBrush x:Key="Well" Color="#171719"/>
     <SolidColorBrush x:Key="Ink" Color="#F5F5F5"/>
     <SolidColorBrush x:Key="Sub" Color="#B0B0B4"/>
-    <SolidColorBrush x:Key="Accent" Color="#F3F3F4"/>
+    <SolidColorBrush x:Key="Accent" Color="#FF8067"/>
     <SolidColorBrush x:Key="Hover" Color="#343437"/>
-    <SolidColorBrush x:Key="Warn" Color="#E3E3E4"/>
+    <SolidColorBrush x:Key="Warn" Color="#FFCE8C"/>
 
     <Style TargetType="TextBlock">
         <Setter Property="VerticalAlignment" Value="Center"/>
@@ -65,7 +65,7 @@
     </Style>
     <Style x:Key="Primary" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
         <Setter Property="Background" Value="{StaticResource Accent}"/>
-        <Setter Property="Foreground" Value="#121214"/>
+        <Setter Property="Foreground" Value="#291611"/>
         <Setter Property="BorderBrush" Value="{StaticResource Accent}"/>
         <Setter Property="FontWeight" Value="SemiBold"/>
         <Setter Property="Padding" Value="20,0"/>
@@ -141,7 +141,7 @@
                             <Setter Property="Foreground" Value="{StaticResource Ink}"/>
                         </Trigger>
                         <Trigger Property="IsChecked" Value="True">
-                            <Setter Property="Foreground" Value="#FFFFFF"/>
+                            <Setter Property="Foreground" Value="#FF9A82"/>
                             <Setter TargetName="Surface" Property="Background" Value="Transparent"/>
                             <Setter Property="FontWeight" Value="SemiBold"/>
                         </Trigger>
@@ -199,7 +199,6 @@
                         <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Pill" Property="Opacity" Value=".85"/></Trigger>
                         <Trigger Property="IsChecked" Value="True">
                             <Setter TargetName="Pill" Property="Background" Value="{StaticResource Accent}"/>
-                            <Setter TargetName="Thumb" Property="Fill" Value="#18181A"/>
                             <Setter TargetName="Thumb" Property="HorizontalAlignment" Value="Right"/>
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Pill" Property="Opacity" Value=".4"/></Trigger>
@@ -210,7 +209,7 @@
     </Style>
     <Style TargetType="TextBox">
         <Setter Property="CaretBrush" Value="{StaticResource Accent}"/>
-        <Setter Property="SelectionBrush" Value="#646469"/>
+        <Setter Property="SelectionBrush" Value="#B16D55"/>
         <Setter Property="Foreground" Value="{StaticResource Ink}"/>
         <Setter Property="Background" Value="{StaticResource Well}"/>
         <Setter Property="VerticalContentAlignment" Value="Center"/>
@@ -244,7 +243,7 @@
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsSelected" Value="True">
                             <Setter Property="Foreground" Value="{StaticResource Accent}"/>
-                            <Setter TargetName="Item" Property="Background" Value="#353538"/>
+                            <Setter TargetName="Item" Property="Background" Value="#41302C"/>
                         </Trigger>
                         <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="Item" Property="Background" Value="#38383B"/></Trigger>
                     </ControlTemplate.Triggers>
@@ -270,7 +269,7 @@
                                               HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,14,0"/>
                                     </Border>
                                     <ControlTemplate.Triggers>
-                                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="#818185"/></Trigger>
+                                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="#998780"/></Trigger>
                                         <Trigger Property="IsChecked" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="{StaticResource Accent}"/></Trigger>
                                     </ControlTemplate.Triggers>
                                 </ControlTemplate>
