@@ -55,7 +55,7 @@ public static class AttachmentDelivery
 
         using var clip = FileClipboard.Copy(file, before != null, sequence, probe);
         if (before == null || original == null)
-            return new(DeliveryStatus.Copied, "录音文件已复制");
+            return new(DeliveryStatus.Copied, "文件已复制");
 
         bool restored = false;
         try
@@ -78,7 +78,7 @@ public static class AttachmentDelivery
                 restored = Restore(clip);
                 if (!autoSend || !original.Empty || !before.Focus.Empty || !current.Focus.Empty
                     || current.OtherAttachments || current.SendButton == null || !Safe())
-                    return new(DeliveryStatus.Attached, "已添加到 Codex", restored);
+                    return new(DeliveryStatus.Attached, "附件已就绪", restored);
 
                 return await TrySubmit(original, name, restored, Safe, cancellation);
             }
@@ -119,7 +119,7 @@ public static class AttachmentDelivery
                 await Task.Delay(150, cancellation);
                 var after = await Observe(original, name);
                 if (after is { RemoveFound: false, NameFound: false, Busy: false, Failed: false, Focus.Empty: true })
-                    return new(DeliveryStatus.Submitted, "已提交到 Codex", restored);
+                    return new(DeliveryStatus.Submitted, "已提交", restored);
             }
         }
         catch (Exception ex) when (ex is InvalidOperationException or ElementNotAvailableException or System.Runtime.InteropServices.COMException)

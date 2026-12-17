@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="VoiceDrop 设置" Width="610" Height="660" MinWidth="560" MinHeight="460"
         WindowStartupLocation="CenterScreen" WindowStyle="None" ResizeMode="CanResize"
-        Background="#101317" Foreground="#F2F5F8" FontSize="14"
+        Background="#141415" Foreground="#F2F5F8" FontSize="14"
         FontFamily="Segoe UI Variable Text, Microsoft YaHei UI, Microsoft YaHei"
         UseLayoutRounding="True" TextOptions.TextFormattingMode="Display"
         PreviewKeyDown="KeyPressed" PreviewKeyUp="KeyReleased" PreviewMouseDown="MousePressed"
@@ -31,12 +31,12 @@
                     <Canvas Width="64" Height="64">
                         <Rectangle Width="64" Height="64" RadiusX="17" RadiusY="17">
                             <Rectangle.Fill><LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-                                <GradientStop Color="#91FAD1" Offset="0"/>
-                                <GradientStop Color="#39CEC5" Offset="1"/>
+                                <GradientStop Color="#FFA481" Offset="0"/>
+                                <GradientStop Color="#F86C54" Offset="1"/>
                             </LinearGradientBrush></Rectangle.Fill>
                         </Rectangle>
                         <Path Data="M13 29 V36 M22.5 21 V41 M32 27 V48 M41.5 16 V39 M51 26 V33"
-                              Stroke="#0B2425" StrokeThickness="6" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                              Stroke="#361B18" StrokeThickness="6" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
                     </Canvas>
                 </Viewbox>
                 <TextBlock Text="VoiceDrop" FontSize="21" FontWeight="SemiBold" Margin="11,-2,0,0"/>
@@ -67,8 +67,8 @@
                                 <Button x:Name="BindButton" HorizontalAlignment="Right" Click="StartBinding"
                                         AutomationProperties.Name="更改录音快捷键" Height="39" Padding="13,0">
                                     <StackPanel Orientation="Horizontal">
-                                        <TextBlock x:Name="KeyName" Text="F8" FontWeight="SemiBold" MinWidth="24" TextAlignment="Center" Foreground="{StaticResource Mint}"/>
-                                        <Border Width="1" Height="15" Background="#3D464D" Margin="12,0"/>
+                                        <TextBlock x:Name="KeyName" FontWeight="SemiBold" MinWidth="24" TextAlignment="Center" Foreground="{StaticResource Accent}"/>
+                                        <Border Width="1" Height="15" Background="#46464B" Margin="12,0"/>
                                         <TextBlock Text="&#xE70F;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="13" Foreground="{StaticResource Sub}"/>
                                     </StackPanel>
                                 </Button>
@@ -180,7 +180,7 @@
                     </DockPanel>
                     <Border x:Name="Empty" Style="{StaticResource Section}" Height="268">
                         <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
-                            <TextBlock Text="&#xE8D6;" Style="{StaticResource Icon}" FontSize="30" Foreground="{StaticResource Mint}" Margin="0,0,0,14" HorizontalAlignment="Center"/>
+                            <TextBlock Text="&#xE8D6;" Style="{StaticResource Icon}" FontSize="30" Foreground="{StaticResource Accent}" Margin="0,0,0,14" HorizontalAlignment="Center"/>
                             <TextBlock Text="还没有录音" FontSize="16" HorizontalAlignment="Center"/>
                             <TextBlock Text="录音保存在本机，可随时回来复制。" Style="{StaticResource Hint}" Margin="0,8,0,0"/>
                         </StackPanel>

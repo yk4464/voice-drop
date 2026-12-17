@@ -151,8 +151,8 @@ internal partial class SettingsWindow : Window
         _binding(true);
         _modifier = 0;
         KeyName.Text = "请按键…";
-        KeyHint.Foreground = (Brush)FindResource("Mint");
-        KeyHint.Text = "按下 Fn、其他按键、组合键或鼠标侧键。按 Esc 放弃。";
+        KeyHint.Foreground = (Brush)FindResource("Accent");
+        KeyHint.Text = "请按下单键、组合键或鼠标侧键。按 Esc 放弃。";
         _keyTimeout.Stop();
         _keyTimeout.Start();
         BindButton.Focus();
@@ -189,7 +189,7 @@ internal partial class SettingsWindow : Window
             _hotkey = candidate;
             StopBinding();
             Status.Text = $"识别到 {candidate.DisplayName}，保存后生效。";
-            Status.Foreground = (Brush)FindResource("Mint");
+            Status.Foreground = (Brush)FindResource("Accent");
         }
         catch (Exception ex) { StopBinding("无法检查快捷键。"); Notify(ex.Message); }
     }

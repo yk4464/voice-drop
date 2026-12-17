@@ -98,7 +98,7 @@ internal sealed class TalkController(RecordingLibrary library) : IDisposable
             clip = library.New(_settings);
             source = library.Source(clip);
             Interlocked.Exchange(ref _level, 0);
-            Show(Phase.Starting, "正在打开麦克风");
+            var delayHint = Task.Delay(240, token);
             var hasPacket = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             float max = 0;
             TimeSpan spoken, duration;
@@ -111,7 +111,10 @@ internal sealed class TalkController(RecordingLibrary library) : IDisposable
                     hasPacket.TrySetResult();
                 };
                 mic.Failed += _ => finish.TrySetResult();
-                await mic.StartAsync(_settings.DeviceId, source, token);
+                var start = mic.StartAsync(_settings.DeviceId, source, token);
+                if (await Task.WhenAny(start, delayHint) == delayHint && !finish.Task.IsCompleted)
+                    Show(Phase.Starting, "正在打开麦克风");
+                await start;
                 if (await Task.WhenAny(hasPacket.Task, finish.Task) == hasPacket.Task && !finish.Task.IsCompleted)
                     Show(Phase.Recording, "正在录音");
                 await finish.Task;

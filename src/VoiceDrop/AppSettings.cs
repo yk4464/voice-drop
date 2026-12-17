@@ -8,7 +8,7 @@ internal enum TalkMode { Hold, Toggle }
 
 internal sealed record AppSettings
 {
-    public Shortcut Hotkey { get; init; } = new(0x77, Modifiers.None);
+    public Shortcut Hotkey { get; init; } = new(0x5D, Modifiers.None);
     public TalkMode Mode { get; init; }
     public string? DeviceId { get; init; }
     public AudioFormat Format { get; init; } = AudioFormat.M4a;

@@ -77,7 +77,7 @@ internal static class Program
         var initial = new AppSettings();
         Check(initial is { AutoSend: false, Mode: TalkMode.Hold, Restricted: false, Format: AudioFormat.M4a, KeepDays: 7 },
             "默认交互无效");
-        Check(initial.Validate() == null && initial.Hotkey.DisplayName == "F8", "默认键无效");
+        Check(initial.Validate() == null && initial.Hotkey.Key == 0x5D && initial.Hotkey.DisplayName == "菜单键", "默认键无效");
         Check((initial with { Folder = @"\\server\remote" }).Validate() != null, "不应写入远程共享");
         Check((initial with { KeepDays = -1 }).Validate() != null, "非法清理周期");
         var options = initial with
@@ -129,6 +129,8 @@ internal static class Program
     private static void Hook()
     {
         using var listener = new HotkeyListener { Enabled = false };
+        var key = new AppSettings().Hotkey;
+        Console.WriteLine($"当前默认键={key.DisplayName}，检测到已注册冲突={key.IsRegisteredElsewhere()}");
         listener.Configure(new Shortcut(0x77, Modifiers.None), _ => false);
         listener.Configure(new Shortcut(5, Modifiers.Alt), _ => false);
         listener.Configure(new Shortcut(0x5D, Modifiers.None), _ => false);
@@ -194,10 +196,15 @@ internal static class Program
         Check(overlay.IsVisible && before != new System.Windows.Interop.WindowInteropHelper(overlay).Handle, "悬浮窗未出现");
         Check(WindowTarget.Foreground != new System.Windows.Interop.WindowInteropHelper(overlay).Handle, "悬浮窗抢占焦点");
         if (images != null) Capture((FrameworkElement)overlay.Content, images, "Recording", 192);
-        overlay.Present(new(Phase.Success, "已添加到 Codex", original));
-        await Task.Delay(200);
-        if (images != null) Capture((FrameworkElement)overlay.Content, images, "Success", 192);
-        await Task.Delay(1550);
+        overlay.Present(new(Phase.Processing, "正在整理录音", original));
+        await Task.Delay(110);
+        overlay.Present(new(Phase.Success, "附件已就绪", original));
+        await Task.Delay(380);
+        Check(!overlay.IsVisible, "自动附加成功后应静默收起");
+        overlay.Present(new(Phase.Success, "文件已复制", original));
+        await Task.Delay(220);
+        if (images != null) Capture((FrameworkElement)overlay.Content, images, "Copied", 192);
+        await Task.Delay(1250);
         Check(!overlay.IsVisible, "悬浮窗没有自动消失");
         overlay.Close();
         Console.WriteLine($"设置渲染、切页、悬浮窗进出通过，前台窗口全程未切换={before == WindowTarget.Foreground}");
@@ -235,6 +242,7 @@ internal static class Program
         var focus = await AttachmentDelivery.CaptureAsync(target);
         Check(focus is { Empty: true, HasSelection: false } && guard.Current, "请先聚焦空白 Codex 主对话框");
         await Task.Delay(700);
+        Console.WriteLine($"粘贴前焦点连续={guard.Current}");
         var result = await AttachmentDelivery.DeliverAsync(audio, focus, false, () => guard.Current, true);
         Console.WriteLine($"结果={result.Status} 剪贴板恢复={result.ClipboardRestored} 焦点连续={guard.Current}");
         Check(result.Status == DeliveryStatus.Attached, "未能确认测试附件");
