@@ -3,7 +3,7 @@ using Windows.Media.Transcoding;
 
 namespace VoiceDrop.Audio;
 
-public enum AudioFormat { M4a, Mp3, Wav }
+public enum AudioFormat { M4a, Mp3, Wav, Ogg }
 
 public static class AudioEncoder
 {
@@ -33,6 +33,14 @@ public static class AudioEncoder
             {
                 if (format == AudioFormat.Wav)
                     await source.CopyToAsync(destination, token).ConfigureAwait(false);
+                else if (format == AudioFormat.Ogg)
+                {
+                    if (wave.Format is not { FormatTag: 1, Channels: 1, SamplesPerSecond: PcmWaveWriter.SampleRate,
+                        BitsPerSample: 16, BlockAlign: sizeof(short) })
+                        throw new InvalidDataException("Opus 需要 48 kHz、16 位的单声道 PCM 录音。");
+                    source.Position = wave.DataOffset;
+                    OggOpusEncoder.Encode(source, destination, wave.DataSize / sizeof(short), token);
+                }
                 else if (format == AudioFormat.Mp3 && wave.IsPcm)
                 {
                     using var padded = new Mp3WaveInput(source, wave.DataOffset, wave.DataSize, wave.Format);
