@@ -1,4 +1,6 @@
 using System.Runtime.InteropServices;
+using Concentus;
+using Concentus.Oggfile;
 using VoiceDrop.Audio;
 using Windows.Media.MediaProperties;
 using Windows.Media.Transcoding;
@@ -35,11 +37,17 @@ try
             InspectTone(output);
             Console.WriteLine("WAV 副本与原文件逐字节一致");
         }
+        else if (format == AudioFormat.Ogg)
+        {
+            Check(new FileInfo(output).Length < original.Length / 15, "Opus 语音文件过大");
+            InspectSamples(DecodeOpus(output, Frames));
+        }
         else
         {
             await CheckCompressedAudioAsync(output, format);
         }
     }
+    await CheckOpusBoundariesAsync(folder);
     await CheckFailuresAsync(input, folder);
     Check(original.SequenceEqual(File.ReadAllBytes(input)), "编码过程改动了原始 WAV");
     Console.WriteLine("通过全部离线验证，未打开采集流");
@@ -153,6 +161,51 @@ static async Task CheckCompressedAudioAsync(string path, AudioFormat format)
     InspectTone(decoded);
 }
 
+static short[] DecodeOpus(string path, int samples)
+{
+    using var input = File.OpenRead(path);
+    Span<byte> head = stackalloc byte[47];
+    input.ReadExactly(head);
+    Check(head.StartsWith("OggS"u8) && head[28..].StartsWith("OpusHead"u8)
+        && head[37] == 1 && BitConverter.ToInt32(head[40..]) == Rate, "应为 Ogg Opus 单声道 48 kHz");
+    int skip = BitConverter.ToUInt16(head[38..]);
+    Check(skip > 0, "未标记 Opus 编码延迟");
+    input.Position = 0;
+    using var decoder = OpusCodecFactory.CreateDecoder(Rate, 1);
+    var reader = new OpusOggReadStream(decoder, input);
+    try
+    {
+        var pcm = new List<short>();
+        while (reader.HasNextPacket)
+        {
+            var packet = reader.DecodeNextPacket() ?? throw new InvalidDataException(reader.LastError ?? "Opus 含空包");
+            pcm.AddRange(packet);
+        }
+        Check(reader.LastError == null && reader.GranuleCount == samples + skip, "Opus 结束位置错误");
+        Check(pcm.Count - reader.GranuleCount is >= 0 and < 960, "Opus 尾帧缺失或多补了一帧");
+        return CollectionsMarshal.AsSpan(pcm).Slice(skip, samples).ToArray();
+    }
+    finally { reader.Close(); }
+}
+
+static async Task CheckOpusBoundariesAsync(string folder)
+{
+    // 每页一秒、每帧 20 ms，编码器延迟 312 个采样。覆盖整页前后和最短录音。
+    foreach (int length in new[] { Rate * 3 / 10, Rate - 313, Rate - 312, Rate - 311, Rate - 1, Rate })
+    {
+        string path = Path.Combine(folder, $"尾音-{length}.wav");
+        var samples = new short[length];
+        for (int i = length - 480; i < length; i++)
+            samples[i] = (short)(16000 * Math.Sin(2 * Math.PI * Frequency * i / Rate));
+        using (var writer = new PcmWaveWriter(path)) writer.Append(samples);
+        string output = Path.ChangeExtension(path, ".ogg");
+        await AudioEncoder.EncodeAsync(path, output, AudioFormat.Ogg, CancellationToken.None);
+        var decoded = DecodeOpus(output, length);
+        Check(decoded[^240..].Any(value => Math.Abs((int)value) > 1000), $"Opus 丢失尾音，长度 {length}");
+    }
+    Console.WriteLine("Opus 整帧、跨页与尾音验证通过");
+}
+
 static void InspectTone(string path)
 {
     using var stream = File.OpenRead(path);
@@ -169,30 +222,34 @@ static void InspectTone(string path)
             stream.Position += size + (size & 1);
             continue;
         }
-        var pcm = MemoryMarshal.Cast<byte, short>(reader.ReadBytes(size));
-        Check(pcm.Length >= Frames - Rate / 100 && pcm.Length < Frames + Rate * 8 / 100, "解码时长偏差过大");
-        int first = 0;
-        int last = pcm.Length - 1;
-        while (first < pcm.Length && Math.Abs((int)pcm[first]) < 1_000)
-            first++;
-        while (last > first && Math.Abs((int)pcm[last]) < 1_000)
-            last--;
-        Check(last - first + 1 >= Frames - Rate * 15 / 1000, "解码后有效声音的尾部丢失");
-        var middle = pcm.Slice(Rate / 2, Rate);
-        int crossings = 0;
-        double squares = 0;
-        for (int i = 1; i < middle.Length; i++)
-        {
-            if (middle[i - 1] <= 0 && middle[i] > 0)
-                crossings++;
-            squares += middle[i] * middle[i];
-        }
-        double rms = Math.Sqrt(squares / middle.Length) / 32768;
-        Check(Math.Abs(crossings - Frequency) <= 2 && rms is > 0.25 and < 0.45, "解码音调或幅度异常");
-        Console.WriteLine($"解码时长 {pcm.Length / (double)Rate:F4} 秒，频率约 {crossings} Hz，均方根 {rms:F3}");
+        InspectSamples(MemoryMarshal.Cast<byte, short>(reader.ReadBytes(size)));
         return;
     }
     throw new InvalidDataException("解码后没有音频数据");
+}
+
+static void InspectSamples(ReadOnlySpan<short> pcm)
+{
+    Check(pcm.Length >= Frames - Rate / 100 && pcm.Length < Frames + Rate * 8 / 100, "解码时长偏差过大");
+    int first = 0;
+    int last = pcm.Length - 1;
+    while (first < pcm.Length && Math.Abs((int)pcm[first]) < 1_000)
+        first++;
+    while (last > first && Math.Abs((int)pcm[last]) < 1_000)
+        last--;
+    Check(last - first + 1 >= Frames - Rate * 15 / 1000, "解码后有效声音的尾部丢失");
+    var middle = pcm.Slice(Rate / 2, Rate);
+    int crossings = 0;
+    double squares = 0;
+    for (int i = 1; i < middle.Length; i++)
+    {
+        if (middle[i - 1] <= 0 && middle[i] > 0)
+            crossings++;
+        squares += middle[i] * middle[i];
+    }
+    double rms = Math.Sqrt(squares / middle.Length) / 32768;
+    Check(Math.Abs(crossings - Frequency) <= 2 && rms is > 0.25 and < 0.45, "解码音调或幅度异常");
+    Console.WriteLine($"解码时长 {pcm.Length / (double)Rate:F4} 秒，频率约 {crossings} Hz，均方根 {rms:F3}");
 }
 
 static async Task CheckFailuresAsync(string input, string folder)
@@ -212,6 +269,13 @@ static async Task CheckFailuresAsync(string input, string folder)
         AudioEncoder.EncodeAsync(Path.Combine(folder, "不存在.wav"), output, AudioFormat.Mp3, CancellationToken.None));
     await ExpectAsync<ArgumentOutOfRangeException>(() =>
         AudioEncoder.EncodeAsync(input, output, (AudioFormat)999, CancellationToken.None));
+    string unsupported = Path.Combine(folder, "低采样率.wav");
+    byte[] lowRate = File.ReadAllBytes(input);
+    BitConverter.TryWriteBytes(lowRate.AsSpan(24), 24_000);
+    BitConverter.TryWriteBytes(lowRate.AsSpan(28), 48_000);
+    File.WriteAllBytes(unsupported, lowRate);
+    await ExpectAsync<InvalidDataException>(() =>
+        AudioEncoder.EncodeAsync(unsupported, output, AudioFormat.Ogg, CancellationToken.None));
     Check(!File.Exists(output), "取消或无效输入留下了成品");
 
     File.WriteAllBytes(output, [1, 2, 3]);

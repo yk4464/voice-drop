@@ -14,6 +14,7 @@ internal partial class SettingsWindow : Window
         public override string ToString() => Name;
     }
     private static readonly int[] Days = [1, 3, 7, 14, 30, 90, 0];
+    private readonly Dictionary<AudioFormat, RadioButton> _formats;
     private readonly AppSettings _settings;
     private readonly RecordingLibrary _library;
     private readonly Action<AppSettings, bool> _save;
@@ -44,7 +45,12 @@ internal partial class SettingsWindow : Window
         Height = Math.Min(Height, MaxHeight);
         KeyName.Text = _hotkey.DisplayName;
         (settings.Mode == TalkMode.Hold ? Hold : Toggle).IsChecked = true;
-        (settings.Format switch { AudioFormat.Wav => Wav, AudioFormat.Mp3 => Mp3, _ => M4a }).IsChecked = true;
+        _formats = new()
+        {
+            [AudioFormat.M4a] = M4a, [AudioFormat.Ogg] = Ogg,
+            [AudioFormat.Mp3] = Mp3, [AudioFormat.Wav] = Wav
+        };
+        _formats[settings.Format].IsChecked = true;
         AutoSend.IsChecked = settings.AutoSend;
         (settings.Restricted ? Restricted : Everywhere).IsChecked = true;
         AppList.Text = string.Join(", ", settings.AllowedApps);
@@ -295,7 +301,7 @@ internal partial class SettingsWindow : Window
             var settings = _settings with
             {
                 Hotkey = _hotkey, Mode = Hold.IsChecked == true ? TalkMode.Hold : TalkMode.Toggle,
-                Format = M4a.IsChecked == true ? AudioFormat.M4a : Mp3.IsChecked == true ? AudioFormat.Mp3 : AudioFormat.Wav,
+                Format = _formats.Single(entry => entry.Value.IsChecked == true).Key,
                 DeviceId = Device.SelectedItem is DeviceRow row ? row.Id : _settings.DeviceId,
                 AutoSend = AutoSend.IsChecked == true, Restricted = Restricted.IsChecked == true,
                 AllowedApps = AppSettings.ParseApps(AppList.Text),

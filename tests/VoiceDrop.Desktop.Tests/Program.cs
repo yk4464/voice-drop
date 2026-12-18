@@ -202,7 +202,25 @@ internal static class Program
         try { await library.PrepareAsync(dates[3], CancellationToken.None); }
         catch (IOException) { rejected = true; }
         Check(rejected, "拒绝复制发生变化的文件");
-        Console.WriteLine("配置持久化、恢复、过期清理、外部文件保护通过");
+
+        AppStorage.Save(config, options with { Format = AudioFormat.Ogg });
+        var opus = library.New(AppStorage.Load<AppSettings>(config));
+        Tone(library.Source(opus));
+        library.Track(opus);
+        library.Load();
+        var pending = library.Items.Single(x => x.Id == opus.Id);
+        Check(pending is { Format: AudioFormat.Ogg, Pending: true } && library.AvailablePath(pending) == library.Source(opus),
+            "重载后未保留待编码的 Opus 录音");
+        var encoded = await library.PrepareAsync(pending, CancellationToken.None);
+        Check(Path.GetExtension(encoded.File) == ".ogg" && encoded.Size > 0 && File.Exists(encoded.File)
+            && !File.Exists(library.Source(opus)), "Opus 录音未正确转存");
+        library.Load();
+        var retry = await library.PrepareAsync(library.Items.Single(x => x.Id == opus.Id), CancellationToken.None);
+        Check(retry == encoded, "重试时未复用原有的 Ogg 文件");
+        library.Complete(retry);
+        library.Load();
+        Check(library.Items.Single(x => x.Id == opus.Id) == (encoded with { Pending = false }), "Opus 录音完成状态未保留");
+        Console.WriteLine("配置持久化、恢复、过期清理、外部文件保护和 Opus 重试通过");
     }
 
     private static void Hook()
@@ -224,18 +242,32 @@ internal static class Program
     {
         bool binding = false;
         AppSettings? saved = null;
-        var window = new SettingsWindow(new AppSettings(), library, (s, _) => saved = s, x => binding = x,
-            _ => throw new Exception("不应触发真实复制"))
+        async Task<SettingsWindow> ShowSettings(AppSettings settings)
         {
-            WindowStartupLocation = WindowStartupLocation.Manual,
-            Left = -14000, Top = -14000, ShowActivated = false, ShowInTaskbar = false
-        };
+            var dialog = new SettingsWindow(settings, library, (s, _) => saved = s, x => binding = x,
+                _ => throw new Exception("不应触发真实复制"))
+            {
+                WindowStartupLocation = WindowStartupLocation.Manual,
+                Left = -14000, Top = -14000, ShowActivated = false, ShowInTaskbar = false
+            };
+            dialog.Show();
+            var device = Element<ComboBox>(dialog, "Device");
+            for (int i = 0; i < 60 && device.Items.Count == 0; i++) await Task.Delay(50);
+            await Layout(dialog);
+            Check(device.Items.Count >= 1, "输入设备未加载");
+            Check(WindowTarget.Foreground != new System.Windows.Interop.WindowInteropHelper(dialog).Handle, "后台窗口抢占焦点");
+            return dialog;
+        }
+
         var original = WindowTarget.Foreground;
-        window.Show();
-        for (int i = 0; i < 60 && Element<ComboBox>(window, "Device").Items.Count == 0; i++) await Task.Delay(50);
-        await Layout(window);
-        Check(Element<ComboBox>(window, "Device").Items.Count >= 1, "输入设备未加载");
-        Check(WindowTarget.Foreground != new System.Windows.Interop.WindowInteropHelper(window).Handle, "后台窗口抢占焦点");
+        var picker = await ShowSettings(new AppSettings());
+        Check(Element<RadioButton>(picker, "M4a").IsChecked == true, "默认格式应为 M4A");
+        Element<RadioButton>(picker, "Ogg").IsChecked = true;
+        Element<Button>(picker, "ApplyButton").RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        Check(!picker.IsVisible && saved?.Format == AudioFormat.Ogg, "选择 Opus 后未保存格式");
+        var window = await ShowSettings(saved!);
+        saved = null;
+        Check(Element<RadioButton>(window, "Ogg").IsChecked == true, "重新打开设置时未选中 Opus");
         foreach (string tab in new[] { "RecordTab", "DeliveryTab", "HistoryTab" })
         {
             Element<RadioButton>(window, tab).IsChecked = true;

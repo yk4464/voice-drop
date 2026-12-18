@@ -146,10 +146,17 @@
                                         <TextBlock Text="音频格式"/>
                                     </StackPanel>
                                     <Border Style="{StaticResource SegmentGroup}">
-                                        <UniformGrid Columns="3">
-                                            <RadioButton x:Name="M4a" Content="M4A" Style="{StaticResource Segment}" ToolTip="AAC，48 kHz，96 kbps，约 720 KB / 分钟"/>
-                                            <RadioButton x:Name="Mp3" Content="MP3" Style="{StaticResource Segment}" ToolTip="48 kHz，128 kbps，约 960 KB / 分钟"/>
-                                            <RadioButton x:Name="Wav" Content="WAV" Style="{StaticResource Segment}" ToolTip="无损 PCM，48 kHz，16 位，约 5.8 MB / 分钟"/>
+                                        <UniformGrid Columns="4">
+                                            <UniformGrid.Resources>
+                                                <Style TargetType="RadioButton" BasedOn="{StaticResource Segment}">
+                                                    <Setter Property="Padding" Value="6,0"/>
+                                                </Style>
+                                            </UniformGrid.Resources>
+                                            <RadioButton x:Name="M4a" Content="M4A" ToolTip="AAC，48 kHz，96 kbps，约 720 KB / 分钟"/>
+                                            <RadioButton x:Name="Ogg" Content="Opus" AutomationProperties.Name="Ogg Opus（.ogg）"
+                                                         ToolTip="Ogg Opus（.ogg），单声道语音，24 kbps 可变码率，约 180 KB / 分钟"/>
+                                            <RadioButton x:Name="Mp3" Content="MP3" ToolTip="48 kHz，128 kbps，约 960 KB / 分钟"/>
+                                            <RadioButton x:Name="Wav" Content="WAV" ToolTip="无损 PCM，48 kHz，16 位，约 5.8 MB / 分钟"/>
                                         </UniformGrid>
                                     </Border>
                                 </Grid>
