@@ -1,8 +1,50 @@
 use super::*;
 
 #[test]
+#[ignore = "在交互式桌面上测量录音条的实际提交间隔"]
+fn measure_frame_pacing() -> Result<()> {
+    let peak = Arc::new(AtomicU32::new(0));
+    let mut overlay = Overlay::new(peak.clone(), || (), || ())?;
+    let hwnd = overlay.hwnd;
+    {
+        let mut window = overlay.window.borrow_mut();
+        window.origin = POINT {
+            x: -14000,
+            y: -14000,
+        };
+        window.set_phase(hwnd, Phase::Recording, "正在录音")?;
+    }
+    overlay.present(Phase::Recording, "正在录音", 0)?;
+    crate::pacing::measure(hwnd.0, FRAME, std::time::Duration::from_secs(5), |t| {
+        peak.store(
+            (0.05 + 0.04 * (t.as_secs_f32() * 27.).sin()).to_bits(),
+            Ordering::Relaxed,
+        );
+    });
+    assert!(overlay.take_error().is_none());
+    assert_ne!(unsafe { GetForegroundWindow() }, hwnd);
+    overlay.present(Phase::Success, "文件已复制", 0)?;
+    let deadline = Instant::now() + std::time::Duration::from_secs(3);
+    let mut idle = false;
+    while overlay.window.borrow().pill.visible && Instant::now() < deadline {
+        let mut msg = MSG::default();
+        unsafe {
+            if PeekMessageW(&mut msg, Some(hwnd), 0, 0, PM_REMOVE).as_bool() {
+                DispatchMessageW(&msg);
+            } else {
+                MsgWaitForMultipleObjectsEx(None, 20, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            }
+        }
+        idle |= overlay.window.borrow().waiting;
+    }
+    assert!(idle && !unsafe { IsWindowVisible(hwnd) }.as_bool());
+    assert!(overlay.take_error().is_none());
+    Ok(())
+}
+
+#[test]
 fn motion_is_independent_of_frame_rate() {
-    for hz in [60, 90, 120, 144, 240] {
+    for hz in [60, 90, 120, 144, 180, 240] {
         let mut pill = Pill::default();
         pill.present(Phase::Recording, 0.0, 0.0);
         let mut widest = 0.0_f32;
@@ -39,6 +81,43 @@ fn motion_is_independent_of_frame_rate() {
         pill.step(2.31, 0.0, true);
         assert!(!pill.visible && !pill.in_motion());
     }
+}
+
+#[test]
+fn settled_status_sleeps_then_closes_without_a_jump() -> Result<()> {
+    let overlay = Overlay::new(Arc::default(), || (), || ())?;
+    let hwnd = overlay.hwnd;
+    let mut window = overlay.window.borrow_mut();
+    window.origin = POINT {
+        x: -14000,
+        y: -14000,
+    };
+    window.set_phase(hwnd, Phase::Warning, "录音已保留")?;
+    window.started -= std::time::Duration::from_millis(800);
+    window.tick(hwnd)?;
+    assert!(window.waiting);
+    assert!(
+        window
+            .pill
+            .idle_delay_ms()
+            .is_some_and(|d| d > 0 && d <= 1601)
+    );
+    let width = window.pill.width.value;
+    let alpha = window.pill.alpha;
+    window.pill.step(2.5, 0., true);
+    assert!(window.pill.idle_delay_ms().is_none());
+    assert_eq!(window.pill.width.value, width);
+    assert_eq!(window.pill.alpha, alpha);
+    window.pill.step(2.58, 0., true);
+    assert!(window.pill.width.value < width && window.pill.alpha < alpha);
+    window.set_phase(hwnd, Phase::Recording, "正在录音")?;
+    assert!(!window.waiting && window.pill.measuring());
+    drop(window);
+    unsafe {
+        SendMessageW(hwnd, WM_TIMER, Some(WPARAM(DISMISS_TIMER)), None);
+    }
+    assert!(overlay.window.borrow().pill.measuring());
+    Ok(())
 }
 
 #[test]

@@ -5,6 +5,7 @@ pub(super) const DAYS: [u32; 7] = [1, 3, 7, 14, 30, 90, 0];
 pub(super) const TOP: f32 = 82.;
 const LEFT: f32 = 208.;
 const FOOT: f32 = 76.;
+const SIDEBAR: u32 = 0x131315;
 const BG: u32 = 0x242426;
 const EDGE: u32 = 0x343436;
 const WELL: u32 = 0x171719;
@@ -80,6 +81,26 @@ pub(super) struct Layout {
 }
 
 impl Layout {
+    fn switch_rect(self, control: Control) -> Rect {
+        match control {
+            Startup => rect(116., self.height - 50., 42., 24.),
+            AutoSend => rect(LEFT + self.page.w - 63., TOP - self.offset + 19., 42., 24.),
+            _ => unreachable!(),
+        }
+    }
+
+    pub fn motion_area(self, control: Control) -> Option<(Rect, u32)> {
+        match control {
+            Nav(_) => Some((rect(13., TOP, 154., 138.).inset(-2.), SIDEBAR)),
+            Startup => Some((self.switch_rect(control).inset(-2.), SIDEBAR)),
+            AutoSend => {
+                let r = self.switch_rect(control).inset(-2.);
+                (r.y >= TOP).then_some((r, BG))
+            }
+            _ => None,
+        }
+    }
+
     pub fn new(width: f32, height: f32, f: &Form) -> Self {
         let page = rect(LEFT, TOP, width - LEFT - 28., (height - TOP - FOOT).max(1.));
         let extra = if f.settings.restricted { 52. } else { 0. };
@@ -228,9 +249,21 @@ impl View<'_> {
             .text(r, glyph, Font::Tool, if selected { INK } else { SUB });
     }
 
-    fn switch(&mut self, id: Control, r: Rect, value: f32, hint: &str) {
+    fn switch(&mut self, id: Control) {
+        let r = self.layout.switch_rect(id);
+        let value = self.form.value(id);
+        let hint = if id == Startup {
+            "登录 Windows 时在后台启动"
+        } else {
+            "确认录音已附加后发送。关闭时只附加，不发送。"
+        };
         self.item(id, r, hint);
-        let bg = if value > 0.5 { ACCENT } else { 0x54545b };
+        let channel = |shift: u32| {
+            let start = ((0x54545bu32 >> shift) & 255) as f32;
+            let end = ((ACCENT >> shift) & 255) as f32;
+            ((start + (end - start) * value).round() as u32) << shift
+        };
+        let bg = channel(16) | channel(8) | channel(0);
         if self.focus == Some(id) || self.hover == Some(id) {
             self.c.fill(r.inset(-1.), 13., SUB);
         }
@@ -414,12 +447,7 @@ impl View<'_> {
         let extra = if s.restricted { 52. } else { 0. };
         self.c.panel(rect(LEFT, y, w, 127. + extra), 15., BG, EDGE);
         self.label(y + 31., "\u{e724}", "在 Codex 空白草稿中自动发送");
-        self.switch(
-            AutoSend,
-            rect(right - 42., y + 19., 42., 24.),
-            f.value(AutoSend),
-            "确认录音已附加后发送。关闭时只附加，不发送。",
-        );
+        self.switch(AutoSend);
         self.line(y + 61.);
         self.label(y + 94., "\u{e81d}", "快捷键范围");
         self.segment(
@@ -522,14 +550,13 @@ impl View<'_> {
         }
     }
 
-    pub fn draw(mut self) -> Vec<Hit> {
+    pub fn draw_motion(&mut self, target: Control) {
+        if matches!(target, Startup | AutoSend) {
+            self.switch(target);
+            return;
+        }
         let f = self.form;
-        let w = self.layout.width;
-        let h = self.layout.height;
         let c = self.c;
-        c.fill(rect(0., 0., 180., h), 0., 0x131315);
-        c.fill(rect(179., 0., 1., h), 0., 0x28282a);
-        c.text(rect(62., 0., 116., 78.), "VoiceDrop", Font::Brand, INK);
         c.fill(
             rect(13., TOP + 48. * f.value(Nav(f.page)), 154., 42.),
             10.,
@@ -561,18 +588,24 @@ impl View<'_> {
                 color,
             );
         }
+    }
+
+    pub fn draw(mut self) -> Vec<Hit> {
+        let f = self.form;
+        let w = self.layout.width;
+        let h = self.layout.height;
+        let c = self.c;
+        c.fill(rect(0., 0., 180., h), 0., SIDEBAR);
+        c.fill(rect(179., 0., 1., h), 0., 0x28282a);
+        c.text(rect(62., 0., 116., 78.), "VoiceDrop", Font::Brand, INK);
+        self.draw_motion(Nav(f.page));
         c.text(
             rect(22., h - FOOT, 90., FOOT),
             "开机自启",
             Font::Small,
             0xd5d4d8,
         );
-        self.switch(
-            Startup,
-            rect(116., h - 50., 42., 24.),
-            f.value(Startup),
-            "登录 Windows 时在后台启动",
-        );
+        self.switch(Startup);
         c.text(
             rect(LEFT, 0., w - LEFT - 100., TOP),
             f.page.title(),
