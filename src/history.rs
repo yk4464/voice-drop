@@ -140,6 +140,7 @@ impl History {
         let queue = queue.clone();
         let (commands, receiver) = mpsc::channel();
         let cancelled = Arc::new(AtomicBool::new(false));
+        crate::tray::interrupt_on_lock(&cancelled);
         let stop = cancelled.clone();
         self.worker = Some(
             thread::Builder::new()

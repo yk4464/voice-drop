@@ -1,6 +1,6 @@
 use super::composer::{Action, Apartment};
 use super::{Clipboard, DeliveryStatus, Mode, Session, Target, clipboard, contains, run};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use std::path::{Path, absolute};
 use std::sync::atomic::AtomicBool;
 use std::thread::sleep;
@@ -24,8 +24,14 @@ pub fn probe(args: &[String]) -> Result<i32> {
         }
         [command, file] if command == "clipboard" => {
             let path = absolute(file)?;
-            let mut copy = Clipboard::copy(&path, clipboard::sequence(), true, true)?
-                .context("剪贴板已变化，测试已停止。")?;
+            let mut copy =
+                match Clipboard::copy(&path, clipboard::sequence(), true, &AtomicBool::new(false))?
+                {
+                    clipboard::CopyResult::Written(copy) => copy,
+                    clipboard::CopyResult::Skipped(reason) => {
+                        anyhow::bail!("剪贴板测试已停止。{reason}")
+                    }
+                };
             let matches = contains(&path).map(|found| found && copy.current());
             let restored = copy.restore()?;
             let matches = matches?;

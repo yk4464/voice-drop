@@ -3,6 +3,7 @@ use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf, absolute};
 use std::ptr::{copy_nonoverlapping, null, null_mut};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::sleep;
 use std::time::Duration;
 use windows_sys::Win32::{
@@ -236,6 +237,28 @@ pub(super) struct Clipboard {
     backup: Option<Vec<Block>>,
 }
 
+pub(super) enum CopyResult {
+    Written(Clipboard),
+    Skipped(&'static str),
+}
+
+fn skip_write(
+    expected: u32,
+    current: u32,
+    interrupted: bool,
+    backed_up: bool,
+) -> Option<&'static str> {
+    if interrupted {
+        Some("录音已保留，可从托盘复制")
+    } else if !unchanged(expected, current) {
+        Some("剪贴板已变化，录音已保留")
+    } else if !backed_up {
+        Some("无法备份剪贴板，请从托盘复制")
+    } else {
+        None
+    }
+}
+
 impl Clipboard {
     pub fn current(&self) -> bool {
         unchanged(self.sequence, sequence())
@@ -245,24 +268,32 @@ impl Clipboard {
         file: &Path,
         expected: u32,
         preserve: bool,
-        require_backup: bool,
-    ) -> Result<Option<Self>> {
-        if !unchanged(expected, sequence()) {
-            return Ok(None);
+        interrupted: &AtomicBool,
+    ) -> Result<CopyResult> {
+        let blocked = |ready| {
+            skip_write(
+                expected,
+                sequence(),
+                interrupted.load(Ordering::Acquire),
+                ready,
+            )
+        };
+        if let Some(reason) = blocked(true) {
+            return Ok(CopyResult::Skipped(reason));
         }
         let file = absolute(file)?;
         ensure!(file.is_file(), "录音文件不存在。");
         let mut block = Block::file(&file)?;
         let access = Access::open(true)?;
         // 等待打开剪贴板时仍可能有新复制，必须在独占访问期间确认。
-        if !unchanged(expected, sequence()) {
-            return Ok(None);
+        if let Some(reason) = blocked(true) {
+            return Ok(CopyResult::Skipped(reason));
         }
         let mut backup = if preserve { access.snapshot() } else { None };
-        ensure!(
-            !require_backup || backup.is_some(),
-            "无法完整备份当前剪贴板，测试已停止。"
-        );
+        // 原程序可能在请求数据时才渲染剪贴板。备份成功后仍需复查锁屏与序号。
+        if let Some(reason) = blocked(!preserve || backup.is_some()) {
+            return Ok(CopyResult::Skipped(reason));
+        }
         access.empty()?;
         let result = block.transfer().and_then(|_| {
             ensure!(access.contains(&file)?, "未能从剪贴板读回录音文件。");
@@ -276,7 +307,7 @@ impl Clipboard {
             }
             return Err(err);
         }
-        Ok(Some(Self {
+        Ok(CopyResult::Written(Self {
             file,
             sequence: sequence(),
             backup,
@@ -322,5 +353,9 @@ mod tests {
         assert!(!unchanged(u32::MAX, 1));
         assert!(!unchanged(0, 0));
         assert!(!unchanged(42, 0));
+        assert_eq!(skip_write(42, 42, false, true), None);
+        assert!(skip_write(42, 42, true, true).is_some());
+        assert!(skip_write(42, 43, false, true).is_some());
+        assert!(skip_write(42, 42, false, false).unwrap().contains("备份"));
     }
 }

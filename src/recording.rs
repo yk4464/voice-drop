@@ -25,7 +25,7 @@ pub struct Control {
     stop_at: OnceLock<Instant>,
     cancelled: AtomicBool,
     short: AtomicBool,
-    interrupted: AtomicBool,
+    pub interrupted: Arc<AtomicBool>,
     expected_clipboard: AtomicU32,
 }
 
@@ -43,7 +43,7 @@ impl Control {
     }
 
     fn stopped_at(&self, now: Instant) -> bool {
-        if self.stop.load(Ordering::Acquire) {
+        if self.stop.load(Ordering::Acquire) || self.interrupted.load(Ordering::Acquire) {
             return true;
         }
         if self.stop_at.get().is_some_and(|&deadline| now >= deadline) {
@@ -131,7 +131,22 @@ impl Capture {
     }
 }
 
-pub type Feedback = (Phase, String);
+#[derive(Debug)]
+pub struct Feedback {
+    pub phase: Phase,
+    pub message: String,
+    pub detail: Option<String>,
+}
+
+impl Feedback {
+    pub fn new(phase: Phase, message: impl Into<String>) -> Self {
+        Self {
+            phase,
+            message: message.into(),
+            detail: None,
+        }
+    }
+}
 
 pub fn record(
     library: &mut Library,
@@ -161,7 +176,7 @@ pub fn record(
 
     if control.cancelled.load(Ordering::Acquire) {
         remove_if_present(&source).context("已取消，临时文件清理失败。")?;
-        return Ok((Phase::Cancel, "录音已取消".into()));
+        return Ok(Feedback::new(Phase::Cancel, "录音已取消"));
     }
     let duration = match result {
         Ok(duration) => duration,
@@ -179,16 +194,16 @@ pub fn record(
     };
     if control.short.load(Ordering::Acquire) || duration < MIN_AUDIO {
         remove_if_present(&source)?;
-        return Ok((Phase::Cancel, "录音太短，已忽略".into()));
+        return Ok(Feedback::new(Phase::Cancel, "录音太短，已忽略"));
     }
     notify(Phase::Processing);
     library.track(clip.clone())?;
     let ready = library.prepare(clip)?;
     if control.interrupted.load(Ordering::Acquire) {
-        return Ok((Phase::Warning, "录音已保留，可从托盘复制".into()));
+        return Ok(Feedback::new(Phase::Warning, "录音已保留，可从托盘复制"));
     }
     if max < 0.0001 {
-        return Ok((Phase::Warning, "没有检测到声音，已保留录音".into()));
+        return Ok(Feedback::new(Phase::Warning, "没有检测到声音，已保留录音"));
     }
     match settings.codex_mode() {
         CodexMode::CopyOnly => deliver(library, ready, None, false, control),
@@ -215,17 +230,46 @@ fn deliver(
         &control.interrupted,
         control.expected_clipboard.load(Ordering::Acquire),
     )?;
+    Ok(delivery_feedback(outcome, auto_send, || {
+        library.complete(&ready)
+    }))
+}
+
+fn delivery_feedback(
+    outcome: delivery::DeliveryResult,
+    auto_send: bool,
+    complete: impl FnOnce() -> Result<()>,
+) -> Feedback {
     use DeliveryStatus::*;
-    if matches!(outcome.status, Copied | Attached | Submitted) {
-        library.complete(&ready)?;
+    if matches!(outcome.status, Copied | Attached | Submitted)
+        && let Err(error) = complete()
+    {
+        // 外部投递已经生效，索引写入失败不能引导用户重复提交。
+        let label = match outcome.status {
+            Submitted => "已提交，请勿重复发送",
+            Attached => "已附加，请检查草稿",
+            _ => "已复制，录音状态未保存",
+        };
+        return Feedback {
+            phase: Phase::Warning,
+            message: label.into(),
+            detail: Some(format!("{label}。录音列表状态未更新。\n{error:#}")),
+        };
     }
     let phase = match outcome.status {
         Copied => Phase::Success,
+        Attached | Submitted if outcome.restore_error.is_some() => Phase::Warning,
         Attached if auto_send => Phase::Warning,
         Attached | Submitted => Phase::Attached,
         _ => Phase::Warning,
     };
-    Ok((phase, outcome.message))
+    Feedback {
+        phase,
+        detail: outcome
+            .restore_error
+            .map(|error| format!("{}。\n{error}", outcome.message)),
+        message: outcome.message,
+    }
 }
 
 #[cfg(test)]
@@ -296,5 +340,42 @@ mod tests {
         interrupted.control.interrupt();
         assert!(!interrupted.first_packet());
         assert!(!interrupted.control.cancelled.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn delivery_is_not_repeated_or_reported_as_failed_when_the_ledger_is_busy() {
+        use DeliveryStatus::*;
+        for (status, expected) in [
+            (Copied, "已复制"),
+            (Attached, "已附加"),
+            (Submitted, "勿重复发送"),
+        ] {
+            let result = delivery_feedback(
+                delivery::DeliveryResult {
+                    status,
+                    message: expected.into(),
+                    clipboard_restored: true,
+                    restore_error: None,
+                },
+                true,
+                || anyhow::bail!("索引被占用"),
+            );
+            assert_eq!(result.phase, Phase::Warning);
+            assert!(result.message.contains(expected));
+            assert!(result.detail.unwrap().contains("索引被占用"));
+        }
+        for status in [SubmitRequested, Unconfirmed, Failed] {
+            let result = delivery_feedback(
+                delivery::DeliveryResult {
+                    status,
+                    message: "请检查".into(),
+                    clipboard_restored: false,
+                    restore_error: None,
+                },
+                true,
+                || panic!("状态不明时不能标记为已完成"),
+            );
+            assert_eq!(result.phase, Phase::Warning);
+        }
     }
 }

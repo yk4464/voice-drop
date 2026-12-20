@@ -2,7 +2,11 @@ use std::{
     cell::{Cell, RefCell},
     io,
     ptr::{null, null_mut},
-    sync::mpsc::Sender,
+    sync::{
+        Arc, Weak,
+        atomic::{AtomicBool, Ordering},
+        mpsc::Sender,
+    },
 };
 
 use anyhow::{Context, Result, ensure};
@@ -75,9 +79,32 @@ impl Command {
 thread_local! {
     static EVENTS: RefCell<Option<Sender<Event>>> = const { RefCell::new(None) };
     static TASKBAR: Cell<u32> = const { Cell::new(0) };
+    static INTERRUPT: RefCell<Weak<AtomicBool>> = const { RefCell::new(Weak::new()) };
+}
+
+pub fn interrupt_on_lock(flag: &Arc<AtomicBool>) {
+    INTERRUPT.set(Arc::downgrade(flag));
+}
+
+#[cfg(test)]
+pub fn simulate_lock() {
+    unsafe {
+        window_proc(
+            null_mut(),
+            WM_WTSSESSION_CHANGE,
+            WTS_SESSION_LOCK as usize,
+            0,
+        );
+    }
 }
 
 fn emit(event: Event) {
+    // 拖动窗口时系统接管了消息循环，采集和投递不能等主循环恢复后再中断。
+    if matches!(event, Event::Interrupt | Event::Command(Command::Exit))
+        && let Some(flag) = INTERRUPT.with_borrow(Weak::upgrade)
+    {
+        flag.store(true, Ordering::Release);
+    }
     EVENTS.with_borrow(|queue| {
         if let Some(sender) = queue {
             let _ = sender.send(event);
@@ -380,6 +407,7 @@ impl Tray {
 
 impl Drop for Tray {
     fn drop(&mut self) {
+        INTERRUPT.set(Weak::new());
         EVENTS.set(None);
         unsafe {
             Shell_NotifyIconW(NIM_DELETE, &self.data);

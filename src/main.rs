@@ -330,7 +330,15 @@ impl Desktop {
             Event::Done(library, outcome) => {
                 self.library = Some(library);
                 match outcome {
-                    Ok((phase, message)) => self.present(phase, &message),
+                    Ok(feedback) => {
+                        self.present(feedback.phase, &feedback.message);
+                        if let Some(detail) = feedback.detail {
+                            if self.window.is_visible() {
+                                self.window.notice(&detail);
+                            }
+                            self.last_error = Some(detail);
+                        }
+                    }
                     Err(e) => {
                         self.present(Phase::Error, "处理失败，请在托盘查看详情");
                         let message = format!("{e:#}");
@@ -582,7 +590,6 @@ impl Desktop {
         }
         self.settings = settings;
         self.configured = true;
-        self.paused = false;
         self.window.hide();
         Ok(())
     }
@@ -619,6 +626,7 @@ impl Desktop {
         let guard = (capture.is_some() && !self.settings.copy_only).then(|| Guard::start(anchor));
         let session = guard.as_ref().map(Guard::session);
         let worker = control.clone();
+        tray::interrupt_on_lock(&control.interrupted);
         let peak = self.peak.clone();
         peak.store(0, Ordering::Relaxed);
         let settings = self.settings.clone();
@@ -634,7 +642,7 @@ impl Desktop {
                             library
                                 .save_copy(&clip, &destination)
                                 .context("录音另存失败。")?;
-                            Ok((Phase::Success, "录音副本已保存".to_owned()))
+                            Ok(Feedback::new(Phase::Success, "录音副本已保存"))
                         }
                         Operation::Record => recording::record(
                             &mut library,
@@ -710,7 +718,14 @@ impl Desktop {
         if self.configured
             && let Some(library) = &mut self.library
         {
-            let result = library.cleanup(self.settings.keep_days, Utc::now(), delivery::contains);
+            // 剪贴板持续被占用时整批推迟，避免每个文件都在消息线程等待。
+            let busy = std::cell::Cell::new(false);
+            let result = library.cleanup(self.settings.keep_days, Utc::now(), |path| {
+                if busy.get() {
+                    return Ok(true);
+                }
+                delivery::contains(path).inspect_err(|_| busy.set(true))
+            });
             self.refresh_history();
             result?;
         }
@@ -735,6 +750,15 @@ fn configure(listener: &mut Listener, settings: &Settings) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lock_interrupts_capture_before_the_event_loop_resumes() {
+        let capture = Capture::new(TalkMode::Toggle);
+        tray::interrupt_on_lock(&capture.control.interrupted);
+        assert!(capture.recording());
+        tray::simulate_lock();
+        assert!(!capture.recording());
+    }
 
     #[test]
     fn activation_event_only_fires_for_foreground_launch() -> Result<()> {
