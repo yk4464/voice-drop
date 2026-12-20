@@ -486,6 +486,7 @@ impl Desktop {
             Command::Folder => system::open_folder(&self.settings.folder)?,
             Command::Error if self.job.is_none() => {
                 if let Some(text) = &self.last_error {
+                    self.history.stop(&mut self.window);
                     self.keys.set_enabled(false);
                     system::alert(text);
                     self.sync_input();
@@ -509,14 +510,18 @@ impl Desktop {
                 idle && self.available(),
             ));
         }
-        let last = self.library.as_ref().and_then(Library::latest);
+        let last = self
+            .library
+            .as_ref()
+            .filter(|_| idle)
+            .and_then(Library::latest);
         items.push((
             if last.is_some_and(|c| c.pending) {
                 Retry
             } else {
                 Copy
             },
-            idle && last.is_some(),
+            last.is_some(),
         ));
         items.push((Folder, true));
         if self.last_error.is_some() {

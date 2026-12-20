@@ -1,6 +1,9 @@
 use std::{
     path::Path,
-    sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{Receiver, RecvTimeoutError, TryRecvError},
+    },
     time::{Duration, Instant},
 };
 
@@ -89,22 +92,26 @@ pub fn play(
     path: &Path,
     pending_wav: bool,
     commands: &Receiver<PlaybackCommand>,
+    cancelled: &AtomicBool,
     mut update: impl FnMut(Progress),
 ) -> Result<()> {
-    let mut next = match commands.try_recv() {
-        Ok(command) => Some(command),
-        Err(TryRecvError::Empty) => None,
-        Err(TryRecvError::Disconnected) => return Ok(()),
-    };
+    let stopped = || cancelled.load(Ordering::Acquire);
+    if stopped() {
+        return Ok(());
+    }
     let _apartment = Apartment::enter()?;
     let mut decoder = Decoder::open(path, pending_wav).context("无法读取录音。")?;
+    if stopped() {
+        return Ok(());
+    }
     let mut output = Output::open().context("无法打开默认播放设备。")?;
     let duration = time(decoder.frames());
     let mut submitted = 0u64;
     let mut paused = false;
     let mut eof = false;
     let mut next_update = Instant::now();
-    loop {
+    let mut next = None;
+    while !stopped() {
         let command = match next.take().map_or_else(|| commands.try_recv(), Ok) {
             Ok(command) => Some(command),
             Err(TryRecvError::Disconnected) => break,
@@ -119,6 +126,9 @@ pub fn play(
                     submitted = (f64::from(fraction.clamp(0., 1.)) * decoder.frames() as f64)
                         .round() as u64;
                     decoder.seek(submitted)?;
+                    if stopped() {
+                        break;
+                    }
                     eof = false;
                 }
             }
@@ -144,12 +154,12 @@ pub fn play(
             next = Some(command);
             continue;
         }
-        if !eof && queued < output.buffer.len() {
+        if !eof && queued < output.buffer.len() && !stopped() {
             let count = output.fill(&mut decoder, queued)?;
             submitted += count as u64;
             eof = count == 0;
         }
-        if eof && queued == 0 {
+        if stopped() || (eof && queued == 0) {
             break;
         }
         if !output.running {
@@ -180,6 +190,22 @@ mod tests {
     use std::{fs::File, os::windows::fs::OpenOptionsExt, sync::mpsc};
 
     #[test]
+    fn cancellation_precedes_queued_seeks_and_opening_the_source() -> Result<()> {
+        let (sender, receiver) = mpsc::channel();
+        sender.send(PlaybackCommand::Seek(0.8))?;
+        sender.send(PlaybackCommand::Toggle)?;
+        drop(sender);
+        let dir = tempfile::tempdir()?;
+        play(
+            &dir.path().join("尚未打开.wav"),
+            false,
+            &receiver,
+            &AtomicBool::new(true),
+            |_| panic!("停止后不能继续播放"),
+        )
+    }
+
+    #[test]
     #[ignore = "需要 Windows 默认播放设备，输出合成的全零 PCM"]
     fn silent_output_pauses_seeks_drains_and_releases_the_file() -> Result<()> {
         let dir = tempfile::tempdir()?;
@@ -190,29 +216,35 @@ mod tests {
         let (send, commands) = mpsc::channel();
         let mut step = 0;
         let mut last = Duration::ZERO;
-        play(&path, false, &commands, |progress| {
-            assert_eq!(progress.duration, Duration::from_secs(1));
-            assert!(progress.position >= last);
-            last = progress.position;
-            match step {
-                0 if last >= Duration::from_millis(80) => {
-                    send.send(PlaybackCommand::Toggle).unwrap();
-                    step = 1;
+        play(
+            &path,
+            false,
+            &commands,
+            &AtomicBool::new(false),
+            |progress| {
+                assert_eq!(progress.duration, Duration::from_secs(1));
+                assert!(progress.position >= last);
+                last = progress.position;
+                match step {
+                    0 if last >= Duration::from_millis(80) => {
+                        send.send(PlaybackCommand::Toggle).unwrap();
+                        step = 1;
+                    }
+                    1 if progress.paused => {
+                        send.send(PlaybackCommand::Seek(0.75)).unwrap();
+                        step = 2;
+                    }
+                    2 => {
+                        assert!(progress.paused);
+                        assert_eq!(last, Duration::from_millis(750));
+                        send.send(PlaybackCommand::Toggle).unwrap();
+                        step = 3;
+                    }
+                    3 => assert!(!progress.paused),
+                    _ => {}
                 }
-                1 if progress.paused => {
-                    send.send(PlaybackCommand::Seek(0.75)).unwrap();
-                    step = 2;
-                }
-                2 => {
-                    assert!(progress.paused);
-                    assert_eq!(last, Duration::from_millis(750));
-                    send.send(PlaybackCommand::Toggle).unwrap();
-                    step = 3;
-                }
-                3 => assert!(!progress.paused),
-                _ => {}
-            }
-        })?;
+            },
+        )?;
         assert_eq!(step, 3);
         assert!(last > Duration::from_millis(900));
         File::options().read(true).share_mode(0).open(path)?;

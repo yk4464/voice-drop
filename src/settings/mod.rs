@@ -210,6 +210,7 @@ impl SettingsWindow {
     }
 
     pub fn show_history(&self) {
+        self.ui.clear_input(|_| true);
         self.ui.click(Control::Nav(Page::History));
     }
 
@@ -235,7 +236,7 @@ impl SettingsWindow {
             reordered
         };
         if reordered {
-            self.ui.clear_row_input();
+            self.ui.clear_input(Control::is_row);
         }
         self.ui.update();
     }
@@ -488,16 +489,16 @@ impl Ui {
         Ok(())
     }
 
-    fn clear_row_input(&self) {
-        if self.pressed.get().is_some_and(Control::is_row) && unsafe { GetCapture() } == self.hwnd {
+    fn clear_input(&self, remove: impl Fn(Control) -> bool) {
+        if self.pressed.get().is_some_and(&remove) && unsafe { GetCapture() } == self.hwnd {
             unsafe { ReleaseCapture() };
         }
         for state in [&self.pressed, &self.focus, &self.hover] {
-            if state.get().is_some_and(Control::is_row) {
+            if state.get().is_some_and(&remove) {
                 state.set(None);
             }
         }
-        self.hits.borrow_mut().retain(|hit| !hit.control.is_row());
+        self.hits.borrow_mut().retain(|hit| !remove(hit.control));
     }
 
     fn click(&self, control: Control) {
@@ -526,8 +527,10 @@ impl Ui {
         }
         match control {
             Nav(page) => {
+                if changed {
+                    self.clear_input(|control| !matches!(control, Nav(_)));
+                }
                 if self.form.borrow().page == Page::History && page != Page::History {
-                    self.clear_row_input();
                     (self.callback)(Action::History(false));
                 }
                 let mut f = self.form.borrow_mut();
@@ -689,7 +692,11 @@ impl Ui {
                 self.invalidate();
             }
             VK_SPACE | VK_RETURN => {
-                if let Some(id) = self.focus.get() {
+                let focused = self
+                    .focus
+                    .get()
+                    .filter(|id| self.hits.borrow().iter().any(|hit| hit.control == *id));
+                if let Some(id) = focused {
                     self.click(id);
                 } else if vk == VK_SPACE
                     && let Some((id, _)) = &self.form.borrow().preview

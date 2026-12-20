@@ -352,6 +352,31 @@ fn history_seeking_and_keys_target_the_playing_recording() -> Result<()> {
 }
 
 #[test]
+fn tray_history_drops_keyboard_focus_from_the_delivery_page() -> Result<()> {
+    let win = SettingsWindow::new(|_| {})?;
+    win.ui
+        .populate(&Settings::default(), false, example_history());
+    win.ui.click(Control::Nav(Page::Delivery));
+    render(&win.ui, "DeliveryBeforeHistory", 96, 736, 536)?;
+    win.ui.focus.set(Some(Control::Codex(CodexMode::Send)));
+    win.show_history();
+    // 切页后，即使新一帧尚未送达也不能用键盘激活隐藏的发送选项。
+    win.ui.key(VK_RETURN);
+    assert_eq!(win.ui.focus.get(), None);
+    assert_eq!(win.ui.hit(651., 112.), None);
+    assert_eq!(
+        win.ui.form.borrow().settings.codex_mode(),
+        CodexMode::Attach
+    );
+    render(&win.ui, "TrayHistory", 96, 736, 536)?;
+    win.ui.focus.set(Some(Control::Nav(Page::Record)));
+    win.ui.key(VK_RETURN);
+    assert_eq!(win.ui.form.borrow().page, Page::Record);
+    assert_eq!(win.ui.hit(240., 189.), None);
+    Ok(())
+}
+
+#[test]
 fn reordering_history_cancels_the_pressed_action() -> Result<()> {
     let mut win = SettingsWindow::new(|_| {})?;
     win.ui

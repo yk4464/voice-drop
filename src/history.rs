@@ -1,7 +1,7 @@
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{self, Sender},
     },
     thread::{self, JoinHandle},
@@ -29,6 +29,14 @@ pub enum Update {
 struct Playing {
     id: String,
     commands: Sender<PlaybackCommand>,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl Drop for Playing {
+    fn drop(&mut self) {
+        // 通道断开后接收端还会读到已经排队的定位命令，停止试听必须优先于这些命令。
+        self.cancelled.store(true, Ordering::Release);
+    }
 }
 
 #[derive(Default)]
@@ -120,8 +128,8 @@ impl History {
     ) -> Result<()> {
         if let Some(active) = &self.playing
             && active.id == id
+            && active.commands.send(PlaybackCommand::Toggle).is_ok()
         {
-            let _ = active.commands.send(PlaybackCommand::Toggle);
             return Ok(());
         }
         self.stop(window);
@@ -131,13 +139,15 @@ impl History {
         let serial = self.serial;
         let queue = queue.clone();
         let (commands, receiver) = mpsc::channel();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let stop = cancelled.clone();
         self.worker = Some(
             thread::Builder::new()
                 .name("VoiceDrop.Preview".into())
                 .spawn(move || {
                     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         finish(old)?;
-                        audio::play(&file.path, file.original, &receiver, |progress| {
+                        audio::play(&file.path, file.original, &receiver, &stop, |progress| {
                             queue.post(Event::History(Update::Position(serial, progress)));
                         })
                     }))
@@ -147,7 +157,11 @@ impl History {
                 })?,
         );
         window.set_progress(&id, Progress::default());
-        self.playing = Some(Playing { id, commands });
+        self.playing = Some(Playing {
+            id,
+            commands,
+            cancelled,
+        });
         Ok(())
     }
 
