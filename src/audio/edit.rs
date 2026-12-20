@@ -70,7 +70,7 @@ pub fn export_range(
     range: Range<f32>,
     cancelled: impl Fn() -> bool,
 ) -> Result<()> {
-    ensure!(!cancelled(), "导出已取消。");
+    ensure!(!cancelled(), super::ExportCancelled);
     let folder = destination.parent().context("没有选择保存文件夹。")?;
     ensure!(
         destination
@@ -92,7 +92,7 @@ pub fn export_range(
     let mut writer = Writer::from_file(file)?;
     let mut pcm = [0i16; BLOCK];
     loop {
-        ensure!(!cancelled(), "导出已取消。");
+        ensure!(!cancelled(), super::ExportCancelled);
         let count = decoder.read(&mut pcm)?;
         if count == 0 {
             break;
@@ -110,7 +110,7 @@ pub fn export_range(
     );
     writer.finish()?;
     drop(decoder);
-    ensure!(!cancelled(), "导出已取消。");
+    ensure!(!cancelled(), super::ExportCancelled);
     if format == AudioFormat::Wav {
         wav.persist_noclobber(destination)?;
     } else {

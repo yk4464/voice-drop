@@ -62,7 +62,12 @@ fn codex_delivery_preserves_legacy_choices_and_prefers_copy_on_conflict() -> Res
     let root = dir.path();
     let mut settings = Settings::load(root)?;
     assert_eq!(settings.codex_mode(), CodexMode::Attach);
-    for mode in [CodexMode::Send, CodexMode::CopyOnly, CodexMode::Attach] {
+    for mode in [
+        CodexMode::Local,
+        CodexMode::Send,
+        CodexMode::CopyOnly,
+        CodexMode::Attach,
+    ] {
         settings.set_codex_mode(mode);
         settings.save(root)?;
         assert_eq!(Settings::load(root)?.codex_mode(), mode);
@@ -77,6 +82,11 @@ fn codex_delivery_preserves_legacy_choices_and_prefers_copy_on_conflict() -> Res
         &serde_json::json!({"AutoSend":true, "CopyOnly":true, "Folder":root}),
     )?;
     assert_eq!(Settings::load(root)?.codex_mode(), CodexMode::CopyOnly);
+    save(
+        &path,
+        &serde_json::json!({"AutoSend":true,"LocalOnly":true,"Folder":root}),
+    )?;
+    assert_eq!(Settings::load(root)?.codex_mode(), CodexMode::Local);
     Ok(())
 }
 

@@ -1,7 +1,7 @@
 use std::{
     collections::HashSet,
     fs::{self, Metadata},
-    io::{ErrorKind, Write},
+    io::{ErrorKind, Read, Write},
     os::windows::{
         fs::{MetadataExt, OpenOptionsExt},
         io::AsRawHandle,
@@ -69,6 +69,7 @@ pub struct Settings {
     pub format: AudioFormat,
     pub auto_send: bool,
     pub copy_only: bool,
+    pub local_only: bool,
     pub restricted: bool,
     pub allowed_apps: Vec<String>,
     pub folder: PathBuf,
@@ -84,6 +85,7 @@ impl Default for Settings {
             format: AudioFormat::M4a,
             auto_send: false,
             copy_only: false,
+            local_only: false,
             restricted: false,
             allowed_apps: vec!["Codex".to_string()],
             folder: data_dir().unwrap_or_default().join("Recordings"),
@@ -93,9 +95,11 @@ impl Default for Settings {
 }
 
 impl Settings {
-    // 保留旧版 AutoSend 字段；遇到手动修改的冲突配置，优先尊重仅复制。
+    // 保留旧版 AutoSend 字段，冲突时优先尊重仅保存和仅复制。
     pub fn codex_mode(&self) -> CodexMode {
-        if self.copy_only {
+        if self.local_only {
+            CodexMode::Local
+        } else if self.copy_only {
             CodexMode::CopyOnly
         } else if self.auto_send {
             CodexMode::Send
@@ -105,7 +109,8 @@ impl Settings {
     }
 
     pub fn set_codex_mode(&mut self, mode: CodexMode) {
-        self.copy_only = mode == CodexMode::CopyOnly;
+        self.local_only = mode == CodexMode::Local;
+        self.copy_only = matches!(mode, CodexMode::Local | CodexMode::CopyOnly);
         self.auto_send = mode == CodexMode::Send;
     }
 
@@ -491,6 +496,15 @@ impl Library {
     }
 
     pub fn save_copy(&self, clip: &Clip, destination: &Path) -> Result<()> {
+        self.copy_checked(clip, destination, || false)
+    }
+
+    fn copy_checked(
+        &self,
+        clip: &Clip,
+        destination: &Path,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<()> {
         let mut recording = self.open_recording(clip)?;
         let format = if recording.original {
             AudioFormat::Wav
@@ -502,11 +516,19 @@ impl Library {
             audio::encode_pending(&recording.path, destination, AudioFormat::Wav)?;
         } else {
             let mut temp = tempfile::NamedTempFile::new_in(folder)?;
-            ensure!(
-                std::io::copy(&mut recording.file, &mut temp)? == recording.bytes,
-                "录音复制不完整。"
-            );
+            let mut remaining = recording.bytes;
+            while remaining > 0 {
+                ensure!(!cancelled(), audio::ExportCancelled);
+                let size = remaining.min(1024 * 1024);
+                ensure!(
+                    std::io::copy(&mut Read::by_ref(&mut recording.file).take(size), &mut temp)?
+                        == size,
+                    "录音复制不完整。"
+                );
+                remaining -= size;
+            }
             temp.as_file().sync_all()?;
+            ensure!(!cancelled(), audio::ExportCancelled);
             temp.persist_noclobber(destination)?;
         }
         Ok(())
@@ -520,6 +542,9 @@ impl Library {
         range: std::ops::Range<f32>,
         cancelled: impl Fn() -> bool,
     ) -> Result<()> {
+        if range == (0.0..1.0) && clip.size > 0 && clip.format == format && !missing(&clip.file()) {
+            return self.copy_checked(clip, destination, cancelled);
+        }
         let recording = self.open_recording(clip)?;
         self.destination_folder(clip, destination, format)?;
         audio::export_range(
@@ -530,6 +555,36 @@ impl Library {
             range,
             cancelled,
         )
+    }
+
+    pub fn create_fragment(
+        &mut self,
+        original: &Clip,
+        settings: &Settings,
+        format: AudioFormat,
+        range: std::ops::Range<f32>,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Clip> {
+        let mut fragment = Clip::new(settings);
+        fragment.format = format;
+        fragment.title = if original.title.is_empty() {
+            format!("{} · 片段", original.label())
+        } else {
+            format!(
+                "{} · 片段",
+                original.title.chars().take(75).collect::<String>()
+            )
+        };
+        fs::create_dir_all(&fragment.directory)?;
+        let path = fragment.file();
+        self.export_range(original, &path, format, range, cancelled)?;
+        let info = fs::symlink_metadata(&path)?;
+        ensure!(regular(&info) && info.len() > 0, "没有找到导出的片段。");
+        fragment.size = info.len();
+        fragment.modified_ticks = ticks(&info);
+        self.track(fragment.clone())
+            .with_context(|| format!("片段已保存在 {}，但未能写入录音库。", path.display()))?;
+        Ok(fragment)
     }
 
     fn check_source(&self, clip: &Clip) -> Result<SourceStamp> {

@@ -18,6 +18,17 @@ use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUnini
 
 const RATE: u32 = 48_000;
 
+#[derive(Debug)]
+pub struct ExportCancelled;
+
+impl std::fmt::Display for ExportCancelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("导出已取消。")
+    }
+}
+
+impl std::error::Error for ExportCancelled {}
+
 struct Apartment;
 
 impl Apartment {

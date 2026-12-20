@@ -71,7 +71,10 @@ pub(super) fn encode_checked(
         }
     };
     ensure!(path.metadata()?.len() > 0, "编码器没有输出音频。");
-    ensure!(!cancelled.is_some_and(|stop| stop()), "导出已取消。");
+    ensure!(
+        !cancelled.is_some_and(|stop| stop()),
+        super::ExportCancelled
+    );
     // 在同一目录中完成改名，遇到同名文件时保留原始 WAV 和已有成品。
     path.persist_noclobber(dest)?;
     Ok(())
@@ -121,7 +124,10 @@ fn encode_opus(
     let end = samples + usize::from(delay);
     input.seek(SeekFrom::Start(wave.offset))?;
     for pos in (0..end).step_by(FRAME) {
-        ensure!(!cancelled.is_some_and(|stop| stop()), "导出已取消。");
+        ensure!(
+            !cancelled.is_some_and(|stop| stop()),
+            super::ExportCancelled
+        );
         let count = samples.saturating_sub(pos).min(FRAME);
         let mut bytes = [0; FRAME * 2];
         input.read_exact(&mut bytes[..count * 2])?;
@@ -180,7 +186,7 @@ fn transcode(
         prepared.TranscodeAsync()?.join()?;
         return Ok(());
     };
-    ensure!(!cancelled(), "导出已取消。");
+    ensure!(!cancelled(), super::ExportCancelled);
     let operation = prepared.TranscodeAsync()?;
     let (sender, done) = mpsc::channel();
     operation.when(move |result| {
@@ -194,7 +200,7 @@ fn transcode(
                 let cancel = operation.Cancel();
                 let _completion = done.recv()?;
                 cancel.context("系统无法取消转码。")?;
-                bail!("导出已取消。");
+                bail!(super::ExportCancelled);
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => bail!("未能获取系统转码结果。"),
@@ -222,7 +228,10 @@ fn pad_mp3(
     input.rewind()?;
     let mut remaining = len;
     while remaining > 0 {
-        ensure!(!cancelled.is_some_and(|stop| stop()), "导出已取消。");
+        ensure!(
+            !cancelled.is_some_and(|stop| stop()),
+            super::ExportCancelled
+        );
         let chunk = remaining.min(1024 * 1024);
         ensure!(
             io::copy(&mut input.take(chunk), &mut padded)? == chunk,
