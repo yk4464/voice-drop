@@ -364,7 +364,7 @@ impl Library {
                 regular(&fs::symlink_metadata(&source)?),
                 "原始录音不是普通文件。"
             );
-            audio::encode(&source, &file, clip.format)?;
+            audio::encode_pending(&source, &file, clip.format)?;
         }
         let info = fs::symlink_metadata(&file)?;
         ensure!(

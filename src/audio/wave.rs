@@ -1,10 +1,11 @@
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Result, bail, ensure};
+use tempfile::{Builder, TempPath};
 use windows::Win32::Media::Audio::{WAVE_FORMAT_PCM, WAVEFORMATEX};
 
 use super::RATE;
@@ -49,7 +50,7 @@ impl Writer {
         );
         self.file.write_all(pcm)?;
         self.bytes += pcm.len() as u32;
-        // 定期回填长度，进程意外退出时，已写入的整秒录音仍可恢复。
+        // 定期回填长度，让未正常结束的录音也能直接播放到上次回填的位置。
         if self.bytes - self.saved >= FORMAT.nAvgBytesPerSec {
             self.write_header()?;
         }
@@ -64,21 +65,8 @@ impl Writer {
     }
 
     fn write_header(&mut self) -> Result<()> {
-        let mut header = [0; 44];
-        header[..4].copy_from_slice(b"RIFF");
-        header[4..8].copy_from_slice(&(36 + self.bytes).to_le_bytes());
-        header[8..16].copy_from_slice(b"WAVEfmt ");
-        header[16..20].copy_from_slice(&16_u32.to_le_bytes());
-        header[20..22].copy_from_slice(&FORMAT.wFormatTag.to_le_bytes());
-        header[22..24].copy_from_slice(&FORMAT.nChannels.to_le_bytes());
-        header[24..28].copy_from_slice(&FORMAT.nSamplesPerSec.to_le_bytes());
-        header[28..32].copy_from_slice(&FORMAT.nAvgBytesPerSec.to_le_bytes());
-        header[32..34].copy_from_slice(&FORMAT.nBlockAlign.to_le_bytes());
-        header[34..36].copy_from_slice(&FORMAT.wBitsPerSample.to_le_bytes());
-        header[36..40].copy_from_slice(b"data");
-        header[40..].copy_from_slice(&self.bytes.to_le_bytes());
         self.file.rewind()?;
-        self.file.write_all(&header)?;
+        self.file.write_all(&pcm_header(self.bytes))?;
         self.file
             .seek(SeekFrom::Start(44 + u64::from(self.bytes)))?;
         self.saved = self.bytes;
@@ -93,6 +81,53 @@ impl Writer {
             f64::from(self.bytes) / f64::from(FORMAT.nAvgBytesPerSec),
         ))
     }
+}
+
+fn pcm_header(bytes: u32) -> [u8; 44] {
+    let mut header = [0; 44];
+    header[..4].copy_from_slice(b"RIFF");
+    header[4..8].copy_from_slice(&(36 + bytes).to_le_bytes());
+    header[8..16].copy_from_slice(b"WAVEfmt ");
+    header[16..20].copy_from_slice(&16_u32.to_le_bytes());
+    header[20..22].copy_from_slice(&FORMAT.wFormatTag.to_le_bytes());
+    header[22..24].copy_from_slice(&FORMAT.nChannels.to_le_bytes());
+    header[24..28].copy_from_slice(&FORMAT.nSamplesPerSec.to_le_bytes());
+    header[28..32].copy_from_slice(&FORMAT.nAvgBytesPerSec.to_le_bytes());
+    header[32..34].copy_from_slice(&FORMAT.nBlockAlign.to_le_bytes());
+    header[34..36].copy_from_slice(&FORMAT.wBitsPerSample.to_le_bytes());
+    header[36..40].copy_from_slice(b"data");
+    header[40..].copy_from_slice(&bytes.to_le_bytes());
+    header
+}
+
+// 只对 Pending 中符合录音器固定布局的文件补齐长度，普通 WAV 的附加块不属于音频。
+pub(super) fn recover_capture(source: &Path, dir: &Path) -> Result<Option<TempPath>> {
+    let mut input = File::options().read(true).share_mode(1).open(source)?;
+    let bytes = input.metadata()?.len().saturating_sub(44);
+    if bytes == 0 {
+        return Ok(None);
+    }
+    let mut header = [0; 44];
+    input.read_exact(&mut header)?;
+    let saved = u32::from_le_bytes(header[40..].try_into()?);
+    if u64::from(saved) >= bytes
+        || saved > u32::MAX - 36
+        || !saved.is_multiple_of(2)
+        || header != pcm_header(saved)
+    {
+        return Ok(None);
+    }
+    ensure!(
+        bytes <= u64::from(u32::MAX - 36) && bytes.is_multiple_of(2),
+        "录音长度异常，已保留原始 WAV，请检查待处理文件。"
+    );
+    let mut copy = Builder::new().suffix(".wav").tempfile_in(dir)?;
+    copy.write_all(&pcm_header(bytes as u32))?;
+    ensure!(
+        io::copy(&mut input, &mut copy)? == bytes,
+        "恢复时录音长度发生变化，已保留原始 WAV。"
+    );
+    Ok(Some(copy.into_temp_path()))
 }
 
 pub(super) struct Wave {
