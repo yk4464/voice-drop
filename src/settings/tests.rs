@@ -668,8 +668,29 @@ fn selection_handles_time_input_preview_and_export_share_the_same_bounds() -> Re
     assert_eq!(selection.format, AudioFormat::Ogg);
     assert_eq!(selection.range, 0.25..0.75);
     assert_eq!(selection.id, "1");
+    ui.click(Control::Undo);
+    assert_eq!(ui.form.borrow().studio.as_ref().unwrap().range, 0.25..1.);
+    ui.click(Control::Redo);
+    assert_eq!(ui.form.borrow().studio.as_ref().unwrap().range, 0.25..0.75);
+    let x = track.x + track.w * 0.4;
+    assert!(ui.wheel_wave(x, track.y + 25., 2., true, false));
+    let viewport = ui.form.borrow().studio.as_ref().unwrap().viewport.clone();
+    assert!((viewport.start - 0.3).abs() < 0.00001);
+    assert!((viewport.end - 0.55).abs() < 0.00001);
+    render(ui, "Zoom", 96, 864, 624)?;
+    assert_eq!(ui.hit(x, ui.layout().overview().y + 9.), Some(Control::Pan));
+    ui.drag_wave(Control::Pan, -100., true);
+    let span = ui.form.borrow().studio.as_ref().unwrap().span();
+    assert!((span - 0.25).abs() < 0.00001);
+    ui.click(Control::FitWave);
+    assert_eq!(ui.form.borrow().studio.as_ref().unwrap().viewport, 0.0..1.);
+    assert_eq!(ui.form.borrow().studio.as_ref().unwrap().range, 0.25..0.75);
     win.stop_preview();
     ui.click(Control::SetTime(Boundary::Start));
+    render(ui, "EditTime", 96, 864, 624)?;
+    assert_eq!(ui.hit(711., 588.), Some(Control::CancelValue));
+    assert_eq!(ui.hit(792., 588.), Some(Control::ApplyValue));
+    assert_eq!(ui.hit(514., 250.), None);
     native::set_text(ui.editors[START], "0:35");
     ui.key(VK_RETURN);
     assert!(!ui.form.borrow().message.is_empty());
@@ -684,7 +705,8 @@ fn selection_handles_time_input_preview_and_export_share_the_same_bounds() -> Re
     );
     ui.key(VK_F2);
     native::set_text(ui.editors[TITLE], "剪辑后的思路");
-    ui.key(VK_RETURN);
+    render(ui, "EditTitle", 144, 864, 624)?;
+    ui.click(ui.hit(792., 588.).unwrap());
     assert!(
         matches!(events.borrow_mut().pop(), Some(Action::Rename(id, title)) if id=="1" && title=="剪辑后的思路")
     );
@@ -698,6 +720,47 @@ fn selection_handles_time_input_preview_and_export_share_the_same_bounds() -> Re
         Some(Action::Waveform(None))
     ));
     assert_eq!(ui.form.borrow().row(1).unwrap().title, "剪辑后的思路");
+    Ok(())
+}
+
+#[test]
+fn trim_is_non_destructive_and_drag_keeps_the_pointer_offset() -> Result<()> {
+    let win = SettingsWindow::new(|_| {})?;
+    let ui = &win.ui;
+    ui.populate(&Settings::default(), false, example_history());
+    win.show_history();
+    ui.click(Control::Trim(2));
+    let mut levels = vec![0.; 1000];
+    win.set_waveform("2", Ok((Duration::from_secs(10), levels.clone())));
+    ui.click(Control::TrimSilence);
+    assert_eq!(ui.form.borrow().studio.as_ref().unwrap().range, 0.0..1.);
+    levels[200..400].fill(0.2);
+    levels[600..800].fill(0.3);
+    win.set_waveform("2", Ok((Duration::from_secs(10), levels)));
+    ui.click(Control::TrimSilence);
+    let range = ui.form.borrow().studio.as_ref().unwrap().range.clone();
+    assert!((range.start - 0.185).abs() < 0.00001 && (range.end - 0.815).abs() < 0.00001);
+    let track = ui.layout().wave();
+    let pos = track.x + track.w * range.start - 7.;
+    ui.begin_handle(Boundary::Start, pos);
+    let handle = Control::Handle(Boundary::Start);
+    for x in [pos, pos + 18., pos + 26.] {
+        ui.drag_wave(handle, x, false);
+    }
+    ui.drag_wave(handle, pos + 28., true);
+    let dx = (ui.form.borrow().studio.as_ref().unwrap().range.start - range.start) * track.w;
+    assert!((dx - 28.).abs() < 0.01);
+    ui.click(Control::Undo);
+    assert_eq!(ui.form.borrow().studio.as_ref().unwrap().range, range);
+    ui.click(Control::Undo);
+    assert_eq!(ui.form.borrow().studio.as_ref().unwrap().range, 0.0..1.);
+    ui.click(Control::Redo);
+    ui.click(Control::ResetRange);
+    assert!(ui.form.borrow().studio.as_ref().unwrap().redo.is_empty());
+    win.set_activity(Activity::Exporting, false);
+    ui.key(VK_ESCAPE);
+    render(ui, "ExportList", 96, 736, 536)?;
+    assert_eq!(ui.hit(660., 495.), Some(Control::CancelExport));
     Ok(())
 }
 

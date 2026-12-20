@@ -69,6 +69,19 @@ impl SettingsWindow {
         self.is_visible() && self.ui.form.borrow().page == Page::Record
     }
 
+    pub fn in_studio(&self) -> bool {
+        self.is_visible() && self.ui.form.borrow().studio.is_some()
+    }
+
+    pub fn paused_at(&self, elapsed: Duration) {
+        let mut f = self.ui.form.borrow_mut();
+        if f.meter.state == Activity::Paused && f.meter.elapsed != elapsed {
+            f.meter.elapsed = elapsed;
+            drop(f);
+            self.ui.invalidate();
+        }
+    }
+
     pub fn set_shortcut_state(&self, available: bool, paused: bool) {
         let mut form = self.ui.form.borrow_mut();
         if (form.available, form.paused) != (available, paused) {

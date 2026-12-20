@@ -198,7 +198,8 @@ impl State {
                 k.escape_suppressed = true;
                 return Decision(true, Some(Signal::Bound(None)));
             }
-            if self.enabled && self.recording {
+            // 手动录音期间可以单独保留 Esc 取消，无需重新启用已暂停或限定范围的快捷键。
+            if self.recording {
                 k.escape_suppressed = true;
                 k.active = false;
                 return Decision(true, Some(Signal::Cancelled));

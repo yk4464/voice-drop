@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::VecDeque;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Boundary {
@@ -16,6 +17,10 @@ pub(super) struct Studio {
     pub wave: Option<Result<Vec<f32>, String>>,
     pub editing: Option<usize>,
     pub scroll: f32,
+    pub viewport: Range<f32>,
+    pub undo: VecDeque<Range<f32>>,
+    pub redo: Vec<Range<f32>>,
+    drag_from: Option<Range<f32>>,
 }
 
 impl Studio {
@@ -34,6 +39,10 @@ impl Studio {
             wave: None,
             editing: None,
             scroll,
+            viewport: 0.0..1.0,
+            undo: VecDeque::new(),
+            redo: Vec::new(),
+            drag_from: None,
         }
     }
 
@@ -42,7 +51,102 @@ impl Studio {
     }
 
     pub fn ready(&self) -> bool {
-        !self.duration.is_zero() && matches!(self.wave, Some(Ok(_)))
+        !self.duration.is_zero() && matches!(&self.wave, Some(Ok(peaks)) if !peaks.is_empty())
+    }
+
+    pub fn span(&self) -> f32 {
+        self.viewport.end - self.viewport.start
+    }
+
+    pub fn position(&self, fraction: f32) -> f32 {
+        (fraction - self.viewport.start) / self.span()
+    }
+
+    pub fn fraction(&self, position: f32) -> f32 {
+        self.viewport.start + self.span() * position
+    }
+
+    fn pan(&mut self, center: f32) {
+        let span = self.span();
+        let new_start = (center - span / 2.).clamp(0., 1. - span);
+        self.viewport = new_start..new_start + span;
+    }
+
+    fn zoom(&mut self, scale: f32, anchor: f32) {
+        let anchor = anchor.clamp(0., 1.);
+        let time = self.fraction(anchor);
+        let span = (self.span() / scale).clamp(1. / 16., 1.);
+        let start = (time - span * anchor).clamp(0., 1. - span);
+        self.viewport = start..start + span;
+    }
+
+    fn changed(&mut self, previous: Range<f32>) {
+        if self.range == previous {
+            return;
+        }
+        if self.undo.len() == 32 {
+            self.undo.pop_front();
+        }
+        self.undo.push_back(previous);
+        self.redo.clear();
+    }
+
+    pub fn end_drag(&mut self) {
+        if let Some(before) = self.drag_from.take() {
+            self.changed(before);
+        }
+    }
+
+    fn recall(&mut self, undo: bool) -> bool {
+        let next = if undo {
+            self.undo.pop_back()
+        } else {
+            self.redo.pop()
+        };
+        let Some(range) = next else { return false };
+        if undo {
+            self.redo.push(self.range.clone());
+        } else {
+            self.undo.push_back(self.range.clone());
+        }
+        self.range = range;
+        self.cursor = self.range.start;
+        self.viewport = 0.0..1.0;
+        true
+    }
+
+    fn trim_silence(&mut self) -> bool {
+        let Some(Ok(peaks)) = &self.wave else {
+            return false;
+        };
+        let total = peaks.len() as f32;
+        let first = (self.range.start * total).floor() as usize;
+        let last = (self.range.end * total).ceil() as usize;
+        let levels = &peaks[first..last.min(peaks.len())];
+        if levels.len() < 3 {
+            return false;
+        }
+        // 低于约 −50 dBFS 的片段才视作静音。保留两侧各 150 毫秒和边界所在整格，
+        // 避免裁掉轻声开头、尾韵和短停顿。这里只改变选区，不会重写文件。
+        let audible = |level: &f32| *level >= 0.003;
+        let Some(from) = levels.iter().position(audible) else {
+            return false;
+        };
+        let to = levels.iter().rposition(audible).unwrap() + 1;
+        let pad = 0.15 / self.duration.as_secs_f32();
+        let start = ((first + from) as f32 / total - pad).max(self.range.start);
+        let end = ((first + to) as f32 / total + pad).min(self.range.end);
+        let old = self.range.clone();
+        if end - start < self.min_span()
+            || start - old.start + old.end - end < 0.05 / self.duration.as_secs_f32()
+        {
+            return false;
+        }
+        self.range = start..end;
+        self.cursor = start;
+        self.changed(old);
+        self.viewport = 0.0..1.0;
+        true
     }
 
     fn min_span(&self) -> f32 {
@@ -75,6 +179,7 @@ impl Studio {
             valid > 0. && valid + f32::EPSILON >= minimum,
             "终点应比起点至少晚 0.05 秒。"
         );
+        let old = self.range.clone();
         self.set_boundary(
             if index == START {
                 Boundary::Start
@@ -83,6 +188,10 @@ impl Studio {
             },
             fraction,
         );
+        self.changed(old);
+        if !(0.0..=1.0).contains(&self.position(fraction)) {
+            self.pan(fraction);
+        }
         Ok(())
     }
 
@@ -169,6 +278,93 @@ impl SettingsWindow {
 }
 
 impl Ui {
+    pub fn studio_command(&self, control: Control) {
+        use Control::*;
+        let mut f = self.form.borrow_mut();
+        let Some(s) = f
+            .studio
+            .as_mut()
+            .filter(|s| s.ready() && s.editing.is_none())
+        else {
+            return;
+        };
+        match control {
+            ZoomIn | ZoomOut => {
+                let center = s.position(s.cursor);
+                s.zoom(
+                    if control == ZoomIn { 2. } else { 0.5 },
+                    if (0.0..=1.0).contains(&center) {
+                        center
+                    } else {
+                        0.5
+                    },
+                );
+            }
+            FitWave => s.viewport = 0.0..1.0,
+            Undo | Redo => {
+                if s.recall(control == Undo) {
+                    (self.callback)(Action::Stop);
+                }
+            }
+            TrimSilence => {
+                if s.trim_silence() {
+                    (self.callback)(Action::Stop);
+                } else {
+                    drop(f);
+                    self.notice("未找到可去除的首尾静音，选区保持不变。", false);
+                    return;
+                }
+            }
+            ResetRange => {
+                (self.callback)(Action::Stop);
+                let old = std::mem::replace(&mut s.range, 0.0..1.);
+                s.changed(old);
+                s.cursor = 0.;
+                s.viewport = 0.0..1.;
+            }
+            _ => return,
+        }
+        drop(f);
+        self.invalidate();
+    }
+
+    pub fn begin_handle(&self, boundary: Boundary, x: f32) {
+        let track = self.layout().wave();
+        let mut f = self.form.borrow_mut();
+        if let Some(s) = f.studio.as_mut() {
+            let edge = if boundary == Boundary::Start {
+                s.range.start
+            } else {
+                s.range.end
+            };
+            s.drag_from = Some(s.range.clone());
+            self.drag.set(x - (track.x + track.w * s.position(edge)));
+        }
+    }
+
+    pub fn wheel_wave(&self, x: f32, y: f32, delta: f32, zoom: bool, pan: bool) -> bool {
+        let r = self.layout().wave();
+        if !r.contains(x, y) || (!zoom && !pan) {
+            return false;
+        }
+        let mut f = self.form.borrow_mut();
+        let Some(s) = f
+            .studio
+            .as_mut()
+            .filter(|s| s.ready() && s.editing.is_none())
+        else {
+            return false;
+        };
+        if zoom {
+            s.zoom(2_f32.powf(delta), (x - r.x) / r.w);
+        } else {
+            s.pan(s.fraction(0.5 - 0.2 * delta));
+        }
+        drop(f);
+        self.invalidate();
+        true
+    }
+
     pub fn open_studio(&self, id: String) {
         if self.form.borrow().meter.state != Activity::Idle {
             self.notice("请先结束当前录音或处理。", true);
@@ -207,6 +403,11 @@ impl Ui {
 
     pub fn edit_value(&self, index: usize) {
         let mut f = self.form.borrow_mut();
+        if f.meter.state != Activity::Idle {
+            drop(f);
+            self.notice("请先结束当前录音或处理。", true);
+            return;
+        }
         let Some(row) = f.selected() else { return };
         let title = row.title.clone();
         let Some(s) = f.studio.as_mut() else { return };
@@ -285,9 +486,21 @@ impl Ui {
         let Some(s) = f.studio.as_mut().filter(|s| s.ready()) else {
             return;
         };
-        let value = ((x - track.x) / track.w).clamp(0., 1.);
+        let offset = if matches!(target, Control::Handle(_)) && s.drag_from.is_some() {
+            self.drag.get()
+        } else {
+            0.
+        };
+        let value = s.fraction(((x - offset - track.x) / track.w).clamp(0., 1.));
         if let Control::Handle(boundary) = target {
+            let previous = s.range.clone();
             s.set_boundary(boundary, value);
+            if commit {
+                let old = s.drag_from.take().unwrap_or(previous);
+                s.changed(old);
+            }
+        } else if target == Control::Pan {
+            s.pan((x - track.x) / (track.w - 110.));
         } else {
             s.cursor = value.clamp(s.range.start, s.range.end);
             if commit && active {
@@ -295,7 +508,7 @@ impl Ui {
             }
         }
         drop(f);
-        if matches!(target, Control::Handle(_)) {
+        if matches!(target, Control::Handle(_) | Control::Pan) {
             self.invalidate();
         } else {
             self.invalidate_progress();
@@ -304,16 +517,37 @@ impl Ui {
 
     pub fn studio_key(&self, key: u16) -> bool {
         let mut f = self.form.borrow_mut();
+        if f.meter.state.capturing() && key == VK_ESCAPE {
+            return false;
+        }
         let stopped = f.preview.is_none();
         let Some(s) = &mut f.studio else { return false };
         if s.editing.is_some() {
             drop(f);
             match key {
                 VK_ESCAPE => self.cancel_rename(),
+                VK_RETURN | VK_SPACE if self.focus.get() == Some(Control::CancelValue) => {
+                    self.cancel_rename()
+                }
+                VK_SPACE if self.focus.get() == Some(Control::ApplyValue) => self.apply_value(),
                 VK_RETURN => self.apply_value(),
                 VK_TAB => return false,
                 _ => {}
             }
+            return true;
+        }
+        if unsafe { GetKeyState(VK_CONTROL as i32) } < 0 {
+            let control = match key {
+                VK_Z if unsafe { GetKeyState(VK_SHIFT as i32) } < 0 => Control::Redo,
+                VK_Z => Control::Undo,
+                VK_Y => Control::Redo,
+                VK_ADD | VK_OEM_PLUS => Control::ZoomIn,
+                VK_SUBTRACT | VK_OEM_MINUS => Control::ZoomOut,
+                VK_0 => Control::FitWave,
+                _ => return false,
+            };
+            drop(f);
+            self.studio_command(control);
             return true;
         }
         match key {
@@ -330,6 +564,7 @@ impl Ui {
                 self.studio_play();
             }
             VK_I | VK_O | VK_LEFT | VK_RIGHT if s.ready() => {
+                let old = s.range.clone();
                 let step = if unsafe { GetKeyState(VK_SHIFT as i32) } < 0 {
                     1.
                 } else {
@@ -359,6 +594,7 @@ impl Ui {
                         .clamp(s.range.start, s.range.end);
                     (self.callback)(Action::Seek(s.id.clone(), s.cursor));
                 }
+                s.changed(old);
                 drop(f);
                 self.invalidate();
             }

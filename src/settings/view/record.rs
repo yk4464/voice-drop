@@ -291,7 +291,7 @@ impl View<'_> {
                 if paused { ACCENT } else { INK },
             );
         }
-        let id = if testing { Test } else { StartRecording };
+        let id = if testing { StopTest } else { StartRecording };
         let action = if testing {
             "停止测试"
         } else if active {

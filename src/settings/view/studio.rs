@@ -15,7 +15,7 @@ impl View<'_> {
             self.c.panel(field, 8., WELL, self.border(Edit(TITLE)));
         } else {
             self.c
-                .text(rect(LEFT, y, p.w - 99., 29.), row.name(), Font::Value, INK);
+                .text(rect(LEFT, y, p.w - 212., 29.), row.name(), Font::Value, INK);
             let date = if row.title.is_empty() {
                 String::new()
             } else {
@@ -27,7 +27,7 @@ impl View<'_> {
                 row.format.name()
             };
             self.c.text(
-                rect(LEFT, y + 28., p.w - 99., 24.),
+                rect(LEFT, y + 28., p.w - 100., 24.),
                 &format!(
                     "{date}{format}  ·  {}  ·  {}",
                     history::file_size(row.bytes),
@@ -42,6 +42,32 @@ impl View<'_> {
                 "\u{e70f}",
                 "编辑标题，F2",
             );
+            if s.ready() {
+                self.tool(
+                    ZoomOut,
+                    rect(right - 206., y, 32., 29.),
+                    "\u{e71f}",
+                    "缩小波形，Ctrl + −",
+                );
+                let fit = rect(right - 172., y, 48., 29.);
+                self.item(FitWave, fit, "恢复完整波形，Ctrl + 0");
+                self.c.text(
+                    fit,
+                    &format!("{:.0}×", 1. / s.span()),
+                    Font::Button,
+                    if self.focus == Some(FitWave) || self.hover == Some(FitWave) {
+                        ACCENT
+                    } else {
+                        SUB
+                    },
+                );
+                self.tool(
+                    ZoomIn,
+                    rect(right - 122., y, 32., 29.),
+                    "\u{e8a3}",
+                    "放大波形，Ctrl + 滚轮",
+                );
+            }
         }
         self.star(
             StarSelection,
@@ -124,7 +150,7 @@ impl View<'_> {
             0x281410,
         );
         self.c.text(
-            rect(LEFT + 52., cy - 15., p.w - 207., 30.),
+            rect(LEFT + 52., cy - 15., 76., 30.),
             if playing {
                 "暂停试听"
             } else if self.form.preview.is_some() {
@@ -134,6 +160,29 @@ impl View<'_> {
             },
             Font::Body,
             INK,
+        );
+        if !s.undo.is_empty() {
+            self.tool(
+                Undo,
+                rect(LEFT + 130., cy - 16., 31., 32.),
+                "\u{e7a7}",
+                "撤销上次选区调整，Ctrl + Z",
+            );
+        }
+        if !s.redo.is_empty() {
+            self.tool(
+                Redo,
+                rect(LEFT + 164., cy - 16., 31., 32.),
+                "\u{e7a6}",
+                "重做，Ctrl + Y",
+            );
+        }
+        self.button(
+            TrimSilence,
+            rect(right - 216., cy - 18., 110., 36.),
+            "去首尾静音",
+            "仅调整选区，保留开头和结尾各 150 毫秒余量",
+            false,
         );
         self.button(
             ResetRange,
@@ -171,18 +220,23 @@ impl View<'_> {
         }
         let Some(Ok(peaks)) = &s.wave else { return };
         let middle = track.y + track.h / 2.;
-        let x = |fraction: f32| track.x + track.w * fraction;
+        let x = |fraction: f32| track.x + track.w * s.position(fraction);
         let a = x(s.range.start);
         let b = x(s.range.end);
         self.c.fill(track, 6., 0x1b1b1e);
-        self.c.fill(rect(a, track.y, b - a, track.h), 3., 0x432c2a);
+        let start = a.max(track.x);
+        self.c.fill(
+            rect(start, track.y, b.min(track.x + track.w) - start, track.h),
+            3.,
+            0x432c2a,
+        );
         let labels = (track.w / 100.).floor().clamp(3., 10.) as usize;
         for i in 0..=labels {
-            let time = i as f32 / labels as f32;
+            let time = s.fraction(i as f32 / labels as f32);
             let pos = x(time);
             let elapsed = s.time(time);
             let sec = elapsed.as_secs();
-            let value = if s.duration.as_secs() < 10 {
+            let value = if s.time(s.span()).as_secs() < 10 {
                 format!("{:.2}", elapsed.as_secs_f32())
             } else {
                 format!("{:02}:{:02}", sec / 60, sec % 60)
@@ -202,8 +256,10 @@ impl View<'_> {
         let count = (track.w / 3.).round() as usize;
         let unit = track.w / count as f32;
         for i in 0..count {
-            let l = i * peaks.len() / count;
-            let r = ((i + 1) * peaks.len() / count).max(l + 1).min(peaks.len());
+            let index =
+                |i: usize| (s.fraction(i as f32 / count as f32) * peaks.len() as f32) as usize;
+            let l = index(i).min(peaks.len() - 1);
+            let r = index(i + 1).max(l + 1).min(peaks.len());
             let val = peaks[l..r].iter().copied().fold(0.0f32, f32::max);
             let h = (val.sqrt() * (track.h - 12.)).max(2.);
             let pos = track.x + unit * (i as f32 + 0.5);
@@ -218,6 +274,9 @@ impl View<'_> {
                 .fill(rect(pos - 1., middle - h / 2., 2., h), 1., accent);
         }
         for (side, pos) in [(Boundary::Start, a), (Boundary::End, b)] {
+            if !(track.x..=track.x + track.w).contains(&pos) {
+                continue;
+            }
             let id = Handle(side);
             let active =
                 self.hover == Some(id) || self.pressed == Some(id) || self.focus == Some(id);
@@ -248,9 +307,44 @@ impl View<'_> {
         }
         self.item(Wave, track, "点击或拖动定位，I 设为起点，O 设为终点");
         let playhead = x(s.cursor);
-        self.c
-            .fill(rect(playhead - 0.75, track.y, 1.5, track.h + 5.), 0., INK);
-        let label_x = (playhead - 52.).clamp(track.x - 18., track.x + track.w - 86.);
+        if (track.x..=track.x + track.w).contains(&playhead) {
+            self.c
+                .fill(rect(playhead - 0.75, track.y, 1.5, track.h + 5.), 0., INK);
+        }
+        let label_x = if s.span() < 1. {
+            let bar = self.layout.overview();
+            self.item(Pan, bar, "拖动查看其他位置，也可按住 Shift 滚动");
+            self.c
+                .fill(rect(bar.x, bar.y + 9., bar.w, 4.), 2., 0x424247);
+            self.c.fill(
+                rect(
+                    bar.x + bar.w * s.range.start,
+                    bar.y + 9.,
+                    bar.w * (s.range.end - s.range.start),
+                    4.,
+                ),
+                2.,
+                0xac6757,
+            );
+            self.c.fill(
+                rect(
+                    bar.x + bar.w * s.viewport.start,
+                    bar.y + 7.,
+                    bar.w * s.span(),
+                    8.,
+                ),
+                4.,
+                SUB,
+            );
+            self.c.fill(
+                rect(bar.x + bar.w * s.cursor, bar.y + 5., 1.5, 12.),
+                0.,
+                INK,
+            );
+            track.x + track.w - 96.
+        } else {
+            (playhead - 52.).clamp(track.x - 18., track.x + track.w - 86.)
+        };
         self.c.text(
             rect(label_x, track.y + track.h + 6., 104., 23.),
             &precise(s.time(s.cursor)),

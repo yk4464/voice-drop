@@ -189,6 +189,13 @@ impl History {
     }
 
     // 等待旧设备释放的工作留在音频线程，设置窗口和快捷键仍可响应。
+    pub fn before_record(&mut self, window: &mut SettingsWindow) -> Vec<JoinHandle<()>> {
+        self.leave(window);
+        // 新录音不会改动已登记的旧文件。只等待播放设备停止，避免慢盘扫描吃掉首字。
+        self.readers.retain(|reader| !reader.is_finished());
+        self.worker.take().into_iter().collect()
+    }
+
     pub fn before_job(&mut self, window: &mut SettingsWindow) -> Vec<JoinHandle<()>> {
         self.leave(window);
         let mut workers = std::mem::take(&mut self.readers);

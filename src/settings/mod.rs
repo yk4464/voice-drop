@@ -655,7 +655,10 @@ impl Ui {
         let binding = self.form.borrow().binding;
         self.bind(false);
         self.notice("", false);
-        if !matches!(control, Test | Minimize | Close | Cancel | StartRecording) {
+        if !matches!(
+            control,
+            Test | StopTest | Minimize | Close | Cancel | StartRecording
+        ) {
             self.end_test();
         }
         if self
@@ -714,6 +717,8 @@ impl Ui {
             Close | Cancel => return self.hide(),
             Save => self.save(),
             TogglePause => (self.callback)(Action::PauseHotkey(!self.form.borrow().paused)),
+            StopTest => self.end_test(),
+            ReturnToRecorder => return self.click(Nav(Page::Record)),
             Test | StartRecording => {
                 let f = self.form.borrow();
                 if control == Test && f.meter.state == Activity::Testing {
@@ -776,12 +781,8 @@ impl Ui {
             ApplyValue => self.apply_value(),
             CancelValue => self.cancel_rename(),
             PlayRange => self.studio_play(),
-            ResetRange => {
-                (self.callback)(Action::Stop);
-                if let Some(s) = &mut self.form.borrow_mut().studio {
-                    s.range = 0.0..1.0;
-                    s.cursor = 0.;
-                }
+            ResetRange | Undo | Redo | TrimSilence | ZoomIn | ZoomOut | FitWave => {
+                self.studio_command(control)
             }
             ExportFormat(format) => {
                 if let Some(s) = &mut self.form.borrow_mut().studio {
@@ -802,7 +803,7 @@ impl Ui {
                     });
                 }
             }
-            Scroll | Seek(_) | Handle(_) | Wave | MeterArea => {}
+            Scroll | Seek(_) | Handle(_) | Wave | Pan | MeterArea => {}
         }
         self.update();
     }

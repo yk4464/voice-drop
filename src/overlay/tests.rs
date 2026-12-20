@@ -199,6 +199,12 @@ fn pausing_from_the_meter_does_not_submit_the_recording() {
         pill.paused = paused;
         assert!(pill.measuring() && pill.hovered);
     }
+    pill.pointer(200., 40.);
+    pill.step(0.4, 0., false);
+    assert!(!pill.hovered);
+    assert_eq!(pill.button_at(-13., 0.), Some(Button::Toggle));
+    pill.pointer(98., 0.);
+    pill.step(0.5, 0., false);
     pill.pressed = pill.button_at(98., 0.);
     assert_eq!(pill.release(98., 0.), Some(Button::Finish));
     assert_eq!(pill.button_at(-13., 0.), None);

@@ -250,7 +250,12 @@ impl Desktop {
                 }
                 next_tick = now + Duration::from_secs(1);
             }
-            if now >= cleanup && self.job.is_none() && !self.exiting && !self.history.playing() {
+            if now >= cleanup
+                && self.job.is_none()
+                && !self.exiting
+                && !self.history.playing()
+                && !self.window.in_studio()
+            {
                 if let Err(e) = self.cleanup() {
                     self.report(format!("{e:#}"));
                 }
@@ -451,6 +456,11 @@ impl Desktop {
             None => (Activity::Idle, false),
         };
         self.window.set_activity(state, local);
+        if state == Activity::Paused
+            && let Some(job) = &self.job
+        {
+            self.window.paused_at(job.control.clock.elapsed());
+        }
     }
 
     fn available(&self) -> bool {
@@ -460,7 +470,7 @@ impl Desktop {
     fn sync_input(&mut self) {
         self.update_status();
         let recording = self.recording();
-        let enabled = recording
+        let enabled = (recording && self.job.as_ref().is_some_and(|j| !j.local))
             || (self.available()
                 && !self.paused
                 && !self.binding
@@ -853,7 +863,11 @@ impl Desktop {
             }
             _ => Arc::default(),
         };
-        let mut preview = self.history.before_job(&mut self.window);
+        let mut preview = if capture.is_some() {
+            self.history.before_record(&mut self.window)
+        } else {
+            self.history.before_job(&mut self.window)
+        };
         if let Some(test) = self.monitor.take() {
             preview.extend(test.cancel());
         }

@@ -546,7 +546,8 @@ impl Ui {
         unsafe {
             match msg {
                 WM_MOUSEMOVE => {
-                    if let Some(target @ (Control::Handle(_) | Control::Wave)) = self.pressed.get()
+                    if let Some(target @ (Control::Handle(_) | Control::Wave | Control::Pan)) =
+                        self.pressed.get()
                     {
                         self.drag_wave(target, x, false);
                         return;
@@ -573,7 +574,7 @@ impl Ui {
                     SetCursor(LoadCursorW(
                         null_mut(),
                         match hit {
-                            Some(Control::Handle(_)) => IDC_SIZEWE,
+                            Some(Control::Handle(_) | Control::Pan) => IDC_SIZEWE,
                             Some(Control::Wave) => IDC_CROSS,
                             Some(Control::Edit(_)) => IDC_IBEAM,
                             Some(_) => IDC_HAND,
@@ -591,8 +592,12 @@ impl Ui {
                         self.drag.set(y - self.layout().thumb().y);
                     } else if let Some(Control::Seek(index)) = hit {
                         self.seek(index, x, false);
-                    } else if let Some(target @ (Control::Handle(_) | Control::Wave)) = hit {
-                        if matches!(target, Control::Handle(_)) {
+                    } else if let Some(
+                        target @ (Control::Handle(_) | Control::Wave | Control::Pan),
+                    ) = hit
+                    {
+                        if let Control::Handle(boundary) = target {
+                            self.begin_handle(boundary, x);
                             self.focus.set(hit);
                             (self.callback)(Action::Stop);
                         }
@@ -608,7 +613,10 @@ impl Ui {
                     let pressed = self.pressed.take();
                     if let Some(Control::Seek(index)) = pressed {
                         self.seek(index, x, true);
-                    } else if let Some(target @ (Control::Handle(_) | Control::Wave)) = pressed {
+                    } else if let Some(
+                        target @ (Control::Handle(_) | Control::Wave | Control::Pan),
+                    ) = pressed
+                    {
                         self.drag_wave(target, x, true);
                     }
                     if pressed.is_some() {
@@ -618,7 +626,11 @@ impl Ui {
                         && pressed == hit
                         && !matches!(
                             control,
-                            Control::Scroll | Control::Seek(_) | Control::Handle(_) | Control::Wave
+                            Control::Scroll
+                                | Control::Seek(_)
+                                | Control::Handle(_)
+                                | Control::Wave
+                                | Control::Pan
                         )
                     {
                         self.click(control);
@@ -760,14 +772,38 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MOUSEMOVE => ui.mouse(msg, lp),
             WM_CAPTURECHANGED => {
                 ui.pressed.set(None);
-                ui.form.borrow_mut().seeking = None;
+                let mut f = ui.form.borrow_mut();
+                f.seeking = None;
+                if let Some(s) = &mut f.studio {
+                    s.end_drag();
+                }
+                drop(f);
                 ui.invalidate();
             }
             WM_MOUSELEAVE => {
                 ui.hover.set(None);
                 ui.invalidate();
             }
-            WM_MOUSEWHEEL => ui.scroll(ui.layout().offset - (wp >> 16) as i16 as f32 / 120. * 74.),
+            WM_MOUSEWHEEL => {
+                let mut p = POINT {
+                    x: lp as i16 as i32,
+                    y: (lp >> 16) as i16 as i32,
+                };
+                ScreenToClient(hwnd, &mut p);
+                let delta = (wp >> 16) as i16 as f32 / 120.;
+                let scale = ui.scale.get();
+                if ui.pressed.get().is_none()
+                    && !ui.wheel_wave(
+                        p.x as f32 / scale,
+                        p.y as f32 / scale,
+                        delta,
+                        GetKeyState(VK_CONTROL as i32) < 0,
+                        GetKeyState(VK_SHIFT as i32) < 0,
+                    )
+                {
+                    ui.scroll(ui.layout().offset - delta * 74.);
+                }
+            }
             WM_TIMER if wp == BIND_TIMER && ui.form.borrow().binding => {
                 ui.bind(false);
                 ui.notice("未检测到按键，请试试菜单键或鼠标侧键。", true);

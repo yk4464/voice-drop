@@ -50,7 +50,9 @@ pub(super) enum Control {
     Startup,
     TogglePause,
     Test,
+    StopTest,
     StartRecording,
+    ReturnToRecorder,
     CancelRecording,
     PauseRecording,
     CancelExport,
@@ -82,6 +84,13 @@ pub(super) enum Control {
     SetTime(Boundary),
     PlayRange,
     ResetRange,
+    TrimSilence,
+    Undo,
+    Redo,
+    ZoomIn,
+    ZoomOut,
+    FitWave,
+    Pan,
     Wave,
     Handle(Boundary),
     StarSelection,
@@ -107,7 +116,13 @@ impl Control {
     pub fn is_session(self) -> bool {
         matches!(
             self,
-            StartRecording | Test | CancelRecording | PauseRecording | CancelExport
+            StartRecording
+                | ReturnToRecorder
+                | Test
+                | StopTest
+                | CancelRecording
+                | PauseRecording
+                | CancelExport
         )
     }
 }
@@ -173,6 +188,10 @@ impl Layout {
     pub fn times_y(self) -> f32 {
         let wave = self.wave();
         wave.y + wave.h + 38.
+    }
+    pub fn overview(self) -> Rect {
+        let r = self.wave();
+        rect(r.x, r.y + r.h + 6., r.w - 110., 22.)
     }
     pub fn times_width(self) -> f32 {
         (self.page.w - 32.) / 3.
@@ -341,6 +360,18 @@ pub(super) struct View<'a> {
 
 impl View<'_> {
     fn item(&mut self, control: Control, mut area: Rect, hint: impl Into<String>) {
+        if self
+            .form
+            .studio
+            .as_ref()
+            .is_some_and(|s| s.editing.is_some())
+            && !matches!(
+                control,
+                ApplyValue | CancelValue | Edit(_) | Close | Minimize | Scroll | Back | Nav(_)
+            )
+        {
+            return;
+        }
         if !matches!(
             control,
             Nav(_)
@@ -356,6 +387,9 @@ impl View<'_> {
                 | CopySelection
                 | Export
                 | CancelExport
+                | ReturnToRecorder
+                | ApplyValue
+                | CancelValue
         ) {
             let bottom = (area.y + area.h).min(self.layout.height - FOOT);
             area.y = area.y.max(if control.is_row() || control == Scroll {
@@ -845,18 +879,34 @@ impl View<'_> {
         let mut end = right;
         let mut help = String::new();
         let mut tint = SUB;
-        if let Some(s) = &f.studio {
-            if f.meter.state == Activity::Exporting {
+        if f.meter.state == Activity::Exporting {
+            self.button(
+                CancelExport,
+                rect(right - 98., h - 57., 98., 38.),
+                "取消导出",
+                "停止导出并清理临时文件",
+                false,
+            );
+            end -= 112.;
+            help = "正在准备音频…".into();
+        } else if f.meter.state.capturing() {
+            help = if f.meter.state == Activity::Paused {
+                "录音已暂停，继续后将接在原录音末尾".into()
+            } else {
+                "Esc 取消录音".into()
+            };
+            if f.page != Page::Record {
                 self.button(
-                    CancelExport,
-                    rect(right - 98., h - 57., 98., 38.),
-                    "取消导出",
-                    "停止导出并清理临时文件",
+                    ReturnToRecorder,
+                    rect(right - 116., h - 57., 116., 38.),
+                    "返回录音台",
+                    "暂停、完成或取消录音",
                     false,
                 );
-                end -= 112.;
-                help = "正在准备音频…".into();
-            } else if s.editing.is_some() {
+                end -= 130.;
+            }
+        } else if let Some(s) = &f.studio {
+            if s.editing.is_some() {
                 self.button(
                     CancelValue,
                     rect(right - 163., h - 57., 73., 38.),
