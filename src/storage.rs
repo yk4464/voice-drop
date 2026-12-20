@@ -186,12 +186,8 @@ struct SourceStamp {
 }
 
 impl SourceStamp {
-    fn read(info: &Metadata) -> Result<Self> {
-        ensure!(
-            regular(info) && info.len() > 44,
-            "原始录音不是有效的普通文件。"
-        );
-        Ok(Self {
+    fn from_info(info: &Metadata) -> Option<Self> {
+        (regular(info) && info.len() > 44).then(|| Self {
             size: info.len(),
             modified_ticks: ticks(info),
         })
@@ -303,7 +299,7 @@ impl Library {
                 match fs::symlink_metadata(&source) {
                     Ok(info) if entry.pending && entry.source_stamp.is_none() => {
                         // 旧版索引只登记成品的大小和时间，首次找到原件时补齐。
-                        entry.source_stamp = SourceStamp::read(&info).ok();
+                        entry.source_stamp = SourceStamp::from_info(&info);
                     }
                     Err(e)
                         if e.kind() == ErrorKind::NotFound
@@ -333,9 +329,9 @@ impl Library {
                 continue;
             }
             let info = entry.metadata()?;
-            if !regular(&info) || info.len() <= 44 {
+            let Some(stamp) = SourceStamp::from_info(&info) else {
                 continue;
-            }
+            };
             library.items.push(Clip {
                 id: id.into(),
                 directory: root.join("Recordings"),
@@ -344,7 +340,7 @@ impl Library {
                 pending: true,
                 size: 0,
                 modified_ticks: 0,
-                source_stamp: Some(SourceStamp::read(&info)?),
+                source_stamp: Some(stamp),
             });
         }
         library
@@ -388,17 +384,16 @@ impl Library {
         let source = self.source(clip);
         let info = readable_metadata(&source)
             .with_context(|| format!("无法读取原始录音。\n{}", source.display()))?;
-        let actual = SourceStamp::read(&info)?;
-        let expected = clip.source_stamp.or_else(|| {
-            self.items
-                .iter()
-                .find(|item| item.id == clip.id)?
-                .source_stamp
-        });
-        ensure!(
-            expected.is_none_or(|stamp| stamp == actual),
-            "原始录音已变更，请在文件夹中检查。"
-        );
+        let actual = SourceStamp::from_info(&info).context("原始录音不是有效的普通文件。")?;
+        // 首次登记允许读取新录音，后续操作必须匹配登记时的原件。
+        let stamp = if let Some(stamp) = clip.source_stamp {
+            stamp
+        } else if let Some(item) = self.items.iter().find(|item| item.id == clip.id) {
+            item.source_stamp.context("未找到原始录音的登记信息。")?
+        } else {
+            return Ok(actual);
+        };
+        ensure!(stamp == actual, "原始录音已变更，请在文件夹中检查。");
         Ok(actual)
     }
 
