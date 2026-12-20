@@ -22,9 +22,17 @@ pub struct Control {
     cancelled: AtomicBool,
     short: AtomicBool,
     interrupted: AtomicBool,
+    expected_clipboard: AtomicU32,
 }
 
 impl Control {
+    pub fn for_retry() -> Self {
+        Self {
+            expected_clipboard: AtomicU32::new(delivery::clipboard_sequence()),
+            ..Self::default()
+        }
+    }
+
     pub fn interrupt(&self) {
         self.interrupted.store(true, Ordering::Release);
         self.stop.store(true, Ordering::Release);
@@ -57,6 +65,10 @@ impl Capture {
     }
 
     pub fn finish(&mut self, now: Instant) {
+        self.finish_with_sequence(now, delivery::clipboard_sequence());
+    }
+
+    fn finish_with_sequence(&mut self, now: Instant, sequence: u32) {
         if self.stop_at.is_some() || !self.recording() {
             return;
         }
@@ -64,6 +76,10 @@ impl Capture {
             self.control.short.store(true, Ordering::Release);
             self.control.stop.store(true, Ordering::Release);
         } else {
+            // 从松键起保护用户的新复制，覆盖尾音采集和编码的整个等待期。
+            self.control
+                .expected_clipboard
+                .store(sequence, Ordering::Release);
             self.stop_at = Some(now + TAIL);
         }
     }
@@ -171,7 +187,13 @@ fn deliver(
     auto_send: bool,
     control: &Control,
 ) -> Result<Feedback> {
-    let outcome = delivery::deliver(&ready.file(), session, auto_send, &control.interrupted)?;
+    let outcome = delivery::deliver(
+        &ready.file(),
+        session,
+        auto_send,
+        &control.interrupted,
+        control.expected_clipboard.load(Ordering::Acquire),
+    )?;
     use DeliveryStatus::*;
     if matches!(outcome.status, Copied | Attached | Submitted) {
         library.complete(&ready)?;
@@ -192,18 +214,23 @@ mod tests {
     #[test]
     fn tap_short_and_normal_release() {
         let mut tap = Capture::new();
-        tap.finish(tap.start + MIN_PRESS - Duration::from_millis(1));
+        tap.finish_with_sequence(tap.start + MIN_PRESS - Duration::from_millis(1), 42);
         assert!(!tap.recording() && tap.control.short.load(Ordering::Acquire));
+        assert_eq!(tap.control.expected_clipboard.load(Ordering::Acquire), 0);
         let mut capture = Capture::new();
         assert!(capture.first_packet());
         let end = capture.start + MIN_PRESS;
-        capture.finish(end);
-        capture.finish(end + Duration::from_millis(80));
+        capture.finish_with_sequence(end, 42);
+        capture.finish_with_sequence(end + Duration::from_millis(80), 43);
         assert!(!capture.tick(end + TAIL - Duration::from_millis(1)));
         assert!(capture.recording());
         assert!(!capture.tick(end + TAIL));
         assert!(!capture.recording());
         assert!(!capture.control.short.load(Ordering::Acquire));
+        assert_eq!(
+            capture.control.expected_clipboard.load(Ordering::Acquire),
+            42
+        );
     }
 
     #[test]
@@ -213,7 +240,7 @@ mod tests {
         assert!(c.tick(c.start + Duration::from_millis(240)));
         assert!(!c.tick(c.start + Duration::from_millis(260)));
         assert!(c.first_packet());
-        c.finish(c.start + MIN_PRESS);
+        c.finish_with_sequence(c.start + MIN_PRESS, 42);
         c.cancel();
         assert!(!c.recording() && c.control.cancelled.load(Ordering::Acquire));
         let mut interrupted = Capture::new();

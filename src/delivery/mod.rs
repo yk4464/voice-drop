@@ -12,7 +12,7 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 
-pub use clipboard::contains;
+pub use clipboard::{contains, sequence as clipboard_sequence};
 pub use focus::{Guard, Session, Target};
 pub use probe::probe;
 
@@ -40,6 +40,18 @@ fn outcome(status: DeliveryStatus, message: &str) -> DeliveryResult {
         status,
         message: message.to_owned(),
         clipboard_restored: false,
+    }
+}
+
+fn clipboard_changed() -> DeliveryResult {
+    outcome(Failed, "剪贴板已变化，录音已保留")
+}
+
+fn copied(current: bool, message: &str) -> DeliveryResult {
+    if current {
+        outcome(Copied, message)
+    } else {
+        clipboard_changed()
     }
 }
 
@@ -98,13 +110,14 @@ pub fn deliver(
     session: Option<Session>,
     auto_send: bool,
     interrupted: &AtomicBool,
+    expected: u32,
 ) -> Result<DeliveryResult> {
     let mode = if auto_send {
         Mode::AutoSend
     } else {
         Mode::Attach
     };
-    run(file, session.as_ref(), mode, interrupted)
+    run(file, session.as_ref(), mode, interrupted, expected)
 }
 
 fn run(
@@ -112,12 +125,12 @@ fn run(
     session: Option<&Session>,
     mode: Mode,
     interrupted: &AtomicBool,
+    expected: u32,
 ) -> Result<DeliveryResult> {
     let name = file
         .file_name()
         .context("录音文件名为空。")?
         .to_string_lossy();
-    let expected = clipboard::sequence();
     let safe =
         || !interrupted.load(Ordering::Acquire) && session.is_some_and(|s| s.watch.current());
     let reader = session.and_then(|s| s.reader.as_ref());
@@ -177,7 +190,10 @@ fn run(
     if interrupted.load(Ordering::Acquire) {
         return Ok(outcome(Failed, "录音已保留，可从托盘复制"));
     }
-    let mut clip = Clipboard::copy(file, expected, fallback.is_none(), mode == Mode::Probe)?;
+    let Some(mut clip) = Clipboard::copy(file, expected, fallback.is_none(), mode == Mode::Probe)?
+    else {
+        return Ok(clipboard_changed());
+    };
     if let (None, Some(reader), Some(original), Some(before)) = (fallback, reader, original, before)
     {
         let draft = Draft {
@@ -193,7 +209,7 @@ fn run(
         }
         return Ok(result);
     }
-    Ok(outcome(Copied, fallback.unwrap_or("文件已复制")))
+    Ok(copied(clip.current(), fallback.unwrap_or("文件已复制")))
 }
 
 struct Draft<'a> {
@@ -208,7 +224,7 @@ impl Draft<'_> {
     fn attach(&self, clip: &mut Clipboard, safe: impl Fn() -> bool) -> DeliveryResult {
         let current = self.reader.observe(self.name);
         if !clip.current() {
-            return outcome(Failed, "剪贴板已变化，录音已保存");
+            return clipboard_changed();
         }
         let Some(current) = current.filter(|now| {
             safe()
@@ -217,10 +233,10 @@ impl Draft<'_> {
                 && !now.remove_found
                 && (self.mode != Mode::Probe || (now.focus.clean() && !now.busy && !now.failed))
         }) else {
-            return outcome(Copied, "已复制，请手动粘贴");
+            return copied(clip.current(), "已复制，请手动粘贴");
         };
         if !paste(clip, &safe) {
-            return outcome(Copied, "已复制，请手动粘贴");
+            return copied(clip.current(), "已复制，请手动粘贴");
         }
 
         let mut clean = self.original.clean() && self.before.focus.clean() && current.focus.clean();
@@ -278,5 +294,19 @@ impl Draft<'_> {
             }
         }
         outcome(SubmitRequested, "提交状态未知，请检查对话")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changed_clipboard_never_prompts_to_paste_or_completes_delivery() {
+        let message = "已复制，请手动粘贴";
+        assert_eq!(copied(true, message).status, Copied);
+        let changed = copied(false, message);
+        assert_eq!(changed.status, Failed);
+        assert!(!changed.message.contains("已复制") && !changed.message.contains("粘贴"));
     }
 }

@@ -534,7 +534,7 @@ impl Desktop {
         let control = capture
             .as_ref()
             .map(|c| c.control.clone())
-            .unwrap_or_default();
+            .unwrap_or_else(|| Arc::new(Control::for_retry()));
         let guard = capture.as_ref().map(|_| Guard::start(anchor));
         let session = guard.as_ref().map(Guard::session);
         let worker = control.clone();
