@@ -408,19 +408,17 @@ impl Desktop {
         if !self.window.showing_record() {
             return;
         }
-        let (started, level) = if let Some(test) = &self.monitor {
-            (test.start, &*test.peak)
+        let (elapsed, level) = if let Some(test) = &self.monitor {
+            (now.saturating_duration_since(test.start), &*test.peak)
         } else if let Some(capture) = self.capture()
-            && let Some(&start) = capture.control.started.get()
+            && capture.control.started.get().is_some()
         {
-            (start, &capture.control.level)
+            (capture.control.clock.elapsed(), &capture.control.level)
         } else {
             return;
         };
-        self.window.level(
-            now.saturating_duration_since(started),
-            f32::from_bits(level.swap(0, Ordering::Relaxed)),
-        );
+        self.window
+            .level(elapsed, f32::from_bits(level.swap(0, Ordering::Relaxed)));
     }
 
     fn stop_test(&mut self) {
@@ -439,7 +437,9 @@ impl Desktop {
         let (state, local) = match &self.job {
             Some(job) if job.exporting => (Activity::Exporting, false),
             Some(job) if job.recording() => {
-                let state = if job.control.started.get().is_some() {
+                let state = if job.control.clock.paused() {
+                    Activity::Paused
+                } else if job.control.started.get().is_some() {
                     Activity::Recording
                 } else {
                     Activity::Opening
@@ -468,7 +468,9 @@ impl Desktop {
                 && self.job.is_none());
         self.keys.set_recording(recording);
         self.keys.set_enabled(enabled);
-        let tip = if recording {
+        let tip = if recording && self.capture().is_some_and(|c| c.control.clock.paused()) {
+            "VoiceDrop  ·  录音已暂停".to_owned()
+        } else if recording {
             "VoiceDrop  ·  录音中，Esc 取消".to_owned()
         } else if self.job.is_some() {
             "VoiceDrop  ·  正在处理录音".to_owned()
@@ -574,6 +576,11 @@ impl Desktop {
                 }
             }
             Action::Finish => self.finish(),
+            Action::PauseRecording => {
+                if let Some(capture) = self.capture() {
+                    capture.toggle_pause();
+                }
+            }
             Action::CancelRecording => self.cancel(),
             Action::CancelExport => {
                 if let Some(job) = &self.job
@@ -672,6 +679,13 @@ impl Desktop {
                 self.paused = command == Command::Pause
             }
             Command::Finish => self.finish(),
+            Command::Hold | Command::Continue => {
+                if let Some(capture) = self.capture()
+                    && capture.control.clock.paused() == (command == Command::Continue)
+                {
+                    capture.toggle_pause();
+                }
+            }
             Command::Cancel => self.cancel(),
             Command::Copy | Command::Retry => self.retry(None)?,
             Command::Folder => system::open_folder(&self.settings.folder)?,
@@ -694,6 +708,16 @@ impl Desktop {
         let idle = self.job.is_none();
         let mut items = vec![(Settings, true), (History, self.library.is_some())];
         if self.recording() {
+            if let Some(capture) = self.capture() {
+                items.push((
+                    if capture.control.clock.paused() {
+                        Continue
+                    } else {
+                        Hold
+                    },
+                    capture.control.started.get().is_some(),
+                ));
+            }
             items.extend([(Finish, true), (Cancel, true)]);
         } else {
             items.push((
@@ -812,6 +836,15 @@ impl Desktop {
             .then(|| Rc::new(Capture::new(settings.mode)));
         if let Some(active) = &capture {
             *self.active_capture.borrow_mut() = Rc::downgrade(active);
+            let weak = Rc::downgrade(active);
+            let queue = self.queue.clone();
+            self.overlay
+                .set_clock(active.control.clock.clone(), move || {
+                    if let Some(active) = weak.upgrade() {
+                        active.toggle_pause();
+                        queue.post(Event::RecordingChanged);
+                    }
+                });
         }
         let control = match (&capture, &operation) {
             (Some(c), _) => c.control.clone(),

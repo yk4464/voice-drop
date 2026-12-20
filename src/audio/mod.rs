@@ -8,7 +8,7 @@ mod wave;
 #[cfg(test)]
 mod tests;
 
-pub use capture::{Device, devices, monitor, record};
+pub use capture::{CaptureClock, Device, devices, monitor, record, record_controlled};
 pub use edit::{export_range, waveform};
 pub use encode::encode;
 pub(crate) use encode::encode_pending;

@@ -327,7 +327,11 @@ impl Canvas {
 
     fn meter(&self, pill: &Pill, width: f32, x: f32) {
         let open = pill.open();
-        if pill.measuring() {
+        if pill.paused {
+            for dx in [-2., 2.] {
+                self.line((x + dx, -3.), (x + dx, 3.), 0xffffbe86, 2.);
+            }
+        } else if pill.measuring() {
             let level = pill.bars[pill.bars.len() - 1].value;
             self.circle(x, 0.0, 5.2 + level * 1.8, 0x23ff654e);
             self.circle(x, 0.0, 3.15 + level * 0.7, RED);
@@ -335,12 +339,16 @@ impl Canvas {
             self.circle(x, 0.0, 3.15, MUTED);
         }
         let last = pill.bars.len() - 1;
+        let action = pill.can_pause && pill.measuring() && (pill.paused || pill.reveal() > 0.65);
         let gap = (width - 85.0).max(0.0) / last as f32;
         for (i, bar) in pill.bars.iter().enumerate() {
             if gap < 1.0 && i > 0 {
                 break;
             }
             let dx = x + 13.0 + gap * i as f32;
+            if action && (dx + 13.).abs() < 14. {
+                continue;
+            }
             let dy = (2.35 + 19.5 * bar.value.max(0.0) * open - 2.12) / 2.0;
             let edge = i.min(last - i);
             let alpha = if edge < 3 {
@@ -349,6 +357,37 @@ impl Canvas {
                 1.0
             };
             self.line((dx, -dy), (dx, dy), faded(WHITE, alpha * open), 2.12);
+        }
+        if action {
+            let ink = if pill.hot == Some(Button::Toggle) {
+                0xff211713
+            } else {
+                WHITE
+            };
+            let bg = if pill.hot == Some(Button::Toggle) {
+                0xffff9b82
+            } else {
+                0xff38383c
+            };
+            self.circle(
+                -13.,
+                0.,
+                if pill.pressed == Some(Button::Toggle) {
+                    10.
+                } else {
+                    11.5
+                },
+                bg,
+            );
+            if pill.paused {
+                self.line((-15.5, -4.), (-15.5, 4.), ink, 1.7);
+                self.line((-15.5, -4.), (-9., 0.), ink, 1.7);
+                self.line((-15.5, 4.), (-9., 0.), ink, 1.7);
+            } else {
+                for x in [-15., -11.] {
+                    self.line((x, -3.6), (x, 3.6), ink, 2.2);
+                }
+            }
         }
         if width > 105.0 {
             self.text(
@@ -418,6 +457,7 @@ impl Canvas {
                 self.line((x - 4.4, -4.4), (x + 4.4, 4.4), ink, 1.9);
                 self.line((x - 4.4, 4.4), (x + 4.4, -4.4), ink, 1.9);
             }
+            Button::Toggle => unreachable!("暂停键绘制在电平表内"),
         }
     }
 

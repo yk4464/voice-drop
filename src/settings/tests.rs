@@ -505,8 +505,21 @@ fn local_recording_and_meter_are_explicit_and_cancel_on_leave() -> Result<()> {
     for dpi in [96, 120, 144, 192] {
         render(ui, &format!("Live-{dpi}"), dpi, 864, 624)?;
         assert_eq!(ui.hit(750., 122.), Some(Control::StartRecording));
+        assert_eq!(ui.hit(650., 122.), Some(Control::PauseRecording));
         assert_eq!(ui.hit(750., 174.), Some(Control::CancelRecording));
     }
+    ui.click(Control::PauseRecording);
+    assert!(matches!(
+        events.borrow_mut().pop(),
+        Some(Action::PauseRecording)
+    ));
+    let elapsed = ui.form.borrow().meter.elapsed;
+    win.set_activity(Activity::Paused, true);
+    win.level(Duration::from_secs(10), 0.9);
+    assert_eq!(ui.form.borrow().meter.elapsed, elapsed);
+    render(ui, "RecorderPaused", 96, 864, 624)?;
+    win.set_activity(Activity::Recording, true);
+    assert_eq!(ui.form.borrow().meter.elapsed, elapsed);
     ui.click(Control::StartRecording);
     assert!(matches!(events.borrow_mut().pop(), Some(Action::Finish)));
     ui.key(VK_ESCAPE);

@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -81,7 +82,44 @@ pub fn record(
     stop: impl Fn() -> bool,
     on_level: impl FnMut(f32),
 ) -> Result<Duration> {
-    stream(device_id, Some(source), stop, on_level)
+    record_controlled(device_id, source, &CaptureClock::default(), stop, on_level)
+}
+
+#[derive(Default)]
+pub struct CaptureClock {
+    changes: AtomicU32,
+    millis: AtomicU32,
+}
+
+impl CaptureClock {
+    pub fn toggle(&self) {
+        self.changes.fetch_add(1, Ordering::Release);
+    }
+
+    pub fn paused(&self) -> bool {
+        self.changes.load(Ordering::Acquire) & 1 != 0
+    }
+
+    pub fn elapsed(&self) -> Duration {
+        Duration::from_millis(u64::from(self.millis.load(Ordering::Relaxed)))
+    }
+
+    fn update(&self, writer: &Option<wave::Writer>) {
+        if let Some(writer) = writer {
+            self.millis
+                .store(writer.duration().as_millis() as u32, Ordering::Relaxed);
+        }
+    }
+}
+
+pub fn record_controlled(
+    device_id: Option<&str>,
+    source: &Path,
+    clock: &CaptureClock,
+    stop: impl Fn() -> bool,
+    on_level: impl FnMut(f32),
+) -> Result<Duration> {
+    stream(device_id, Some(source), clock, stop, on_level)
 }
 
 /// 直接从输入缓冲区取电平，测试麦克风时不创建临时文件。
@@ -90,12 +128,13 @@ pub fn monitor(
     stop: impl Fn() -> bool,
     on_level: impl FnMut(f32),
 ) -> Result<()> {
-    stream(device_id, None, stop, on_level).map(|_| ())
+    stream(device_id, None, &CaptureClock::default(), stop, on_level).map(|_| ())
 }
 
 fn stream(
     device_id: Option<&str>,
     source: Option<&Path>,
+    clock: &CaptureClock,
     stop: impl Fn() -> bool,
     mut on_level: impl FnMut(f32),
 ) -> Result<Duration> {
@@ -129,28 +168,61 @@ fn stream(
     }
     let mut writer = source.map(wave::Writer::create).transpose()?;
     unsafe { client.Start()? };
+    let mut running = true;
+    let mut epoch = 0;
     let streaming = (|| -> Result<()> {
         let mut last = Instant::now();
         while !stop() {
+            // 仅检查布尔值会漏掉同一个包内的暂停和继续。每次切换都丢弃设备队列，
+            // 避免恢复后把暂停期间的声音写到同一个 WAV。
+            let changes = clock.changes.load(Ordering::Acquire);
+            if changes != epoch {
+                if running {
+                    unsafe {
+                        client.Stop()?;
+                        running = false;
+                        client.Reset()?;
+                    }
+                }
+                if changes & 1 == 0 && !stop() {
+                    unsafe { client.Start()? };
+                    running = true;
+                    last = Instant::now();
+                }
+                epoch = changes;
+            }
+            if !running {
+                std::thread::sleep(Duration::from_millis(20));
+                continue;
+            }
             // 设备拔出时可能不再触发事件，超时后仍检查缓冲区和停止标志。
             if unsafe { WaitForSingleObject(*ready, 30) } == WAIT_FAILED {
                 return Err(std::io::Error::last_os_error().into());
             }
-            if let Some(peak) = drain(&capture, &mut pcm, &mut writer, &stop)? {
+            let changed = || clock.changes.load(Ordering::Acquire) != epoch;
+            if let Some(peak) = drain(&capture, &mut pcm, &mut writer, &stop, &changed)? {
                 last = Instant::now();
+                clock.update(&writer);
                 on_level(peak);
-            } else if last.elapsed() > Duration::from_secs(5) {
+            } else if !changed() && last.elapsed() > Duration::from_secs(5) {
                 bail!("录音设备已连续 5 秒未返回音频数据。");
             }
         }
         Ok(())
     })();
-    let stopped = unsafe { client.Stop() };
+    let stopped = if running {
+        unsafe { client.Stop() }
+    } else {
+        Ok(())
+    };
     let tail = streaming.and_then(|()| {
         stopped?;
-        drain(&capture, &mut pcm, &mut writer, &|| false)
+        drain(&capture, &mut pcm, &mut writer, &|| false, &|| {
+            !running || clock.changes.load(Ordering::Acquire) != epoch
+        })
     });
     // 即使采集被中断也回填实际长度，允许后续重试。
+    clock.update(&writer);
     let duration = writer
         .map(wave::Writer::finish)
         .transpose()?
@@ -166,9 +238,10 @@ fn drain(
     pcm: &mut [u8],
     writer: &mut Option<wave::Writer>,
     stop: &dyn Fn() -> bool,
+    changed: &dyn Fn() -> bool,
 ) -> Result<Option<f32>> {
     let mut peak = None;
-    while !stop() && unsafe { capture.GetNextPacketSize()? } > 0 {
+    while !stop() && !changed() && unsafe { capture.GetNextPacketSize()? } > 0 {
         let mut data = std::ptr::null_mut();
         let mut frames = 0;
         let mut flags = 0;
@@ -189,6 +262,9 @@ fn drain(
         }
         unsafe { capture.ReleaseBuffer(frames)? };
         ensure!(valid, "录音设备返回了无效的音频缓冲区。");
+        if changed() {
+            break;
+        }
         let level = match writer {
             Some(writer) => writer.append(&pcm[..len])?,
             None => wave::peak(&pcm[..len]),
@@ -201,6 +277,29 @@ fn drain(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capture_clock_follows_committed_samples_and_detects_fast_pause_resume() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("时钟.wav");
+        let clock = CaptureClock::default();
+        let mut writer = Some(wave::Writer::create(&path)?);
+        writer.as_mut().unwrap().append(&vec![0; 96_000])?;
+        clock.update(&writer);
+        assert_eq!(clock.elapsed(), Duration::from_secs(1));
+        let epoch = clock.changes.load(Ordering::Acquire);
+        clock.toggle();
+        assert!(clock.paused());
+        clock.toggle();
+        assert!(!clock.paused());
+        assert_ne!(epoch, clock.changes.load(Ordering::Acquire));
+        assert_eq!(clock.elapsed(), Duration::from_secs(1));
+        writer.as_mut().unwrap().append(&vec![0; 12_000])?;
+        clock.update(&writer);
+        assert_eq!(clock.elapsed(), Duration::from_millis(1125));
+        assert_eq!(writer.unwrap().finish()?, clock.elapsed());
+        Ok(())
+    }
 
     #[test]
     fn monitor_can_cancel_before_opening_and_uses_pcm_full_scale() -> Result<()> {

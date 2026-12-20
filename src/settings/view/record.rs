@@ -170,6 +170,7 @@ impl View<'_> {
             Activity::Opening => "正在打开麦克风",
             Activity::Recording if m.local => "录音中 · 仅保存",
             Activity::Recording => "快捷键录音中",
+            Activity::Paused => "录音已暂停",
             Activity::Testing => "麦克风测试",
             Activity::Processing => "正在处理录音",
             Activity::Exporting => "正在导出",
@@ -180,7 +181,9 @@ impl View<'_> {
         self.c.fill(
             rect(x, top - 3.5, 7., 7.),
             3.5,
-            if testing || m.tested {
+            if m.state == Activity::Paused {
+                WARN
+            } else if testing || m.tested {
                 GREEN
             } else if active {
                 0xff654f
@@ -218,7 +221,8 @@ impl View<'_> {
             44.,
         );
         let tx = x + if small { 137. } else { 150. };
-        let width = btn.x - tx - if small { 12. } else { 24. };
+        let pausable = matches!(m.state, Activity::Recording | Activity::Paused);
+        let width = btn.x - tx - if small { 12. } else { 24. } - if pausable { 52. } else { 0. };
         if width > 44. {
             let count = (width / 4.5).floor().min(128.) as usize;
             let cy = mid - if on || m.tested { 4. } else { 0. };
@@ -257,6 +261,35 @@ impl View<'_> {
                     if m.peak >= 0.99 { WARN } else { SUB },
                 );
             }
+        }
+        if pausable {
+            let paused = m.state == Activity::Paused;
+            let pause = rect(btn.x - 52., btn.y, 44., 44.);
+            self.item(
+                PauseRecording,
+                pause,
+                if paused {
+                    "继续录音"
+                } else {
+                    "暂停录音，暂停时不采集声音"
+                },
+            );
+            self.c.panel(
+                pause,
+                11.,
+                if self.hover == Some(PauseRecording) {
+                    HOVER
+                } else {
+                    BG
+                },
+                self.border(PauseRecording),
+            );
+            self.c.text(
+                pause,
+                if paused { "\u{e768}" } else { "\u{e769}" },
+                Font::Icon,
+                if paused { ACCENT } else { INK },
+            );
         }
         let id = if testing { Test } else { StartRecording };
         let action = if testing {

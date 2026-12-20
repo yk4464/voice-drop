@@ -90,6 +90,7 @@ pub enum Action {
     EndTest,
     Record(Option<String>, AudioFormat),
     Finish,
+    PauseRecording,
     CancelRecording,
     CancelExport,
     PauseHotkey(bool),
@@ -740,6 +741,7 @@ impl Ui {
                 }
             }
             CancelRecording => (self.callback)(Action::CancelRecording),
+            PauseRecording => (self.callback)(Action::PauseRecording),
             CancelExport => (self.callback)(Action::CancelExport),
             ReloadHistory => (self.callback)(Action::History(true)),
             Startup => {

@@ -29,6 +29,7 @@ pub struct Control {
     short: AtomicBool,
     pub interrupted: Arc<AtomicBool>,
     pub level: AtomicU32,
+    pub clock: Arc<audio::CaptureClock>,
     pub started: OnceLock<Instant>,
     expected_clipboard: AtomicU32,
 }
@@ -93,6 +94,15 @@ impl Capture {
         self.finish_with_sequence(now, delivery::clipboard_sequence());
     }
 
+    pub fn toggle_pause(&self) {
+        if self.recording()
+            && self.control.started.get().is_some()
+            && self.control.stop_at.get().is_none()
+        {
+            self.control.clock.toggle();
+        }
+    }
+
     fn finish_with_sequence(&self, now: Instant, sequence: u32) {
         if self.control.stop_at.get().is_some() || !self.recording() {
             return;
@@ -105,7 +115,13 @@ impl Capture {
             self.control
                 .expected_clipboard
                 .store(sequence, Ordering::Release);
-            self.control.stop_at.get_or_init(|| now + TAIL);
+            self.control.stop_at.get_or_init(|| {
+                if self.control.clock.paused() {
+                    now
+                } else {
+                    now + TAIL
+                }
+            });
         }
     }
 
@@ -164,9 +180,10 @@ pub fn record(
     let source = library.source(&clip);
     let mut max = 0.0f32;
     let mut first = true;
-    let result = audio::record(
+    let result = audio::record_controlled(
         settings.device_id.as_deref(),
         &source,
+        &control.clock,
         || control.stopped_at(Instant::now()),
         |level| {
             if first {
@@ -334,6 +351,25 @@ fn delivery_feedback(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finishing_a_paused_recording_needs_no_tail_and_never_restarts_input() {
+        let c = Capture::new(TalkMode::Toggle);
+        c.toggle_pause();
+        assert!(!c.control.clock.paused());
+        c.control.started.get_or_init(Instant::now);
+        c.toggle_pause();
+        assert!(c.control.clock.paused() && c.recording());
+        c.toggle_pause();
+        assert!(!c.control.clock.paused());
+        c.toggle_pause();
+        let now = c.start + MIN_PRESS;
+        c.finish_with_sequence(now, 42);
+        c.toggle_pause();
+        assert!(c.control.clock.paused());
+        assert!(c.control.stopped_at(now));
+        assert_eq!(c.control.expected_clipboard.load(Ordering::Acquire), 42);
+    }
 
     #[test]
     fn tap_short_and_normal_release() {

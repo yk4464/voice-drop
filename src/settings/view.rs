@@ -52,6 +52,7 @@ pub(super) enum Control {
     Test,
     StartRecording,
     CancelRecording,
+    PauseRecording,
     CancelExport,
     MeterArea,
     Bind,
@@ -104,7 +105,10 @@ impl Control {
         }
     }
     pub fn is_session(self) -> bool {
-        matches!(self, StartRecording | Test | CancelRecording | CancelExport)
+        matches!(
+            self,
+            StartRecording | Test | CancelRecording | PauseRecording | CancelExport
+        )
     }
 }
 
@@ -729,12 +733,14 @@ impl View<'_> {
         self.startup();
         let status = rect(13., h - 109., 154., 40.);
         let available = f.available && matches!(f.meter.state, Activity::Idle | Activity::Testing);
-        let (label, color) = if !f.available {
+        let (label, color) = if f.meter.state == Activity::Paused {
+            ("录音已暂停", WARN)
+        } else if f.meter.state.capturing() {
+            ("正在录音", ACCENT)
+        } else if !f.available {
             ("快捷键不可用", WARN)
         } else if f.paused {
             ("快捷键已暂停", WARN)
-        } else if f.meter.state.capturing() {
-            ("正在录音", ACCENT)
         } else if !available {
             ("正在处理", SUB)
         } else {

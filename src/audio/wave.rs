@@ -81,13 +81,15 @@ impl Writer {
         Ok(())
     }
 
+    pub fn duration(&self) -> Duration {
+        Duration::from_secs_f64(f64::from(self.bytes) / f64::from(FORMAT.nAvgBytesPerSec))
+    }
+
     pub fn finish(mut self) -> Result<Duration> {
         if self.saved != self.bytes {
             self.write_header()?;
         }
-        Ok(Duration::from_secs_f64(
-            f64::from(self.bytes) / f64::from(FORMAT.nAvgBytesPerSec),
-        ))
+        Ok(self.duration())
     }
 }
 

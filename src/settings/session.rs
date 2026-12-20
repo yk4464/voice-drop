@@ -9,13 +9,14 @@ pub enum Activity {
     Testing,
     Opening,
     Recording,
+    Paused,
     Processing,
     Exporting,
 }
 
 impl Activity {
     pub(super) fn capturing(self) -> bool {
-        matches!(self, Self::Opening | Self::Recording)
+        matches!(self, Self::Opening | Self::Recording | Self::Paused)
     }
 }
 
@@ -90,7 +91,7 @@ impl SettingsWindow {
             form.meter.tested = true;
             form.meter.state = state;
             form.meter.local = false;
-        } else if state == Activity::Recording && form.meter.state == Activity::Opening {
+        } else if state.capturing() && form.meter.state.capturing() {
             form.meter.state = state;
         } else {
             form.meter = Meter {
