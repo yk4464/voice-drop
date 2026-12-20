@@ -7,7 +7,7 @@ mod wave;
 #[cfg(test)]
 mod tests;
 
-pub use capture::{Device, devices, record};
+pub use capture::{Device, devices, monitor, record};
 pub use encode::encode;
 pub(crate) use encode::encode_pending;
 pub use playback::{PlaybackCommand, Progress, duration, play};
