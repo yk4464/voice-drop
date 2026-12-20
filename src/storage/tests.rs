@@ -57,6 +57,30 @@ fn settings_roundtrip_and_legacy_json() -> Result<()> {
 }
 
 #[test]
+fn codex_delivery_preserves_legacy_choices_and_prefers_copy_on_conflict() -> Result<()> {
+    let dir = tempdir()?;
+    let root = dir.path();
+    let mut settings = Settings::load(root)?;
+    assert_eq!(settings.codex_mode(), CodexMode::Attach);
+    for mode in [CodexMode::Send, CodexMode::CopyOnly, CodexMode::Attach] {
+        settings.set_codex_mode(mode);
+        settings.save(root)?;
+        assert_eq!(Settings::load(root)?.codex_mode(), mode);
+        let json: serde_json::Value = load(&root.join("settings.json"))?;
+        assert_eq!(json["AutoSend"], mode == CodexMode::Send);
+    }
+    let path = root.join("settings.json");
+    save(&path, &serde_json::json!({"AutoSend":true, "Folder":root}))?;
+    assert_eq!(Settings::load(root)?.codex_mode(), CodexMode::Send);
+    save(
+        &path,
+        &serde_json::json!({"AutoSend":true, "CopyOnly":true, "Folder":root}),
+    )?;
+    assert_eq!(Settings::load(root)?.codex_mode(), CodexMode::CopyOnly);
+    Ok(())
+}
+
+#[test]
 fn legacy_ledger_checks_windows_time_and_invalid_paths() -> Result<()> {
     let dir = tempdir()?;
     let root = dir.path();

@@ -590,7 +590,7 @@ impl Desktop {
             None => Arc::default(),
         };
         let preview = self.history.before_job(&mut self.window);
-        let guard = capture.as_ref().map(|_| Guard::start(anchor));
+        let guard = (capture.is_some() && !self.settings.copy_only).then(|| Guard::start(anchor));
         let session = guard.as_ref().map(Guard::session);
         let worker = control.clone();
         let peak = self.peak.clone();
@@ -615,7 +615,7 @@ impl Desktop {
                             &settings,
                             &worker,
                             &peak,
-                            session.context("无法获取录音窗口。")?,
+                            session,
                             |p| queue.post(Event::Progress(p)),
                         ),
                     }

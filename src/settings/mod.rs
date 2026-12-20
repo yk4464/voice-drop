@@ -95,12 +95,15 @@ impl Form {
     fn value(&self, control: Control) -> f32 {
         let end = match control {
             Control::Startup => self.startup as u8 as f32,
-            Control::AutoSend => self.settings.auto_send as u8 as f32,
+            Control::Codex(_) => self.settings.codex_mode() as u8 as f32,
             _ => self.page as u8 as f32,
         };
         if let Some(m) = &self.motion
             && (m.target == control
-                || matches!((m.target, control), (Control::Nav(_), Control::Nav(_))))
+                || matches!(
+                    (m.target, control),
+                    (Control::Nav(_), Control::Nav(_)) | (Control::Codex(_), Control::Codex(_))
+                ))
         {
             let t = (m.start.elapsed().as_secs_f32() / 0.16).min(1.);
             return end + (m.from - end) * (1. - t).powi(3);
@@ -504,7 +507,8 @@ impl Ui {
         self.notice("", false);
         let changed = match control {
             Nav(page) => page != self.form.borrow().page,
-            Startup | AutoSend => true,
+            Codex(mode) => mode != self.form.borrow().settings.codex_mode(),
+            Startup => true,
             _ => false,
         };
         if changed && native::animations_enabled() {
@@ -546,10 +550,7 @@ impl Ui {
             Bind => self.bind(!binding),
             Mode(m) => self.form.borrow_mut().settings.mode = m,
             Format(format) => self.form.borrow_mut().settings.format = format,
-            AutoSend => {
-                let mut f = self.form.borrow_mut();
-                f.settings.auto_send = !f.settings.auto_send;
-            }
+            Codex(mode) => self.form.borrow_mut().settings.set_codex_mode(mode),
             Restricted(yes) => self.form.borrow_mut().settings.restricted = yes,
             Refresh => {
                 let mut f = self.form.borrow_mut();

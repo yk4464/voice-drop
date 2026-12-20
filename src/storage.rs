@@ -14,7 +14,7 @@ use uuid::Uuid;
 use crate::{
     audio,
     input::Shortcut,
-    model::{AudioFormat, TalkMode},
+    model::{AudioFormat, CodexMode, TalkMode},
 };
 
 pub fn data_dir() -> Result<PathBuf> {
@@ -58,6 +58,7 @@ pub struct Settings {
     pub device_id: Option<String>,
     pub format: AudioFormat,
     pub auto_send: bool,
+    pub copy_only: bool,
     pub restricted: bool,
     pub allowed_apps: Vec<String>,
     pub folder: PathBuf,
@@ -72,6 +73,7 @@ impl Default for Settings {
             device_id: None,
             format: AudioFormat::M4a,
             auto_send: false,
+            copy_only: false,
             restricted: false,
             allowed_apps: vec!["Codex".to_string()],
             folder: data_dir().unwrap_or_default().join("Recordings"),
@@ -81,6 +83,22 @@ impl Default for Settings {
 }
 
 impl Settings {
+    // 保留旧版 AutoSend 字段；遇到手动修改的冲突配置，优先尊重仅复制。
+    pub fn codex_mode(&self) -> CodexMode {
+        if self.copy_only {
+            CodexMode::CopyOnly
+        } else if self.auto_send {
+            CodexMode::Send
+        } else {
+            CodexMode::Attach
+        }
+    }
+
+    pub fn set_codex_mode(&mut self, mode: CodexMode) {
+        self.copy_only = mode == CodexMode::CopyOnly;
+        self.auto_send = mode == CodexMode::Send;
+    }
+
     pub fn load(root: &Path) -> Result<Self> {
         let path = root.join("settings.json");
         let settings: Self = if path.try_exists()? {

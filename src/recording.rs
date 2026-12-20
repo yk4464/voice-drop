@@ -8,6 +8,7 @@ use anyhow::{Context, Result};
 use voice_drop::{
     audio,
     delivery::{self, DeliveryStatus, Session},
+    model::CodexMode,
     overlay::Phase,
     storage::{Clip, Library, Settings, remove_if_present},
 };
@@ -120,7 +121,7 @@ pub fn record(
     settings: &Settings,
     control: &Control,
     peak: &AtomicU32,
-    session: Session,
+    session: Option<Session>,
     notify: impl Fn(Phase),
 ) -> Result<Feedback> {
     let clip = Clip::new(settings);
@@ -172,7 +173,10 @@ pub fn record(
     if max < 0.0001 {
         return Ok((Phase::Warning, "没有检测到声音，已保留录音".into()));
     }
-    deliver(library, ready, Some(session), settings.auto_send, control)
+    match settings.codex_mode() {
+        CodexMode::CopyOnly => deliver(library, ready, None, false, control),
+        mode => deliver(library, ready, session, mode == CodexMode::Send, control),
+    }
 }
 
 pub fn retry(library: &mut Library, clip: Clip, control: &Control) -> Result<Feedback> {

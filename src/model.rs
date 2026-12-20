@@ -26,3 +26,10 @@ pub enum TalkMode {
     Hold,
     Toggle,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CodexMode {
+    CopyOnly,
+    Attach,
+    Send,
+}

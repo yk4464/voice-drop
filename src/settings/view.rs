@@ -1,5 +1,5 @@
 use super::{Form, canvas::*};
-use crate::model::{AudioFormat, TalkMode};
+use crate::model::{AudioFormat, CodexMode, TalkMode};
 
 pub(super) const DAYS: [u32; 7] = [1, 3, 7, 14, 30, 90, 0];
 pub(super) const TOP: f32 = 82.;
@@ -44,7 +44,7 @@ pub(super) enum Control {
     Refresh,
     Device,
     Format(AudioFormat),
-    AutoSend,
+    Codex(CodexMode),
     Restricted(bool),
     Edit(usize),
     Browse,
@@ -111,21 +111,23 @@ pub(super) struct Layout {
 }
 
 impl Layout {
-    fn switch_rect(self, control: Control) -> Rect {
-        match control {
-            Startup => rect(116., self.height - 50., 42., 24.),
-            AutoSend => rect(LEFT + self.page.w - 63., TOP - self.offset + 19., 42., 24.),
-            _ => unreachable!(),
-        }
+    fn switch_rect(self) -> Rect {
+        rect(116., self.height - 50., 42., 24.)
+    }
+
+    fn segment_rect(self, center: f32) -> Rect {
+        rect(self.width - 291., center - 20., 242., 40.)
     }
 
     pub fn motion_area(self, control: Control) -> Option<(Rect, u32)> {
         match control {
             Nav(_) => Some((rect(13., TOP, 154., 138.).inset(-2.), SIDEBAR)),
-            Startup => Some((self.switch_rect(control).inset(-2.), SIDEBAR)),
-            AutoSend => {
-                let r = self.switch_rect(control).inset(-2.);
-                (r.y >= TOP).then_some((r, BG))
+            Startup => Some((self.switch_rect().inset(-2.), SIDEBAR)),
+            Codex(_) if self.offset <= 4. => {
+                // 局部 DC 的原点按 4 个逻辑像素对齐，使 125%～175% 下的文字基线与整页一致。
+                // 滚动超过预留边距时改用整页裁剪。
+                let r = self.segment_rect(TOP + 31.).inset(-5.);
+                Some((r, BG))
             }
             _ => None,
         }
@@ -279,22 +281,17 @@ impl View<'_> {
             .text(r, glyph, Font::Tool, if selected { INK } else { SUB });
     }
 
-    fn switch(&mut self, id: Control) {
-        let r = self.layout.switch_rect(id);
-        let value = self.form.value(id);
-        let hint = if id == Startup {
-            "登录 Windows 时在后台启动"
-        } else {
-            "确认录音已附加后发送。关闭时只附加，不发送。"
-        };
-        self.item(id, r, hint);
+    fn startup(&mut self) {
+        let r = self.layout.switch_rect();
+        let value = self.form.value(Startup);
+        self.item(Startup, r, "登录 Windows 时在后台启动");
         let channel = |shift: u32| {
             let start = ((0x54545bu32 >> shift) & 255) as f32;
             let end = ((ACCENT >> shift) & 255) as f32;
             ((start + (end - start) * value).round() as u32) << shift
         };
         let bg = channel(16) | channel(8) | channel(0);
-        if self.focus == Some(id) || self.hover == Some(id) {
+        if self.focus == Some(Startup) || self.hover == Some(Startup) {
             self.c.fill(r.inset(-1.), 13., SUB);
         }
         self.c.fill(r, 12., bg);
@@ -306,26 +303,64 @@ impl View<'_> {
     }
 
     fn segment(&mut self, center: f32, selected: Control, options: &[(Control, &str, &str)]) {
-        let x = self.layout.width - 291.;
-        self.c.fill(rect(x, center - 20., 242., 40.), 11., WELL);
-        let w = 236. / options.len() as f32;
-        for (i, &(id, label, hint)) in options.iter().enumerate() {
-            let r = rect(x + 3. + w * i as f32, center - 17., w, 34.);
-            self.item(id, r, hint);
-            let (bg, fg, font) = if selected == id {
-                (0x3f3f44, INK, Font::Primary)
-            } else if self.hover == Some(id) {
-                (0x303034, INK, Font::Button)
+        let panel = self.layout.segment_rect(center);
+        self.c.fill(panel, 11., WELL);
+        let w = (panel.w - 6.) / options.len() as f32;
+        let area = |i: f32| rect(panel.x + 3. + w * i, center - 17., w, 34.);
+        for (i, &(id, _, _)) in options.iter().enumerate() {
+            let r = area(i as f32);
+            let bg = if self.hover == Some(id) {
+                0x303034
             } else {
-                (WELL, SUB, Font::Button)
+                WELL
             };
             if self.focus == Some(id) {
-                self.c.panel(r, 7., bg, ACCENT);
-            } else {
+                self.c.panel(r.inset(-1.), 8., bg, ACCENT);
+            } else if self.hover == Some(id) {
                 self.c.fill(r, 7., bg);
             }
+        }
+        let position = match selected {
+            Codex(_) => self.form.value(selected),
+            _ => options.iter().position(|o| o.0 == selected).unwrap_or(0) as f32,
+        };
+        self.c.fill(area(position), 7., 0x3f3f44);
+        for (i, &(id, label, hint)) in options.iter().enumerate() {
+            let r = area(i as f32);
+            self.item(id, r, hint);
+            let (fg, font) = if selected == id {
+                (INK, Font::Primary)
+            } else if self.hover == Some(id) {
+                (INK, Font::Button)
+            } else {
+                (SUB, Font::Button)
+            };
             self.c.text(r, label, font, fg);
         }
+    }
+
+    fn codex(&mut self) {
+        self.segment(
+            TOP - self.layout.offset + 31.,
+            Codex(self.form.settings.codex_mode()),
+            &[
+                (
+                    Codex(CodexMode::CopyOnly),
+                    "仅复制",
+                    "只复制录音文件，按 Ctrl + V 手动附加。",
+                ),
+                (
+                    Codex(CodexMode::Attach),
+                    "仅附加",
+                    "将录音附加到原输入框，由你确认发送。",
+                ),
+                (
+                    Codex(CodexMode::Send),
+                    "自动发送",
+                    "仅在原草稿为空且没有其他附件时尝试发送。",
+                ),
+            ],
+        );
     }
 
     fn picker(&mut self, id: Control, r: Rect, label: &str, hint: &str) {
@@ -476,8 +511,8 @@ impl View<'_> {
         let right = LEFT + w - 21.;
         let extra = if s.restricted { 52. } else { 0. };
         self.c.panel(rect(LEFT, y, w, 127. + extra), 15., BG, EDGE);
-        self.label(y + 31., "\u{e724}", "在 Codex 空白草稿中自动发送");
-        self.switch(AutoSend);
+        self.label(y + 31., "\u{e724}", "在 Codex 中");
+        self.codex();
         self.line(y + 61.);
         self.label(y + 94., "\u{e81d}", "快捷键范围");
         self.segment(
@@ -487,7 +522,7 @@ impl View<'_> {
                 (
                     Restricted(false),
                     "全局",
-                    "在 Codex 输入框中自动附加，其他应用只复制录音文件",
+                    "在所有应用中启用录音快捷键，其他应用只复制录音文件。",
                 ),
                 (
                     Restricted(true),
@@ -707,8 +742,12 @@ impl View<'_> {
     }
 
     pub fn draw_motion(&mut self, target: Control) {
-        if matches!(target, Startup | AutoSend) {
-            self.switch(target);
+        if target == Startup {
+            self.startup();
+            return;
+        }
+        if matches!(target, Codex(_)) {
+            self.codex();
             return;
         }
         let f = self.form;
@@ -761,7 +800,7 @@ impl View<'_> {
             Font::Small,
             0xd5d4d8,
         );
-        self.switch(Startup);
+        self.startup();
         c.text(
             rect(LEFT, 0., w - LEFT - 100., TOP),
             f.page.title(),

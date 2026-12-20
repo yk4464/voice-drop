@@ -1,7 +1,7 @@
 use std::{fs, path::Path, rc::Rc};
 
 use super::*;
-use crate::model::{AudioFormat, TalkMode};
+use crate::model::{AudioFormat, CodexMode, TalkMode};
 
 #[test]
 #[ignore = "在交互式桌面上测量设置页切换的实际绘制间隔"]
@@ -95,8 +95,9 @@ fn render(ui: &Ui, name: &str, dpi: u32, width: i32, height: i32) -> Result<()> 
         let pixels = || std::slice::from_raw_parts(bits.cast::<u8>(), (w * h * 4) as usize);
         let before = pixels().to_vec();
         let page = ui.form.borrow().page;
-        for target in [Control::Nav(page), Control::Startup, Control::AutoSend] {
-            if target == Control::AutoSend && page != Page::Delivery {
+        let policy = Control::Codex(ui.form.borrow().settings.codex_mode());
+        for target in [Control::Nav(page), Control::Startup, policy] {
+            if target == policy && page != Page::Delivery {
                 continue;
             }
             ui.form.borrow_mut().motion = Some(Motion {
@@ -175,11 +176,14 @@ fn motion_regions_at_fractional_and_double_scale() -> Result<()> {
     let win = SettingsWindow::new(|_| {})?;
     win.ui.populate(&Settings::default(), false, Vec::new());
     win.ui.click(Control::Nav(Page::Delivery));
-    win.ui.click(Control::AutoSend);
+    win.ui.click(Control::Codex(CodexMode::Send));
     win.ui.click(Control::Startup);
     for dpi in [120, 192] {
         render(&win.ui, &format!("Switches-{dpi}"), dpi, 736, 536)?;
     }
+    win.ui.form.borrow_mut().scroll = 3.5;
+    render(&win.ui, "NarrowDelivery", 168, 669, 422)?;
+    assert_eq!(win.ui.layout().offset, 3.5);
     Ok(())
 }
 
@@ -206,13 +210,22 @@ fn settings_pages_and_save() -> Result<()> {
     ui.click(Control::Nav(Page::Delivery));
     render(ui, "DeliveryTab", 96, 736, 536)?;
     assert_eq!(ui.layout().limit, 0.);
+    assert_eq!(
+        ui.hit(483., 112.),
+        Some(Control::Codex(CodexMode::CopyOnly))
+    );
+    assert_eq!(ui.hit(564., 112.), Some(Control::Codex(CodexMode::Attach)));
+    assert_eq!(ui.hit(651., 112.), Some(Control::Codex(CodexMode::Send)));
+    ui.click(Control::Codex(CodexMode::CopyOnly));
+    assert_eq!(ui.form.borrow().settings.codex_mode(), CodexMode::CopyOnly);
+    render(ui, "CopyOnly", 96, 662, 422)?;
     ui.click(Control::Restricted(true));
     render(ui, "Restricted", 144, 736, 536)?;
     assert_eq!(native::text(ui.editors[0]), "Codex");
     assert_eq!(native::text(ui.editors[1]), s.folder.to_string_lossy());
     assert_eq!(ui.layout().limit, 0.);
     assert_eq!(ui.hit(300., 229.), Some(Control::Edit(0)));
-    ui.click(Control::AutoSend);
+    ui.click(Control::Codex(CodexMode::Send));
     ui.click(Control::Startup);
     native::set_text(ui.editors[0], "Codex，notepad.exe，NOTEPAD.EXE");
     assert!(events.borrow().is_empty());
@@ -222,7 +235,7 @@ fn settings_pages_and_save() -> Result<()> {
     };
     assert_eq!(settings.format, AudioFormat::Ogg);
     assert_eq!(settings.mode, TalkMode::Toggle);
-    assert!(settings.restricted && settings.auto_send);
+    assert!(settings.restricted && settings.auto_send && !settings.copy_only);
     assert_eq!(settings.allowed_apps, ["Codex", "notepad.exe"]);
     assert_eq!(settings.folder, s.folder);
     win.set_history(example_history(), false);
