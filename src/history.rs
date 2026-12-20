@@ -1,4 +1,5 @@
 use std::{
+    collections::{HashMap, HashSet},
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -17,17 +18,17 @@ use voice_drop::{
 
 use crate::{Event, Queue};
 
-const LIMIT: usize = 80;
-
 pub enum Update {
     Rows(u64, Vec<HistoryRow>, bool),
     Length(u64, usize, Result<Duration>),
     Position(u64, Progress),
     Ended(u64, Result<()>),
+    Wave(u64, String, Result<(Duration, Vec<f32>)>),
 }
 
 struct Playing {
     id: String,
+    range: audio::Excerpt,
     commands: Sender<PlaybackCommand>,
     cancelled: Arc<AtomicBool>,
 }
@@ -42,18 +43,26 @@ impl Drop for Playing {
 #[derive(Default)]
 pub struct History {
     scan: Arc<AtomicU64>,
+    inspect: Option<Sender<Vec<usize>>>,
+    edits: HashMap<String, (String, bool)>,
+    wave: Arc<AtomicU64>,
+    readers: Vec<JoinHandle<()>>,
     serial: u64,
     playing: Option<Playing>,
     worker: Option<JoinHandle<()>>,
 }
 
 impl History {
-    pub fn refresh(&self, library: &Library, queue: &Queue) -> Result<()> {
+    pub fn refresh(&mut self, library: &Library, queue: &Queue) -> Result<()> {
+        self.edits.clear();
         let scan = self.scan.clone();
         let generation = scan.fetch_add(1, Ordering::Relaxed) + 1;
         let library = library.clone();
         let queue = queue.clone();
-        thread::Builder::new()
+        let (inspect, requests) = mpsc::channel::<Vec<usize>>();
+        self.inspect = Some(inspect);
+        self.readers.retain(|r| !r.is_finished());
+        let worker = thread::Builder::new()
             .name("VoiceDrop.History".into())
             .spawn(move || {
                 let current = || scan.load(Ordering::Relaxed) == generation;
@@ -61,27 +70,89 @@ impl History {
                 if !current() {
                     return;
                 }
-                let files: Vec<_> = rows.iter().map(|r| (r.path.clone(), r.original)).collect();
+                let files: Vec<_> = rows.iter().map(|r| r.id.clone()).collect();
                 queue.post(Event::History(Update::Rows(generation, rows, unavailable)));
-                for (index, (path, original)) in files.into_iter().enumerate() {
-                    if !current() {
-                        return;
+                // 只打开可见行附近的解码器，滚动时优先处理最新窗口。
+                let mut visited = HashSet::new();
+                let mut pending = (0..files.len().min(12)).rev().collect::<Vec<_>>();
+                while current() {
+                    if let Some(latest) = requests.try_iter().last() {
+                        pending = latest.into_iter().rev().collect();
                     }
-                    let length = audio::duration(&path, original);
+                    let Some(index) = pending.pop() else {
+                        let Ok(next) = requests.recv() else { break };
+                        pending = next.into_iter().rev().collect();
+                        continue;
+                    };
+                    let Some(id) = files.get(index) else { continue };
+                    if !visited.insert(index) {
+                        continue;
+                    }
+                    let length = (|| {
+                        let file = library.open_recording(find(&library, id)?)?;
+                        audio::duration(&file.path, file.original)
+                    })();
                     queue.post(Event::History(Update::Length(generation, index, length)));
                 }
             })?;
+        self.readers.push(worker);
+        Ok(())
+    }
+
+    pub fn inspect(&self, indices: Vec<usize>) {
+        if let Some(tx) = &self.inspect {
+            let _ = tx.send(indices);
+        }
+    }
+
+    pub fn edited(&mut self, clip: &Clip) {
+        self.edits
+            .insert(clip.id.clone(), (clip.title.clone(), clip.favorite));
+    }
+
+    pub fn waveform(&mut self, id: Option<String>, library: &Library, queue: &Queue) -> Result<()> {
+        let token = self.wave.clone();
+        let generation = token.fetch_add(1, Ordering::Relaxed) + 1;
+        let Some(id) = id else { return Ok(()) };
+        let file = library.open_recording(find(library, &id)?)?;
+        let queue = queue.clone();
+        self.readers.retain(|r| !r.is_finished());
+        let worker = thread::Builder::new()
+            .name("VoiceDrop.Waveform".into())
+            .spawn(move || {
+                let stopped = || token.load(Ordering::Relaxed) != generation;
+                let result = (|| {
+                    let duration = audio::duration(&file.path, file.original)?;
+                    let peaks = audio::waveform(&file.path, file.original, 4096, stopped)?;
+                    Ok((duration, peaks))
+                })();
+                drop(file);
+                if !stopped() {
+                    queue.post(Event::History(Update::Wave(generation, id, result)));
+                }
+            })?;
+        self.readers.push(worker);
         Ok(())
     }
 
     pub fn update(&mut self, event: Update, window: &mut SettingsWindow) -> Result<()> {
         let generation = self.scan.load(Ordering::Relaxed);
         match event {
-            Update::Rows(serial, rows, unavailable) if serial == generation => {
+            Update::Rows(serial, mut rows, unavailable) if serial == generation => {
+                // 扫描用的索引快照可能比用户刚保存的标题和收藏更旧。
+                for row in &mut rows {
+                    if let Some((title, favorite)) = self.edits.remove(&row.id) {
+                        row.title = title;
+                        row.favorite = favorite;
+                    }
+                }
                 window.set_history(rows, unavailable);
             }
             Update::Length(serial, index, result) if serial == generation => {
                 window.set_duration(index, result);
+            }
+            Update::Wave(serial, id, result) if serial == self.wave.load(Ordering::Relaxed) => {
+                window.set_waveform(&id, result);
             }
             Update::Position(serial, progress) if serial == self.serial => {
                 if let Some(active) = &self.playing {
@@ -109,14 +180,26 @@ impl History {
     }
 
     pub fn leave(&mut self, window: &mut SettingsWindow) {
+        self.edits.clear();
         self.scan.fetch_add(1, Ordering::Relaxed);
+        self.wave.fetch_add(1, Ordering::Relaxed);
+        self.inspect = None;
         self.stop(window);
     }
 
     // 等待旧设备释放的工作留在音频线程，设置窗口和快捷键仍可响应。
-    pub fn before_job(&mut self, window: &mut SettingsWindow) -> Option<JoinHandle<()>> {
+    pub fn before_record(&mut self, window: &mut SettingsWindow) -> Vec<JoinHandle<()>> {
         self.leave(window);
-        self.worker.take()
+        // 新录音不会改动已登记的旧文件。只等待播放设备停止，避免慢盘扫描吃掉首字。
+        self.readers.retain(|reader| !reader.is_finished());
+        self.worker.take().into_iter().collect()
+    }
+
+    pub fn before_job(&mut self, window: &mut SettingsWindow) -> Vec<JoinHandle<()>> {
+        self.leave(window);
+        let mut workers = std::mem::take(&mut self.readers);
+        workers.extend(self.worker.take());
+        workers
     }
 
     pub fn play(
@@ -126,8 +209,20 @@ impl History {
         window: &mut SettingsWindow,
         queue: &Queue,
     ) -> Result<()> {
+        self.play_range(id, (0.0..1.0).into(), library, window, queue)
+    }
+
+    pub fn play_range(
+        &mut self,
+        id: String,
+        range: audio::Excerpt,
+        library: &Library,
+        window: &mut SettingsWindow,
+        queue: &Queue,
+    ) -> Result<()> {
         if let Some(active) = &self.playing
             && active.id == id
+            && active.range == range
             && active.commands.send(PlaybackCommand::Toggle).is_ok()
         {
             return Ok(());
@@ -140,16 +235,25 @@ impl History {
         let queue = queue.clone();
         let (commands, receiver) = mpsc::channel();
         let cancelled = Arc::new(AtomicBool::new(false));
+        crate::tray::interrupt_on_lock(&cancelled);
         let stop = cancelled.clone();
+        let selection = range.clone();
         self.worker = Some(
             thread::Builder::new()
                 .name("VoiceDrop.Preview".into())
                 .spawn(move || {
                     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         finish(old)?;
-                        audio::play(&file.path, file.original, &receiver, &stop, |progress| {
-                            queue.post(Event::History(Update::Position(serial, progress)));
-                        })
+                        audio::play_range(
+                            &file.path,
+                            file.original,
+                            selection,
+                            &receiver,
+                            &stop,
+                            |progress| {
+                                queue.post(Event::History(Update::Position(serial, progress)));
+                            },
+                        )
                     }))
                     .unwrap_or_else(|_| Err(anyhow::anyhow!("播放线程异常退出。")));
                     drop(file);
@@ -159,6 +263,7 @@ impl History {
         window.set_progress(&id, Progress::default());
         self.playing = Some(Playing {
             id,
+            range,
             commands,
             cancelled,
         });
@@ -177,16 +282,19 @@ impl History {
 impl Drop for History {
     fn drop(&mut self) {
         self.scan.fetch_add(1, Ordering::Relaxed);
+        self.wave.fetch_add(1, Ordering::Relaxed);
+        self.inspect = None;
         self.playing = None;
         let _ = finish(self.worker.take());
+        let _ = finish(self.readers.drain(..));
     }
 }
 
-pub fn finish(worker: Option<JoinHandle<()>>) -> Result<()> {
-    if let Some(worker) = worker {
+pub fn finish(workers: impl IntoIterator<Item = JoinHandle<()>>) -> Result<()> {
+    for worker in workers {
         worker
             .join()
-            .map_err(|_| anyhow::anyhow!("等待试听结束时播放线程异常退出。"))?;
+            .map_err(|_| anyhow::anyhow!("等待音频设备或录音文件释放时线程异常退出。"))?;
     }
     Ok(())
 }
@@ -219,6 +327,13 @@ fn rows(library: &Library, current: impl Fn() -> bool) -> (Vec<HistoryRow>, bool
             Some(HistoryRow {
                 id: clip.id.clone(),
                 label: clip.label(),
+                title: clip.title.clone(),
+                favorite: clip.favorite,
+                format: if file.original {
+                    voice_drop::model::AudioFormat::Wav
+                } else {
+                    clip.format
+                },
                 path: file.path,
                 original: file.original,
                 pending: clip.pending,
@@ -226,7 +341,6 @@ fn rows(library: &Library, current: impl Fn() -> bool) -> (Vec<HistoryRow>, bool
                 duration: None,
             })
         })
-        .take(LIMIT)
         .collect();
     (rows, unavailable)
 }
@@ -274,7 +388,7 @@ mod tests {
         let changed = silence(&mut library, &settings)?;
         fs::write(library.source(&changed), b"changed")?;
         let (queue, events) = updates();
-        let history = History::default();
+        let mut history = History::default();
         history.refresh(&library, &queue)?;
         let Update::Rows(scan, rows, true) = receive(&events)? else {
             panic!("未提示被替换的录音");
@@ -292,6 +406,128 @@ mod tests {
             assert_eq!((current, row), (scan, index));
             assert_eq!(duration?, Duration::from_secs(2));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn library_can_reach_older_rows_and_releases_files_before_retry() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let mut library = Library::load(root)?;
+        let mut settings = Settings::load(root)?;
+        settings.format = AudioFormat::Wav;
+        let oldest = silence(&mut library, &settings)?;
+        for _ in 0..85 {
+            let candidate = Clip::new(&settings);
+            fs::hard_link(library.source(&oldest), library.source(&candidate))?;
+        }
+        let mut library = Library::load(root)?;
+        let mut window = SettingsWindow::new(|_| {})?;
+        let mut history = History::default();
+        let (queue, events) = updates();
+        history.refresh(&library, &queue)?;
+        let Update::Rows(_, rows, false) = receive(&events)? else {
+            panic!("录音库读取失败")
+        };
+        assert_eq!(rows.len(), 86);
+        let id = rows.last().unwrap().id.clone();
+        history.inspect(vec![85]);
+        loop {
+            if let Update::Length(_, 85, result) = receive(&events)? {
+                assert_eq!(result?, Duration::from_secs(2));
+                break;
+            }
+        }
+        history.waveform(Some(id.clone()), &library, &queue)?;
+        loop {
+            if let Update::Wave(_, current, result) = receive(&events)? {
+                assert_eq!(current, id);
+                let (duration, peaks) = result?;
+                assert_eq!(duration, Duration::from_secs(2));
+                assert_eq!(peaks, vec![0.0; 4096]);
+                break;
+            }
+        }
+        history.waveform(Some(id.clone()), &library, &queue)?;
+        finish(history.before_job(&mut window))?;
+        let clip = find(&library, &id)?.clone();
+        assert!(library.prepare(clip)?.file().is_file());
+        Ok(())
+    }
+
+    #[test]
+    fn local_record_and_copy_selection_preserve_the_original_and_clipboard_guard() -> Result<()> {
+        use crate::recording::{Control, export};
+        use voice_drop::{overlay::Phase, settings::Selection};
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let mut library = Library::load(root)?;
+        let mut settings = Settings::load(root)?;
+        settings.format = AudioFormat::Ogg;
+        let source = silence(&mut library, &settings)?;
+        let original = library.prepare(source)?;
+        library.complete(&original)?;
+        library.set_title(&original.id, "完整录音")?;
+        library.set_favorite(&original.id, true)?;
+        let clip = library.items()[0].clone();
+        let data = fs::read(clip.file())?;
+        let format = AudioFormat::Wav;
+        let selection = Selection {
+            id: clip.id.clone(),
+            audio: (0.25..0.75).into(),
+            format,
+        };
+        // 零序号必定拒绝写剪贴板。片段仍需进入录音库，原录音的状态不变。
+        let refused = export(
+            &mut library,
+            &settings,
+            &clip,
+            selection.clone(),
+            None,
+            &Control::for_retry(0),
+        )?;
+        assert_eq!(refused.phase, Phase::Warning);
+        let reopened = Library::load(root)?;
+        assert_eq!(reopened.items().len(), 2);
+        assert_eq!(reopened.items()[1], clip);
+        let fragment = &reopened.items()[0];
+        assert!(fragment.pending && !fragment.favorite);
+        assert!(fragment.title.contains("完整录音") && fragment.title.contains("片段"));
+        assert_eq!(
+            audio::duration(&fragment.file(), false)?,
+            Duration::from_secs(1)
+        );
+        assert_eq!(data, fs::read(clip.file())?);
+        let destination = root.join("选区.wav");
+        let result = export(
+            &mut library,
+            &settings,
+            &clip,
+            selection.clone(),
+            Some(&destination),
+            &Control::default(),
+        )?;
+        assert_eq!(result.phase, Phase::Success);
+        assert_eq!(fs::read(destination)?, fs::read(fragment.file())?);
+        let destination = root.join("原件.ogg");
+        let full = Selection {
+            format: clip.format,
+            audio: (0.0..1.0).into(),
+            ..selection
+        };
+        library.export_range(&clip, &destination, full.format, full.audio.clone(), || {
+            false
+        })?;
+        assert_eq!(fs::read(destination)?, data);
+        let cancelled = root.join("已取消.ogg");
+        assert!(
+            library
+                .export_range(&clip, &cancelled, full.format, full.audio, || true)
+                .unwrap_err()
+                .is::<audio::ExportCancelled>()
+        );
+        assert!(!cancelled.exists());
+        assert_eq!(library.items(), reopened.items());
         Ok(())
     }
 

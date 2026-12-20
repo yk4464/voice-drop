@@ -186,6 +186,31 @@ fn meter_tracks_sound_and_stops_while_processing() {
 }
 
 #[test]
+fn pausing_from_the_meter_does_not_submit_the_recording() {
+    let mut pill = Pill::default();
+    pill.can_pause = true;
+    pill.present(Phase::Recording, 0., 0.);
+    pill.step(0.2, 0.2, false);
+    pill.pointer(-13., 0.);
+    pill.step(0.3, 0.2, false);
+    for paused in [true, false, true] {
+        pill.pressed = pill.button_at(-13., 0.);
+        assert_eq!(pill.release(-13., 0.), Some(Button::Toggle));
+        pill.paused = paused;
+        assert!(pill.measuring() && pill.hovered);
+    }
+    pill.pointer(200., 40.);
+    pill.step(0.4, 0., false);
+    assert!(!pill.hovered);
+    assert_eq!(pill.button_at(-13., 0.), Some(Button::Toggle));
+    pill.pointer(98., 0.);
+    pill.step(0.5, 0., false);
+    pill.pressed = pill.button_at(98., 0.);
+    assert_eq!(pill.release(98., 0.), Some(Button::Finish));
+    assert_eq!(pill.button_at(-13., 0.), None);
+}
+
+#[test]
 fn layered_window_stays_hidden_and_never_activates() -> Result<()> {
     let overlay = Overlay::new(Arc::default(), || (), || ())?;
     let hwnd = overlay.hwnd;
@@ -236,10 +261,15 @@ fn offscreen_render_matches_dpi_and_preserves_transparency() -> Result<()> {
             pill.step(frame as f64 / 60.0, 0.1, true);
         }
         canvas.clock(pill.second)?;
-        for name in ["Recording", "Hover", "Copied"] {
+        pill.can_pause = true;
+        for name in ["Recording", "Hover", "Paused", "Copied"] {
             if name == "Hover" {
                 pill.pointer(0.0, 0.0);
                 pill.step(2.1, 0.1, false);
+            } else if name == "Paused" {
+                pill.paused = true;
+                pill.pointer(-13., 0.);
+                pill.step(2.2, 0., false);
             } else if name == "Copied" {
                 let width = canvas.label("文件已复制", false)?;
                 pill.present(Phase::Success, width, 2.1);
@@ -255,8 +285,10 @@ fn offscreen_render_matches_dpi_and_preserves_transparency() -> Result<()> {
             };
             assert_eq!(&pixels[..4], &[0; 4]);
             assert!(sample(0.0)[3] > 240);
-            assert_eq!(sample(98.0)[3] > 240, name == "Hover");
-            if name != "Copied" {
+            assert_eq!(sample(98.0)[3] > 240, matches!(name, "Hover" | "Paused"));
+            if name == "Paused" {
+                assert!(sample(-62.)[0] > 210 && sample(-62.)[1] > 145);
+            } else if name != "Copied" {
                 let dot = sample(-60.0);
                 assert!(dot[0] > 220 && dot[1] < 130 && dot[2] < 110);
             }

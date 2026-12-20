@@ -1,6 +1,10 @@
 mod history;
+mod record;
+mod studio;
 
-use super::{Form, canvas::*};
+use super::{
+    APPS, Activity, Boundary, EDITORS, FOLDER, Filter, Form, SEARCH, START, TITLE, canvas::*,
+};
 use crate::model::{AudioFormat, CodexMode, TalkMode};
 
 pub(super) const DAYS: [u32; 7] = [1, 3, 7, 14, 30, 90, 0];
@@ -15,6 +19,9 @@ const INK: u32 = 0xf5f5f5;
 const SUB: u32 = 0xb0b0b4;
 const ACCENT: u32 = 0xff8067;
 const WARN: u32 = 0xffce8c;
+const GREEN: u32 = 0x86d9b3;
+const HOVER: u32 = 0x39393e;
+const ROW: f32 = 74.;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Page {
@@ -27,9 +34,9 @@ pub(super) enum Page {
 impl Page {
     fn title(self) -> &'static str {
         match self {
-            Self::Record => "录音设置",
+            Self::Record => "录音台",
             Self::Delivery => "发送与存储",
-            Self::History => "最近录音",
+            Self::History => "录音库",
         }
     }
 }
@@ -41,6 +48,16 @@ pub(super) enum Control {
     Cancel,
     Minimize,
     Startup,
+    TogglePause,
+    Test,
+    StopTest,
+    StartRecording,
+    ReturnToRecorder,
+    HotkeyPolicy,
+    CancelRecording,
+    PauseRecording,
+    CancelExport,
+    MeterArea,
     Bind,
     Mode(TalkMode),
     Refresh,
@@ -55,6 +72,33 @@ pub(super) enum Control {
     Seek(usize),
     More(usize),
     Copy(usize),
+    Favorite(usize),
+    Trim(usize),
+    Details(usize),
+    Show(Filter),
+    ClearSearch,
+    ReloadHistory,
+    Back,
+    Rename,
+    ApplyValue,
+    CancelValue,
+    SetTime(Boundary),
+    PlayRange,
+    ResetRange,
+    TrimSilence,
+    Boost,
+    Undo,
+    Redo,
+    ZoomIn,
+    ZoomOut,
+    FitWave,
+    Pan,
+    Wave,
+    Handle(Boundary),
+    StarSelection,
+    ExportFormat(AudioFormat),
+    CopySelection,
+    Export,
     OpenFolder,
     Save,
     Scroll,
@@ -63,7 +107,26 @@ use Control::*;
 
 impl Control {
     pub fn is_row(self) -> bool {
-        matches!(self, Play(_) | Seek(_) | More(_) | Copy(_))
+        self.row_index().is_some()
+    }
+    pub fn row_index(self) -> Option<usize> {
+        match self {
+            Play(i) | Seek(i) | More(i) | Copy(i) | Favorite(i) | Trim(i) | Details(i) => Some(i),
+            _ => None,
+        }
+    }
+    pub fn is_session(self) -> bool {
+        matches!(
+            self,
+            StartRecording
+                | ReturnToRecorder
+                | HotkeyPolicy
+                | Test
+                | StopTest
+                | CancelRecording
+                | PauseRecording
+                | CancelExport
+        )
     }
 }
 
@@ -88,25 +151,64 @@ pub(super) struct Layout {
     pub page: Rect,
     pub limit: f32,
     pub offset: f32,
-    pub editors: [Option<Rect>; 2],
+    pub editors: [Option<Rect>; EDITORS],
+    pub studio: bool,
 }
 
 impl Layout {
     pub fn row_y(self, index: usize) -> f32 {
-        TOP + index as f32 * 74. - self.offset
+        self.page.y + index as f32 * ROW - self.offset
     }
 
     pub fn visible(self, index: usize) -> bool {
         let y = self.row_y(index);
-        y + 66. > TOP && y < TOP + self.page.h
+        y + 66. > self.page.y && y < self.page.y + self.page.h
     }
 
+    pub fn row_slots(self, count: usize) -> std::ops::Range<usize> {
+        let first = (self.offset / ROW).floor() as usize;
+        first..count.min(((self.offset + self.page.h) / ROW).ceil() as usize)
+    }
+    pub fn compact(self) -> bool {
+        self.height < 590.
+    }
+    pub fn hero(self) -> Rect {
+        rect(
+            LEFT,
+            TOP - self.offset,
+            self.page.w,
+            if self.compact() { 106. } else { 136. },
+        )
+    }
+    pub fn wave(self) -> Rect {
+        rect(
+            LEFT + 28.,
+            TOP + 99. - self.offset,
+            self.page.w - 56.,
+            if self.compact() { 86. } else { 132. },
+        )
+    }
+    pub fn times_y(self) -> f32 {
+        let wave = self.wave();
+        wave.y + wave.h + 38.
+    }
+    pub fn overview(self) -> Rect {
+        let r = self.wave();
+        rect(r.x, r.y + r.h + 6., r.w - 110., 22.)
+    }
+    pub fn times_width(self) -> f32 {
+        (self.page.w - 32.) / 3.
+    }
+    pub fn segment_width(self) -> f32 {
+        (self.page.w * 0.53).clamp(244., 375.)
+    }
     fn switch_rect(self) -> Rect {
         rect(116., self.height - 50., 42., 24.)
     }
 
     fn segment_rect(self, center: f32) -> Rect {
-        rect(self.width - 291., center - 20., 242., 40.)
+        let w = self.segment_width();
+        rect(self.width - 49. - w, center - 20., w, 40.)
     }
 
     pub fn motion_area(self, control: Control) -> Option<(Rect, u32)> {
@@ -116,51 +218,135 @@ impl Layout {
             Codex(_) if self.offset <= 4. => {
                 // 局部 DC 的原点按 4 个逻辑像素对齐，使 125%～175% 下的文字基线与整页一致。
                 // 滚动超过预留边距时改用整页裁剪。
-                let r = self.segment_rect(TOP + 31.).inset(-5.);
+                let mut r = self.segment_rect(TOP + 31.).inset(-5.);
+                let aligned = (r.x / 4.).floor() * 4.;
+                r.w += r.x - aligned;
+                r.x = aligned;
                 Some((r, BG))
+            }
+            MeterArea if self.offset == 0. => {
+                let r = self.hero();
+                Some((rect(r.x, r.y - 2., r.w, r.h + 4.), 0x1b1b1d))
+            }
+            Wave if self.studio => {
+                let y = ((self.wave().y - 32.) / 4.).floor() * 4.;
+                let bottom = self.wave().y + self.wave().h + 35.;
+                (y >= self.page.y && bottom <= self.page.y + self.page.h)
+                    .then_some((rect(LEFT, y, self.page.w, bottom - y), 0x1b1b1d))
             }
             Seek(index) => {
                 let y = self.row_y(index);
                 let top = ((y + 6.) / 4.).floor() * 4.;
                 let bottom = y + 61.;
-                (top >= TOP && bottom <= TOP + self.page.h)
-                    .then_some((rect(LEFT + 56., top, self.page.w - 208., bottom - top), BG))
+                (top >= self.page.y && bottom <= self.page.y + self.page.h).then_some((
+                    rect(
+                        LEFT + 56.,
+                        top,
+                        self.page.w - self.actions_width() - 60.,
+                        bottom - top,
+                    ),
+                    BG,
+                ))
             }
             _ => None,
         }
     }
 
     pub fn new(width: f32, height: f32, f: &Form) -> Self {
-        let page = rect(LEFT, TOP, width - LEFT - 28., (height - TOP - FOOT).max(1.));
+        let studio = f.studio.is_some();
+        let top = if f.page == Page::History && !studio {
+            TOP + 54.
+        } else {
+            TOP
+        };
+        let page = rect(LEFT, top, width - LEFT - 28., (height - top - FOOT).max(1.));
+        let compact = height < 590.;
         let extra = if f.settings.restricted { 52. } else { 0. };
         let content = match f.page {
-            Page::Record => 364.,
-            Page::Delivery => 308. + extra,
-            Page::History => f.history.len() as f32 * 74.,
+            Page::Record => {
+                if compact {
+                    366.
+                } else {
+                    448.
+                }
+            }
+            Page::Delivery => {
+                if compact {
+                    324. + extra
+                } else {
+                    396. + extra
+                }
+            }
+            Page::History if studio => {
+                if compact {
+                    400.
+                } else {
+                    446.
+                }
+            }
+            Page::History => (f.list.rows.len() as f32 * ROW - 8.).max(0.),
         };
         let limit = (content - page.h).max(0.);
         let offset = f.scroll.clamp(0., limit);
-        let mut editors = [None, None];
-        if f.page == Page::Delivery {
-            if f.settings.restricted {
-                editors[0] = Some(rect(229., TOP + 126. - offset, page.w - 42., 38.));
-            }
-            editors[1] = Some(rect(229., TOP + 184. + extra - offset, page.w - 109., 38.));
-        }
-        Self {
+        let mut layout = Self {
             width,
             height,
             page,
             limit,
             offset,
-            editors,
+            studio,
+            editors: [None; EDITORS],
+        };
+        let y = TOP - offset;
+        if f.page == Page::Delivery {
+            if f.settings.restricted {
+                layout.editors[APPS] = Some(rect(
+                    229.,
+                    y + if compact { 146. } else { 176. },
+                    page.w - 42.,
+                    38.,
+                ));
+            }
+            layout.editors[FOLDER] = Some(rect(
+                229.,
+                y + if compact { 208. } else { 254. } + extra,
+                page.w - 109.,
+                38.,
+            ));
+        } else if let Some(s) = &f.studio {
+            if let Some(i) = s.editing {
+                if i == TITLE {
+                    layout.editors[TITLE] = Some(rect(LEFT, y + 4., page.w - 92., 38.));
+                } else {
+                    let w = layout.times_width();
+                    layout.editors[i] = Some(rect(
+                        LEFT + if i == START { 0. } else { w + 16. },
+                        layout.times_y() + 2.,
+                        w,
+                        38.,
+                    ));
+                }
+            }
+        } else if f.page == Page::History {
+            let search = layout.search();
+            layout.editors[SEARCH] = Some(rect(search.x + 25., TOP, search.w - 52., 38.));
         }
+        layout
+    }
+
+    fn search(self) -> Rect {
+        let w = (self.page.w - 249.).clamp(160., 310.);
+        rect(self.width - 28. - w, TOP, w, 38.)
+    }
+
+    fn actions_width(self) -> f32 {
+        if self.page.w < 495. { 158. } else { 209. }
     }
 
     pub fn thumb(self) -> Rect {
         let h = self.page.h;
         let len = (h * h / (self.limit + h)).max(24.);
-        let top = TOP + (h - len) * self.offset / self.limit.max(1.);
+        let top = self.page.y + (h - len) * self.offset / self.limit.max(1.);
         rect(self.width - 13., top, 6., len)
     }
 }
@@ -177,12 +363,43 @@ pub(super) struct View<'a> {
 
 impl View<'_> {
     fn item(&mut self, control: Control, mut area: Rect, hint: impl Into<String>) {
+        if self
+            .form
+            .studio
+            .as_ref()
+            .is_some_and(|s| s.editing.is_some())
+            && !matches!(
+                control,
+                ApplyValue | CancelValue | Edit(_) | Close | Minimize | Scroll | Back | Nav(_)
+            )
+        {
+            return;
+        }
         if !matches!(
             control,
-            Nav(_) | Minimize | Close | Cancel | Save | Startup | OpenFolder
+            Nav(_)
+                | Minimize
+                | Close
+                | Cancel
+                | Save
+                | Startup
+                | OpenFolder
+                | TogglePause
+                | ReloadHistory
+                | Back
+                | CopySelection
+                | Export
+                | CancelExport
+                | ReturnToRecorder
+                | ApplyValue
+                | CancelValue
         ) {
             let bottom = (area.y + area.h).min(self.layout.height - FOOT);
-            area.y = area.y.max(TOP);
+            area.y = area.y.max(if control.is_row() || control == Scroll {
+                self.layout.page.y
+            } else {
+                TOP
+            });
             area.h = bottom - area.y;
         }
         if area.h > 0. {
@@ -236,7 +453,8 @@ impl View<'_> {
 
     fn button(&mut self, id: Control, r: Rect, label: &str, hint: impl Into<String>, warn: bool) {
         self.item(id, r, hint);
-        let (bg, fg, font) = if id == Save {
+        let primary = matches!(id, Export | ApplyValue) || (id == Save && self.form.dirty());
+        let (bg, fg, font) = if primary {
             (
                 if self.pressed == Some(id) {
                     0xe36b55
@@ -257,9 +475,9 @@ impl View<'_> {
                 Font::Button,
             )
         };
-        let edge = if id == Save && self.focus != Some(id) && self.hover != Some(id) {
+        let edge = if primary && self.focus != Some(id) && self.hover != Some(id) {
             bg
-        } else if id == Save {
+        } else if primary {
             INK
         } else {
             self.border(id)
@@ -342,6 +560,11 @@ impl View<'_> {
             Codex(self.form.settings.codex_mode()),
             &[
                 (
+                    Codex(CodexMode::Local),
+                    "仅保存",
+                    "保留在录音库，不更改剪贴板",
+                ),
+                (
                     Codex(CodexMode::CopyOnly),
                     "仅复制",
                     "只复制录音文件，按 Ctrl + V 手动附加。",
@@ -377,150 +600,43 @@ impl View<'_> {
         );
     }
 
-    fn record(&mut self) {
-        let f = self.form;
-        let s = &f.settings;
-        let y = TOP - self.layout.offset;
-        let w = self.layout.page.w;
-        self.c.panel(rect(LEFT, y, w, 153.), 15., BG, EDGE);
-        let hint = if f.binding {
-            "支持组合键和鼠标侧键，按 Esc 取消。"
-        } else if s.hotkey.affects_typing() {
-            "此键会影响输入，建议限定生效范围。"
-        } else {
-            ""
-        };
-        self.label(
-            y + if hint.is_empty() { 39. } else { 27. },
-            "\u{e765}",
-            "录音快捷键",
-        );
-        self.c.text(
-            rect(229., y + 40., w - 150., 24.),
-            hint,
-            Font::Status,
-            if f.binding { ACCENT } else { WARN },
-        );
-        let name = if f.binding {
-            "请按键…".to_owned()
-        } else {
-            s.hotkey.display_name()
-        };
-        let cap_width = (name
-            .chars()
-            .map(|c| if c.is_ascii() { 8. } else { 15. })
-            .sum::<f32>()
-            + 56.)
-            .clamp(104., 202.);
-        let cap = rect(LEFT + w - 21. - cap_width, y + 19., cap_width, 39.);
-        self.item(
-            Bind,
-            cap,
-            format!("{name} · 点击后按下新的快捷键，按 Esc 取消"),
-        );
-        self.c
-            .fill(rect(cap.x, cap.y + 3., cap.w, cap.h), 10., 0x161619);
-        self.c.panel(
-            cap,
-            9.,
-            if self.hover == Some(Bind) {
-                0x45454a
-            } else {
-                0x37373b
-            },
-            if f.binding { ACCENT } else { self.border(Bind) },
-        );
-        self.c.text(
-            rect(cap.x + 8., cap.y, cap.w - 43., cap.h),
-            &name,
-            Font::Primary,
-            INK,
-        );
-        self.c.text(
-            rect(cap.x + cap.w - 36., cap.y, 24., cap.h),
-            "\u{e70f}",
-            Font::Tool,
-            SUB,
-        );
-        self.line(y + 77.);
-        self.label(y + 115., "wave", "录音方式");
-        self.segment(
-            y + 115.,
-            Mode(s.mode),
-            &[
-                (
-                    Mode(TalkMode::Hold),
-                    "按住说话",
-                    "松开快捷键结束，按 Esc 取消。鼠标靠近录音条可取消或完成。",
-                ),
-                (
-                    Mode(TalkMode::Toggle),
-                    "单击切换",
-                    "再按一次结束，按 Esc 取消。鼠标靠近录音条可取消或完成。",
-                ),
-            ],
-        );
-        self.c.panel(rect(LEFT, y + 170., w, 184.), 15., BG, EDGE);
-        self.label(y + 199., "\u{e720}", "麦克风");
-        self.tool(
-            Refresh,
-            rect(LEFT + w - 51., y + 185., 30., 28.),
-            "\u{e72c}",
-            "刷新输入设备",
-        );
-        let label = f.device_label();
-        self.picker(Device, rect(229., y + 221., w - 42., 40.), &label, &label);
-        self.line(y + 279.);
-        self.label(y + 317., "\u{e8d6}", "音频格式");
-        self.segment(
-            y + 317.,
-            Format(s.format),
-            &[
-                (
-                    Format(AudioFormat::M4a),
-                    "M4A",
-                    "AAC，48 kHz，96 kbps，约 720 KB / 分钟",
-                ),
-                (
-                    Format(AudioFormat::Ogg),
-                    "Opus",
-                    "Ogg Opus（.ogg），单声道语音，24 kbps 可变码率，约 180 KB / 分钟",
-                ),
-                (
-                    Format(AudioFormat::Mp3),
-                    "MP3",
-                    "48 kHz，128 kbps，约 960 KB / 分钟",
-                ),
-                (
-                    Format(AudioFormat::Wav),
-                    "WAV",
-                    "无损 PCM，48 kHz，16 位，约 5.8 MB / 分钟",
-                ),
-            ],
-        );
-    }
-
     fn delivery(&mut self) {
-        let f = self.form;
-        let s = &f.settings;
+        let s = &self.form.settings;
         let y = TOP - self.layout.offset;
         let w = self.layout.page.w;
         let right = LEFT + w - 21.;
         let extra = if s.restricted { 52. } else { 0. };
-        self.c.panel(rect(LEFT, y, w, 127. + extra), 15., BG, EDGE);
-        self.label(y + 31., "\u{e724}", "在 Codex 中");
+        let compact = self.layout.compact();
+        let gap = if compact { 12. } else { 16. };
+        let card = if compact { 152. } else { 184. };
+        self.c.panel(rect(LEFT, y, w, card + extra), 15., BG, EDGE);
+        self.label(y + 31., "\u{e724}", "快捷键录音后");
         self.codex();
-        self.line(y + 61.);
-        self.label(y + 94., "\u{e81d}", "快捷键范围");
+        let (hint, color) = match s.codex_mode() {
+            CodexMode::Local => ("只存到录音库，不改变剪贴板。", SUB),
+            CodexMode::CopyOnly => ("复制录音文件，按 Ctrl + V 粘贴到任意支持附件的应用。", SUB),
+            CodexMode::Attach => ("在 Codex 原输入框附加文件，由你发送。其他应用只复制。", SUB),
+            CodexMode::Send => ("仅在 Codex 空白草稿中尝试发送。其他应用只复制。", WARN),
+        };
+        self.c.text(
+            rect(
+                LEFT + 21.,
+                y + 54.,
+                w - 42.,
+                if compact { 25. } else { 34. },
+            ),
+            hint,
+            Font::Detail,
+            color,
+        );
+        self.line(y + if compact { 85. } else { 98. });
+        let scope = y + if compact { 118. } else { 139. };
+        self.label(scope, "\u{e81d}", "快捷键范围");
         self.segment(
-            y + 94.,
+            scope,
             Restricted(s.restricted),
             &[
-                (
-                    Restricted(false),
-                    "全局",
-                    "在所有应用中启用录音快捷键，其他应用只复制录音文件。",
-                ),
+                (Restricted(false), "全局", "在所有应用中启用录音快捷键"),
                 (
                     Restricted(true),
                     "指定应用",
@@ -528,38 +644,67 @@ impl View<'_> {
                 ),
             ],
         );
-        let y = y + extra;
-        self.c.panel(rect(LEFT, y + 143., w, 165.), 15., BG, EDGE);
-        self.label(y + 166., "folder", "录音文件夹");
-        for (index, field) in self.layout.editors.iter().enumerate() {
-            if let Some(r) = *field {
-                self.c.panel(r, 8., WELL, self.border(Edit(index)));
+        let storage = y + card + extra + gap;
+        self.c.panel(
+            rect(LEFT, storage, w, if compact { 160. } else { 196. }),
+            15.,
+            BG,
+            EDGE,
+        );
+        self.label(
+            storage + if compact { 24. } else { 30. },
+            "folder",
+            "录音文件夹",
+        );
+        for (i, hint) in [
+            (APPS, "多个程序名用逗号分隔，例如 Codex, notepad.exe"),
+            (FOLDER, "录音文件夹"),
+        ] {
+            if let Some(r) = self.layout.editors[i] {
+                self.c.panel(r, 8., WELL, self.border(Edit(i)));
+                self.item(Edit(i), r, hint);
             }
         }
-        if let Some(r) = self.layout.editors[0] {
-            self.item(Edit(0), r, "多个程序名用逗号分隔，例如 Codex, notepad.exe");
-        }
-        if let Some(r) = self.layout.editors[1] {
-            self.item(Edit(1), r, "录音文件夹");
-        }
+        let field = self.layout.editors[FOLDER].unwrap();
         self.button(
             Browse,
-            rect(right - 59., y + 184., 59., 38.),
+            rect(right - 59., field.y, 59., 38.),
             "浏览",
             "选择录音保存位置",
             false,
         );
-        self.line(y + 236.);
-        self.label(y + 271., "\u{e823}", "保留时间");
+        self.line(field.y + if compact { 48. } else { 56. });
+        let retention = field.y + if compact { 82. } else { 97. };
+        self.label(
+            retention - if compact { 0. } else { 9. },
+            "\u{e823}",
+            "保留时间",
+        );
+        if !compact {
+            self.c.text(
+                rect(LEFT + 50., retention + 4., w - 224., 24.),
+                "收藏、待处理和正在使用的录音会保留",
+                Font::Detail,
+                SUB,
+            );
+        }
         self.picker(
             Days,
-            rect(right - 148., y + 252., 148., 38.),
+            rect(right - 148., retention - 19., 148., 38.),
             &day_label(s.keep_days),
-            "待重试或剪贴板仍在使用的录音会保留",
+            "收藏、待处理或剪贴板仍在使用的录音会保留",
         );
     }
 
     pub fn draw_motion(&mut self, target: Control) {
+        if target == MeterArea {
+            self.recorder();
+            return;
+        }
+        if target == Wave {
+            self.draw_wave();
+            return;
+        }
         if let Seek(index) = target {
             self.history_details(index);
             return;
@@ -593,7 +738,7 @@ impl View<'_> {
             if !active && self.hover == Some(Nav(*id)) {
                 c.fill(r, 10., BG);
             }
-            if self.focus == Some(Nav(*id)) {
+            if active || self.focus == Some(Nav(*id)) {
                 c.fill(rect(19., r.y + 13., 2., 16.), 1., ACCENT);
             }
             let color = if active { 0xff9a82 } else { 0xb6b6ba };
@@ -623,12 +768,108 @@ impl View<'_> {
             0xd5d4d8,
         );
         self.startup();
+        let status = rect(13., h - 109., 154., 40.);
+        let available = f.available && matches!(f.meter.state, Activity::Idle | Activity::Testing);
+        let (label, color) = if f.meter.state == Activity::Paused {
+            ("录音已暂停", WARN)
+        } else if f.meter.state.capturing() {
+            ("正在录音", ACCENT)
+        } else if !f.available {
+            ("快捷键不可用", WARN)
+        } else if f.paused {
+            ("快捷键已暂停", WARN)
+        } else if !available {
+            ("正在处理", SUB)
+        } else {
+            ("快捷键已启用", GREEN)
+        };
+        if available {
+            self.item(
+                TogglePause,
+                status,
+                if f.paused {
+                    "恢复全局录音快捷键"
+                } else {
+                    "临时暂停全局录音快捷键"
+                },
+            );
+            if self.hover == Some(TogglePause) || self.focus == Some(TogglePause) {
+                c.fill(status, 9., BG);
+            }
+            c.text(
+                rect(132., status.y, 27., status.h),
+                if f.paused { "\u{e768}" } else { "\u{e769}" },
+                Font::Tool,
+                SUB,
+            );
+        }
+        c.fill(rect(23., status.y + 16.5, 7., 7.), 3.5, color);
         c.text(
-            rect(LEFT, 0., w - LEFT - 100., TOP),
-            f.page.title(),
-            Font::Heading,
-            INK,
+            rect(39., status.y, 96., status.h),
+            label,
+            Font::Detail,
+            0xd5d4d8,
         );
+        c.fill(rect(22., h - 63., 136., 1.), 0., 0x29292e);
+        if f.studio.is_some() {
+            self.tool(
+                Back,
+                rect(LEFT - 4., 23., 34., 36.),
+                "\u{e72b}",
+                "返回录音库",
+            );
+            c.text(
+                rect(LEFT + 41., 0., w - LEFT - 148., TOP),
+                "剪辑录音",
+                Font::Heading,
+                INK,
+            );
+        } else {
+            c.text(
+                rect(LEFT, 0., w - LEFT - 100., TOP),
+                f.page.title(),
+                Font::Heading,
+                INK,
+            );
+            if f.page == Page::History {
+                c.text(
+                    rect(LEFT + 82., 4., 105., TOP - 4.),
+                    &format!("{} 条", f.list.rows.len()),
+                    Font::Small,
+                    SUB,
+                );
+                self.library_tools();
+            } else if f.page == Page::Record {
+                let active = f.saved.as_ref().map_or(&f.settings, |s| &s.0);
+                let (mode, color) = match active.codex_mode() {
+                    CodexMode::Local => ("快捷键 · 仅保存", SUB),
+                    CodexMode::CopyOnly => ("快捷键 · 仅复制", SUB),
+                    CodexMode::Attach => ("快捷键 · 仅附加", SUB),
+                    CodexMode::Send => ("快捷键 · 自动发送", WARN),
+                };
+                let area = rect(LEFT + 88., 26., 144., 32.);
+                self.item(
+                    HotkeyPolicy,
+                    area,
+                    "当前生效的快捷键行为，点击更改发送与存储",
+                );
+                if self.focus == Some(HotkeyPolicy) || self.hover == Some(HotkeyPolicy) {
+                    c.fill(area, 8., HOVER);
+                }
+                c.text(
+                    rect(area.x + 8., area.y, 115., area.h),
+                    mode,
+                    Font::Detail,
+                    color,
+                );
+                c.text(
+                    rect(area.x + 115., area.y, 22., area.h),
+                    "\u{e76c}",
+                    Font::Tool,
+                    color,
+                );
+            }
+        }
         self.tool(Minimize, rect(w - 81., 12., 35., 35.), "\u{e921}", "最小化");
         self.tool(
             Close,
@@ -640,6 +881,7 @@ impl View<'_> {
         match f.page {
             Page::Record => self.record(),
             Page::Delivery => self.delivery(),
+            Page::History if self.layout.studio => self.studio(),
             Page::History => self.history(),
         }
         c.unclip();
@@ -657,52 +899,201 @@ impl View<'_> {
             );
         }
         c.fill(rect(LEFT, h - FOOT, self.layout.page.w, 1.), 0., EDGE);
-        if f.page == Page::History {
+        self.footer();
+        self.hits
+    }
+
+    fn footer(&mut self) {
+        let f = self.form;
+        let h = self.layout.height;
+        let right = self.layout.width - 28.;
+        let mut start = LEFT;
+        let mut end = right;
+        let mut help = String::new();
+        let mut tint = SUB;
+        if f.meter.state == Activity::Exporting {
             self.button(
-                OpenFolder,
-                rect(LEFT, h - 57., 102., 38.),
-                "打开文件夹",
-                "打开录音文件夹",
+                CancelExport,
+                rect(right - 98., h - 57., 98., 38.),
+                "取消导出",
+                "停止导出并清理临时文件",
                 false,
             );
+            end -= 112.;
+            help = "正在准备音频…".into();
+        } else if f.meter.state.capturing() {
+            help = if f.meter.state == Activity::Paused {
+                "录音已暂停，继续后将接在原录音末尾".into()
+            } else {
+                "Esc 取消录音".into()
+            };
+            if f.page != Page::Record {
+                self.button(
+                    ReturnToRecorder,
+                    rect(right - 116., h - 57., 116., 38.),
+                    "返回录音台",
+                    "暂停、完成或取消录音",
+                    false,
+                );
+                end -= 130.;
+            }
+        } else if let Some(s) = &f.studio {
+            if s.editing.is_some() {
+                self.button(
+                    CancelValue,
+                    rect(right - 163., h - 57., 73., 38.),
+                    "取消",
+                    "Esc 取消编辑",
+                    false,
+                );
+                self.button(
+                    ApplyValue,
+                    rect(right - 80., h - 57., 80., 38.),
+                    "确认",
+                    "Enter 确认编辑",
+                    false,
+                );
+                end -= 177.;
+                help = if s.editing == Some(TITLE) {
+                    "标题留空时显示录制时间"
+                } else {
+                    "输入秒数，或输入 分:秒.毫秒"
+                }
+                .into();
+            } else if s.ready() {
+                let whole = s.range == (0.0..1.0);
+                self.button(
+                    CopySelection,
+                    rect(right - 218., h - 57., 98., 38.),
+                    if whole {
+                        "复制文件"
+                    } else {
+                        "复制选区"
+                    },
+                    "Ctrl + C 复制文件，剪辑副本保存在录音库，不自动发送",
+                    false,
+                );
+                self.button(
+                    Export,
+                    rect(right - 110., h - 57., 110., 38.),
+                    if whole {
+                        "导出录音…"
+                    } else {
+                        "导出选区…"
+                    },
+                    "Ctrl + S 另存为新文件，不改动原录音",
+                    false,
+                );
+                end -= 232.;
+                help = "拖动两端选择片段，空格试听".into();
+            }
+        } else {
+            if f.page == Page::History {
+                self.button(
+                    OpenFolder,
+                    rect(LEFT, h - 57., 104., 38.),
+                    "打开文件夹",
+                    "打开录音文件夹",
+                    false,
+                );
+                self.tool(
+                    ReloadHistory,
+                    rect(LEFT + 111., h - 55., 34., 34.),
+                    "\u{e72c}",
+                    "刷新录音库",
+                );
+                start += 155.;
+                if f.unavailable {
+                    help = "部分文件已改动或无法读取，记录已保留。".into();
+                    tint = WARN;
+                } else if !f.list.rows.is_empty() {
+                    help = format!(
+                        "{}  ·  拖动标题可直接使用文件",
+                        history::file_size(f.list.bytes)
+                    );
+                }
+            }
+            if f.page != Page::History || f.dirty() {
+                if f.dirty() {
+                    self.button(
+                        Cancel,
+                        rect(right - 179., h - 57., 70., 38.),
+                        "取消",
+                        "放弃设置更改并关闭窗口",
+                        false,
+                    );
+                    self.button(
+                        Save,
+                        rect(right - 99., h - 57., 99., 38.),
+                        "保存设置",
+                        "保存后应用设置并返回托盘",
+                        false,
+                    );
+                    end -= 192.;
+                    help = "设置尚未保存".into();
+                    tint = WARN;
+                } else {
+                    self.button(
+                        Cancel,
+                        rect(right - 106., h - 57., 106., 38.),
+                        "收起到托盘",
+                        "后台运行，点击托盘图标可重新打开",
+                        false,
+                    );
+                    end -= 120.;
+                    if f.page == Page::Record {
+                        if f.meter.state == Activity::Testing {
+                            help = "对着麦克风说话，10 秒后自动停止，不保存音频".into();
+                        } else if f.paused {
+                            help = "快捷键已暂停，仍可手动录音".into();
+                        } else if f.available {
+                            let mode = if f.settings.mode == TalkMode::Hold {
+                                "按住"
+                            } else {
+                                "轻按"
+                            };
+                            help = format!(
+                                "{mode} {} 录音，Esc 取消",
+                                f.settings.hotkey.display_name()
+                            );
+                        }
+                    }
+                }
+            }
         }
-        self.button(
-            Cancel,
-            rect(w - 207., h - 57., 70., 38.),
-            "取消",
-            "不保存，关闭设置",
-            false,
-        );
-        self.button(
-            Save,
-            rect(w - 127., h - 57., 99., 38.),
-            "保存设置",
-            "",
-            false,
-        );
-        let status_x = if f.page == Page::History { 322. } else { LEFT };
+        let hint = self
+            .hits
+            .iter()
+            .find(|hit| Some(hit.control) == self.hover.or(self.focus))
+            .map(|h| h.hint.as_str())
+            .filter(|text| !text.is_empty());
         let (text, color) = if !f.message.is_empty() {
-            (f.message.as_str(), if f.warning { WARN } else { ACCENT })
-        } else {
+            (f.message.as_str(), if f.warning { WARN } else { GREEN })
+        } else if f.page == Page::Record
+            && !f.loading
+            && !f.input_ready()
+            && !f.meter.state.capturing()
+        {
+            ("未找到所选麦克风，请连接设备或重新选择。", WARN)
+        } else if f.meter.tested && f.page == Page::Record {
             (
-                self.hits
-                    .iter()
-                    .find(|hit| Some(hit.control) == self.hover)
-                    .map_or("", |h| &h.hint),
-                SUB,
+                f.meter.summary(),
+                if (0.016..0.99).contains(&f.meter.maximum) {
+                    GREEN
+                } else {
+                    WARN
+                },
             )
-        };
-        let text = if text.is_empty() && f.page == Page::History && f.unavailable {
-            "部分文件已改动或无法读取，记录已保留。"
+        } else if let Some(hint) = hint {
+            (hint, SUB)
         } else {
-            text
+            (help.as_str(), tint)
         };
-        c.text(
-            rect(status_x, h - 68., w - 219. - status_x, 60.),
+        self.c.text(
+            rect(start, h - 68., end - start, 60.),
             text,
             Font::Status,
             color,
         );
-        self.hits
     }
 }

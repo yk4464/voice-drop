@@ -1,5 +1,6 @@
 mod capture;
 mod decode;
+mod edit;
 mod encode;
 mod playback;
 mod wave;
@@ -7,14 +8,26 @@ mod wave;
 #[cfg(test)]
 mod tests;
 
-pub use capture::{Device, devices, record};
+pub use capture::{CaptureClock, Device, devices, monitor, record, record_controlled};
+pub use edit::{Excerpt, export_range, waveform};
 pub use encode::encode;
 pub(crate) use encode::encode_pending;
-pub use playback::{PlaybackCommand, Progress, duration, play};
+pub use playback::{PlaybackCommand, Progress, duration, play, play_range};
 
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
 
 const RATE: u32 = 48_000;
+
+#[derive(Debug)]
+pub struct ExportCancelled;
+
+impl std::fmt::Display for ExportCancelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("导出已取消。")
+    }
+}
+
+impl std::error::Error for ExportCancelled {}
 
 struct Apartment;
 

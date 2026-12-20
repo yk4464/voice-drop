@@ -1,6 +1,9 @@
 #![windows_subsystem = "windows"]
 
+#[cfg(test)]
+mod desktop_test;
 mod history;
+mod monitor;
 mod recording;
 mod system;
 mod tray;
@@ -11,7 +14,7 @@ use std::{
     rc::{Rc, Weak},
     sync::{
         Arc,
-        atomic::{AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
         mpsc::{self, Receiver, Sender},
     },
     time::{Duration, Instant},
@@ -23,15 +26,16 @@ use voice_drop::{
     audio::{self, Device},
     delivery::{self, Guard},
     input::{Listener, Signal},
-    model::TalkMode,
+    model::{AudioFormat, CodexMode, TalkMode},
     overlay::{Overlay, Phase},
-    settings::{Action, SettingsWindow},
+    settings::{Action, Activity, Selection, SettingsWindow},
     storage::{self, Clip, Library, Settings},
 };
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows_sys::Win32::{Foundation::HWND, UI::WindowsAndMessaging::*};
 
 use history::History;
+use monitor::Monitor;
 use recording::{Capture, Control, Feedback};
 use system::{Instance, Startup};
 use tray::{Command, Tray};
@@ -74,6 +78,7 @@ enum Event {
     Interrupt,
     Taskbar,
     Devices(u64, Result<Vec<Device>>),
+    MonitorDone(Arc<AtomicBool>, Result<()>),
     History(history::Update),
     Progress(Phase),
     Done(Library, Result<Feedback>),
@@ -97,14 +102,18 @@ impl Queue {
 
 enum Operation {
     Record,
+    Local(Option<String>, AudioFormat),
     Retry(Clip, u32),
     SaveCopy(Clip, PathBuf),
+    Export(Clip, Selection, Option<PathBuf>, u32),
 }
 
 struct Job {
     anchor: isize,
     capture: Option<Rc<Capture>>,
     control: Arc<Control>,
+    local: bool,
+    exporting: bool,
     // 必须在消息线程持有焦点钩子，直至附件操作完全结束。
     _guard: Option<Guard>,
 }
@@ -128,6 +137,7 @@ struct Desktop {
     peak: Arc<AtomicU32>,
     tray: Tray,
     job: Option<Job>,
+    monitor: Option<Monitor>,
     configured: bool,
     paused: bool,
     binding: bool,
@@ -180,6 +190,7 @@ impl Desktop {
             peak,
             tray,
             job: None,
+            monitor: None,
             configured: false,
             paused: false,
             binding: false,
@@ -223,9 +234,14 @@ impl Desktop {
 
     fn pump(&mut self, instance: &Instance, receiver: Receiver<Event>) -> Result<()> {
         let mut next_tick = Instant::now() + Duration::from_secs(1);
+        let mut next_meter = Instant::now();
         let mut cleanup = Instant::now() + Duration::from_hours(6);
         loop {
             let now = Instant::now();
+            if now >= next_meter && (self.recording() || self.monitor.is_some()) {
+                self.sample_meter(now);
+                next_meter = now + Duration::from_millis(40);
+            }
             if now >= next_tick {
                 self.keys.tick();
                 if self.tray.retry_session_watch() {
@@ -236,7 +252,12 @@ impl Desktop {
                 }
                 next_tick = now + Duration::from_secs(1);
             }
-            if now >= cleanup && self.job.is_none() && !self.exiting && !self.history.playing() {
+            if now >= cleanup
+                && self.job.is_none()
+                && !self.exiting
+                && !self.history.playing()
+                && !self.window.in_studio()
+            {
                 if let Err(e) = self.cleanup() {
                     self.report(format!("{e:#}"));
                 }
@@ -277,6 +298,8 @@ impl Desktop {
                 .as_millis() as u32;
             if instance.wait(if self.recording() {
                 delay.min(16)
+            } else if self.monitor.is_some() {
+                delay.min(40)
             } else {
                 delay
             })? && !self.exiting
@@ -298,6 +321,7 @@ impl Desktop {
             Event::Menu => self.menu()?,
             Event::Taskbar => self.tray.add()?,
             Event::Interrupt => {
+                self.stop_test();
                 self.history.stop(&mut self.window);
                 if let Some(job) = &self.job {
                     job.control.interrupt();
@@ -305,6 +329,17 @@ impl Desktop {
                 self.keys.reset();
             }
             Event::History(update) => return self.history.update(update, &mut self.window),
+            Event::MonitorDone(token, result) => {
+                if self
+                    .monitor
+                    .as_ref()
+                    .is_some_and(|m| Arc::ptr_eq(&token, &m.stop))
+                {
+                    self.sample_meter(Instant::now());
+                    self.stop_test();
+                    result.context("麦克风测试失败。")?;
+                }
+            }
             Event::Devices(id, result) => {
                 if id == self.devices_request && self.window.is_visible() {
                     match result {
@@ -329,8 +364,24 @@ impl Desktop {
             }
             Event::Done(library, outcome) => {
                 self.library = Some(library);
+                let mut review = None;
                 match outcome {
-                    Ok((phase, message)) => self.present(phase, &message),
+                    Ok(feedback) => {
+                        if self.job.as_ref().is_some_and(|j| j.local) {
+                            review = feedback.review;
+                        }
+                        self.present(feedback.phase, &feedback.message);
+                        if self.window.is_visible() && feedback.phase != Phase::Attached {
+                            self.window
+                                .feedback(&feedback.message, feedback.phase == Phase::Warning);
+                        }
+                        if let Some(detail) = feedback.detail {
+                            if self.window.is_visible() {
+                                self.window.notice(&detail);
+                            }
+                            self.last_error = Some(detail);
+                        }
+                    }
                     Err(e) => {
                         self.present(Phase::Error, "处理失败，请在托盘查看详情");
                         let message = format!("{e:#}");
@@ -341,7 +392,15 @@ impl Desktop {
                     }
                 }
                 self.job = None;
-                self.refresh_history();
+                if let Some(id) = review
+                    && !self.exiting
+                    && self.window.on_screen()
+                    && self.window.showing_record()
+                {
+                    self.window.show_new_recording(id);
+                } else {
+                    self.refresh_history();
+                }
             }
         }
         self.sync_input();
@@ -356,18 +415,78 @@ impl Desktop {
         self.job.as_ref().is_some_and(Job::recording)
     }
 
+    fn sample_meter(&self, now: Instant) {
+        if !self.window.showing_record() {
+            return;
+        }
+        let (elapsed, level) = if let Some(test) = &self.monitor {
+            (now.saturating_duration_since(test.start), &*test.peak)
+        } else if let Some(capture) = self.capture()
+            && capture.control.started.get().is_some()
+        {
+            (capture.control.clock.elapsed(), &capture.control.level)
+        } else {
+            return;
+        };
+        self.window
+            .level(elapsed, f32::from_bits(level.swap(0, Ordering::Relaxed)));
+    }
+
+    fn stop_test(&mut self) {
+        if let Some(test) = self.monitor.take() {
+            self.window.set_activity(Activity::Idle, false);
+            drop(test.cancel());
+        }
+    }
+
+    fn update_status(&self) {
+        if !self.window.is_visible() {
+            return;
+        }
+        self.window
+            .set_shortcut_state(self.available(), self.paused);
+        let (state, local) = match &self.job {
+            Some(job) if job.exporting => (Activity::Exporting, false),
+            Some(job) if job.recording() => {
+                let state = if job.control.clock.paused() {
+                    Activity::Paused
+                } else if job.control.started.get().is_some() {
+                    Activity::Recording
+                } else {
+                    Activity::Opening
+                };
+                (state, job.local || self.settings.local_only)
+            }
+            Some(_) => (Activity::Processing, false),
+            None if self.monitor.is_some() => (Activity::Testing, false),
+            None => (Activity::Idle, false),
+        };
+        self.window.set_activity(state, local);
+        if state == Activity::Paused
+            && let Some(job) = &self.job
+        {
+            self.window.paused_at(job.control.clock.elapsed());
+        }
+    }
+
     fn available(&self) -> bool {
         self.configured && self.library.is_some() && self.tray.watches_sessions && !self.exiting
     }
 
     fn sync_input(&mut self) {
+        self.update_status();
         let recording = self.recording();
-        let enabled = self.available()
-            && !self.paused
-            && (recording || (!self.binding && !self.editing && self.job.is_none()));
+        let enabled = (recording && self.job.as_ref().is_some_and(|j| !j.local))
+            || (self.available()
+                && !self.paused
+                && !self.binding
+                && !self.editing
+                && self.job.is_none());
         self.keys.set_recording(recording);
         self.keys.set_enabled(enabled);
-        let tip = if recording {
+        let tip = if recording && self.capture().is_some_and(|c| c.control.clock.paused()) {
+            "VoiceDrop  ·  录音已暂停".to_owned()
+        } else if recording {
             "VoiceDrop  ·  录音中，Esc 取消".to_owned()
         } else if self.job.is_some() {
             "VoiceDrop  ·  正在处理录音".to_owned()
@@ -424,6 +543,7 @@ impl Desktop {
         match action {
             Action::Save(settings, startup) => self.save(settings, startup)?,
             Action::Binding(active) => {
+                self.stop_test();
                 if active && self.job.is_some() {
                     self.window.bound(None);
                     bail!("请先结束当前录音或处理。");
@@ -438,6 +558,7 @@ impl Desktop {
             Action::Choose(picker) => {
                 // 系统菜单和目录对话框会接管消息循环，期间主线程无法响应松键和取消。
                 ensure!(self.job.is_none(), "请先结束录音，再打开选择窗口。");
+                self.stop_test();
                 self.history.stop(&mut self.window);
                 self.keys.set_enabled(false);
                 let result = self.window.choose(picker);
@@ -446,6 +567,81 @@ impl Desktop {
             }
             Action::History(true) => self.refresh_history(),
             Action::History(false) => self.history.leave(&mut self.window),
+            Action::Test(device) => {
+                ensure!(
+                    self.job.is_none() && self.monitor.is_none(),
+                    "请先结束当前录音或处理。"
+                );
+                ensure!(
+                    self.tray.watches_sessions,
+                    "无法监听锁屏，已暂停麦克风测试。"
+                );
+                if self.window.showing_record() {
+                    self.monitor = Some(Monitor::start(device, self.queue.clone())?);
+                }
+            }
+            Action::EndTest => self.stop_test(),
+            Action::Record(device, format) => {
+                ensure!(self.job.is_none(), "请先结束当前录音或处理。");
+                ensure!(self.tray.watches_sessions, "无法监听锁屏，已暂停录音。");
+                if self.window.showing_record() {
+                    self.begin(
+                        unsafe { GetForegroundWindow() } as isize,
+                        Operation::Local(device, format),
+                    )?;
+                }
+            }
+            Action::Finish => self.finish(),
+            Action::PauseRecording => {
+                if let Some(capture) = self.capture() {
+                    capture.toggle_pause();
+                }
+            }
+            Action::CancelRecording => self.cancel(),
+            Action::CancelExport => {
+                if let Some(job) = &self.job
+                    && job.exporting
+                {
+                    job.control.interrupt();
+                }
+            }
+            Action::PauseHotkey(paused) if self.job.is_none() => self.paused = paused,
+            Action::PauseHotkey(_) => {}
+            Action::Inspect(indices) => self.history.inspect(indices),
+            Action::Waveform(id) => {
+                if let Some(library) = &self.library
+                    && self.job.is_none()
+                {
+                    let target = id.clone();
+                    if let Err(error) = self.history.waveform(id, library, &self.queue)
+                        && let Some(target) = target
+                    {
+                        self.window.set_waveform(&target, Err(error));
+                    }
+                }
+            }
+            Action::Favorite(ref id, _) | Action::Rename(ref id, _) => {
+                ensure!(self.job.is_none(), "请在录音处理结束后编辑。");
+                let library = self.library.as_mut().context("录音列表无法加载。")?;
+                match &action {
+                    Action::Favorite(_, value) => library.set_favorite(id, *value)?,
+                    Action::Rename(_, title) => {
+                        library.set_title(id, title)?;
+                        self.window.title_saved(id);
+                    }
+                    _ => unreachable!(),
+                }
+                let clip = history::find(library, id)?;
+                self.history.edited(clip);
+                self.window.set_metadata(id, &clip.title, clip.favorite);
+            }
+            Action::PlayRange(id, range) if self.window.editing_clip(&id) => {
+                ensure!(self.job.is_none(), "请先结束录音，再试听。");
+                let library = self.library.as_ref().context("录音列表无法加载。")?;
+                self.history
+                    .play_range(id, range, library, &mut self.window, &self.queue)?;
+            }
+            Action::PlayRange(..) => {}
             Action::Play(id) if self.window.viewing_history() => {
                 ensure!(self.job.is_none(), "请先结束录音，再试听。");
                 let library = self.library.as_ref().context("录音列表无法加载。")?;
@@ -460,6 +656,18 @@ impl Desktop {
                 let file = library.preview_path(history::find(library, &id)?)?;
                 system::reveal(&file)?;
             }
+            Action::Drag(id) if self.window.viewing_history() && !self.window.in_studio() => {
+                ensure!(self.job.is_none(), "请先结束录音，再拖出文件。");
+                let library = self.library.as_ref().context("录音列表无法加载。")?;
+                let file = library.open_recording(history::find(library, &id)?)?;
+                ensure!(!file.original, "请先恢复原始录音。");
+                self.history.stop(&mut self.window);
+                self.keys.set_enabled(false);
+                let result = system::drag(&file.path);
+                self.sync_input();
+                result.context("拖出录音失败。")?;
+            }
+            Action::Drag(_) => {}
             Action::SaveCopy(id, destination) => {
                 ensure!(self.job.is_none(), "请先结束当前录音或处理。");
                 let library = self.library.as_ref().context("录音列表无法加载。")?;
@@ -469,6 +677,8 @@ impl Desktop {
                     Operation::SaveCopy(clip, destination),
                 )?;
             }
+            Action::Export(selection, destination) => self.export(selection, Some(destination))?,
+            Action::CopySelection(selection) => self.export(selection, None)?,
             Action::Refresh => {
                 self.devices_request += 1;
                 let id = self.devices_request;
@@ -497,6 +707,13 @@ impl Desktop {
                 self.paused = command == Command::Pause
             }
             Command::Finish => self.finish(),
+            Command::Hold | Command::Continue => {
+                if let Some(capture) = self.capture()
+                    && capture.control.clock.paused() == (command == Command::Continue)
+                {
+                    capture.toggle_pause();
+                }
+            }
             Command::Cancel => self.cancel(),
             Command::Copy | Command::Retry => self.retry(None)?,
             Command::Folder => system::open_folder(&self.settings.folder)?,
@@ -519,6 +736,16 @@ impl Desktop {
         let idle = self.job.is_none();
         let mut items = vec![(Settings, true), (History, self.library.is_some())];
         if self.recording() {
+            if let Some(capture) = self.capture() {
+                items.push((
+                    if capture.control.clock.paused() {
+                        Continue
+                    } else {
+                        Hold
+                    },
+                    capture.control.started.get().is_some(),
+                ));
+            }
             items.extend([(Finish, true), (Cancel, true)]);
         } else {
             items.push((
@@ -551,12 +778,14 @@ impl Desktop {
         let startup = Startup::read();
         self.window
             .show(&self.settings, startup.as_ref().is_ok_and(Startup::enabled));
+        self.update_status();
         if let Err(e) = startup {
             self.report(format!("{e:#}"));
         }
     }
 
     fn save(&mut self, mut settings: Settings, startup: bool) -> Result<()> {
+        self.stop_test();
         ensure!(self.job.is_none(), "请在录音处理结束后保存。");
         settings.folder = system::expand_folder(&settings.folder)?;
         settings.validate()?;
@@ -582,7 +811,6 @@ impl Desktop {
         }
         self.settings = settings;
         self.configured = true;
-        self.paused = false;
         self.window.hide();
         Ok(())
     }
@@ -603,25 +831,72 @@ impl Desktop {
         )
     }
 
+    fn export(&mut self, selection: Selection, destination: Option<PathBuf>) -> Result<()> {
+        ensure!(self.job.is_none(), "请先结束当前录音或处理。");
+        if !self.window.editing_clip(&selection.id) {
+            return Ok(());
+        }
+        let sequence = if destination.is_none() {
+            delivery::clipboard_sequence()
+        } else {
+            0
+        };
+        let library = self.library.as_ref().context("录音列表无法加载。")?;
+        let clip = history::find(library, &selection.id)?.clone();
+        self.begin(
+            unsafe { GetForegroundWindow() } as isize,
+            Operation::Export(clip, selection, destination, sequence),
+        )
+    }
+
     fn begin(&mut self, anchor: isize, operation: Operation) -> Result<()> {
         let mut library = self.library.clone().context("录音列表无法加载。")?;
-        let capture = matches!(operation, Operation::Record)
-            .then(|| Rc::new(Capture::new(self.settings.mode)));
+        let mut settings = self.settings.clone();
+        let local = matches!(operation, Operation::Local(..));
+        let exporting = matches!(operation, Operation::Export(..));
+        if let Operation::Local(device, format) = &operation {
+            settings.device_id = device.clone();
+            settings.format = *format;
+            settings.mode = TalkMode::Toggle;
+            settings.set_codex_mode(CodexMode::Local);
+        }
+        let capture = (local || matches!(operation, Operation::Record))
+            .then(|| Rc::new(Capture::new(settings.mode)));
         if let Some(active) = &capture {
             *self.active_capture.borrow_mut() = Rc::downgrade(active);
+            let weak = Rc::downgrade(active);
+            let queue = self.queue.clone();
+            self.overlay
+                .set_clock(active.control.clock.clone(), move || {
+                    if let Some(active) = weak.upgrade() {
+                        active.toggle_pause();
+                        queue.post(Event::RecordingChanged);
+                    }
+                });
         }
         let control = match (&capture, &operation) {
             (Some(c), _) => c.control.clone(),
-            (_, Operation::Retry(_, sequence)) => Arc::new(Control::for_retry(*sequence)),
+            (_, Operation::Retry(_, sequence) | Operation::Export(_, _, _, sequence)) => {
+                Arc::new(Control::for_retry(*sequence))
+            }
             _ => Arc::default(),
         };
-        let preview = self.history.before_job(&mut self.window);
-        let guard = (capture.is_some() && !self.settings.copy_only).then(|| Guard::start(anchor));
+        let mut preview = if capture.is_some() {
+            self.history.before_record(&mut self.window)
+        } else {
+            self.history.before_job(&mut self.window)
+        };
+        if let Some(test) = self.monitor.take() {
+            preview.extend(test.cancel());
+        }
+        let guard = (capture.is_some()
+            && matches!(settings.codex_mode(), CodexMode::Attach | CodexMode::Send))
+        .then(|| Guard::start(anchor));
         let session = guard.as_ref().map(Guard::session);
         let worker = control.clone();
+        tray::interrupt_on_lock(&control.interrupted);
         let peak = self.peak.clone();
         peak.store(0, Ordering::Relaxed);
-        let settings = self.settings.clone();
         let queue = self.queue.clone();
         std::thread::Builder::new()
             .name("VoiceDrop.Audio".into())
@@ -634,9 +909,17 @@ impl Desktop {
                             library
                                 .save_copy(&clip, &destination)
                                 .context("录音另存失败。")?;
-                            Ok((Phase::Success, "录音副本已保存".to_owned()))
+                            Ok(Feedback::new(Phase::Success, "录音副本已保存"))
                         }
-                        Operation::Record => recording::record(
+                        Operation::Export(clip, selection, path, _) => recording::export(
+                            &mut library,
+                            &settings,
+                            &clip,
+                            selection,
+                            path.as_deref(),
+                            &worker,
+                        ),
+                        Operation::Record | Operation::Local(..) => recording::record(
                             &mut library,
                             &settings,
                             &worker,
@@ -654,6 +937,8 @@ impl Desktop {
             anchor,
             capture,
             control,
+            local,
+            exporting,
             _guard: guard,
         });
         if !self.recording() {
@@ -665,6 +950,7 @@ impl Desktop {
     fn present(&mut self, phase: Phase, text: &str) {
         if !self.exiting
             && let Some(job) = &self.job
+            && !(job.exporting && (phase == Phase::Processing || self.window.on_screen()))
             && let Err(e) = self.overlay.present(phase, text, job.anchor)
         {
             self.report(format!("{e:#}"));
@@ -685,6 +971,7 @@ impl Desktop {
 
     fn exit(&mut self) {
         self.exiting = true;
+        self.stop_test();
         self.history.leave(&mut self.window);
         self.keys.set_enabled(false);
         if let Some(job) = &self.job {
@@ -693,7 +980,15 @@ impl Desktop {
     }
 
     fn refresh_history(&mut self) {
-        if self.window.viewing_history() && !self.exiting {
+        if self.window.viewing_history() && !self.exiting && self.job.is_none() {
+            if let Some(id) = self.window.pending_wave()
+                && let Some(library) = &self.library
+                && let Err(error) = self
+                    .history
+                    .waveform(Some(id.clone()), library, &self.queue)
+            {
+                self.window.set_waveform(&id, Err(error));
+            }
             let result = self
                 .library
                 .as_ref()
@@ -710,7 +1005,14 @@ impl Desktop {
         if self.configured
             && let Some(library) = &mut self.library
         {
-            let result = library.cleanup(self.settings.keep_days, Utc::now(), delivery::contains);
+            // 剪贴板持续被占用时整批推迟，避免每个文件都在消息线程等待。
+            let busy = std::cell::Cell::new(false);
+            let result = library.cleanup(self.settings.keep_days, Utc::now(), |path| {
+                if busy.get() {
+                    return Ok(true);
+                }
+                delivery::contains(path).inspect_err(|_| busy.set(true))
+            });
             self.refresh_history();
             result?;
         }
@@ -735,6 +1037,15 @@ fn configure(listener: &mut Listener, settings: &Settings) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lock_interrupts_capture_before_the_event_loop_resumes() {
+        let capture = Capture::new(TalkMode::Toggle);
+        tray::interrupt_on_lock(&capture.control.interrupted);
+        assert!(capture.recording());
+        tray::simulate_lock();
+        assert!(!capture.recording());
+    }
 
     #[test]
     fn activation_event_only_fires_for_foreground_launch() -> Result<()> {

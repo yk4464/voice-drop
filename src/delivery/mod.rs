@@ -33,6 +33,7 @@ pub struct DeliveryResult {
     pub status: DeliveryStatus,
     pub message: String,
     pub clipboard_restored: bool,
+    pub restore_error: Option<String>,
 }
 
 fn outcome(status: DeliveryStatus, message: &str) -> DeliveryResult {
@@ -40,6 +41,7 @@ fn outcome(status: DeliveryStatus, message: &str) -> DeliveryResult {
         status,
         message: message.to_owned(),
         clipboard_restored: false,
+        restore_error: None,
     }
 }
 
@@ -190,9 +192,9 @@ fn run(
     if interrupted.load(Ordering::Acquire) {
         return Ok(outcome(Failed, "录音已保留，可从托盘复制"));
     }
-    let Some(mut clip) = Clipboard::copy(file, expected, fallback.is_none(), mode == Mode::Probe)?
-    else {
-        return Ok(clipboard_changed());
+    let mut clip = match Clipboard::copy(file, expected, fallback.is_none(), interrupted)? {
+        clipboard::CopyResult::Written(clip) => clip,
+        clipboard::CopyResult::Skipped(reason) => return Ok(outcome(Failed, reason)),
     };
     if let (None, Some(reader), Some(original), Some(before)) = (fallback, reader, original, before)
     {
@@ -265,7 +267,10 @@ impl Draft<'_> {
             };
             match restore {
                 Ok(restored) => result.clipboard_restored = restored,
-                Err(_) => result.message.push_str("，剪贴板还原失败"),
+                Err(error) => {
+                    result.message.push_str("，剪贴板还原失败");
+                    result.restore_error = Some(format!("{error:#}"));
+                }
             }
             return result;
         }

@@ -93,6 +93,18 @@ pub fn play(
     pending_wav: bool,
     commands: &Receiver<PlaybackCommand>,
     cancelled: &AtomicBool,
+    update: impl FnMut(Progress),
+) -> Result<()> {
+    play_range(path, pending_wav, 0.0..1.0, commands, cancelled, update)
+}
+
+/// 进度和定位均相对于整条录音，越界定位停在最近的选区边界。
+pub fn play_range(
+    path: &Path,
+    pending_wav: bool,
+    range: impl Into<super::Excerpt>,
+    commands: &Receiver<PlaybackCommand>,
+    cancelled: &AtomicBool,
     mut update: impl FnMut(Progress),
 ) -> Result<()> {
     let stopped = || cancelled.load(Ordering::Acquire);
@@ -100,13 +112,13 @@ pub fn play(
         return Ok(());
     }
     let _apartment = Apartment::enter()?;
-    let mut decoder = Decoder::open(path, pending_wav).context("无法读取录音。")?;
+    let mut decoder = Decoder::open_range(path, pending_wav, range).context("无法读取录音。")?;
     if stopped() {
         return Ok(());
     }
     let mut output = Output::open().context("无法打开默认播放设备。")?;
     let duration = time(decoder.frames());
-    let mut submitted = 0u64;
+    let start = decoder.position();
     let mut paused = false;
     let mut eof = false;
     let mut next_update = Instant::now();
@@ -123,9 +135,9 @@ pub fn play(
                 PlaybackCommand::Toggle => paused = !paused,
                 PlaybackCommand::Seek(fraction) => {
                     unsafe { output.client.Reset()? };
-                    submitted = (f64::from(fraction.clamp(0., 1.)) * decoder.frames() as f64)
+                    let frame = (f64::from(fraction.clamp(0., 1.)) * decoder.frames() as f64)
                         .round() as u64;
-                    decoder.seek(submitted)?;
+                    decoder.seek(frame)?;
                     if stopped() {
                         break;
                     }
@@ -140,26 +152,40 @@ pub fn play(
             "播放设备返回的缓冲区大小无效。"
         );
         // 减去仍在设备队列中的采样，暂停时进度与实际听到的位置一致。
-        let position = time(submitted.saturating_sub(queued as u64)).min(duration);
-        if Instant::now() >= next_update {
-            update(Progress {
-                position,
-                duration,
-                paused,
-            });
+        let position = time(decoder.position().saturating_sub(queued as u64).max(start));
+        let progress = Progress {
+            position,
+            duration,
+            paused,
+        };
+        let due = Instant::now() >= next_update;
+        if due {
+            update(progress);
             next_update = Instant::now() + Duration::from_millis(50);
         }
         if paused {
-            let Ok(command) = commands.recv() else { break };
-            next = Some(command);
+            while !stopped() {
+                match commands.recv_timeout(Duration::from_millis(100)) {
+                    Ok(command) => {
+                        next = Some(command);
+                        break;
+                    }
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => return output.stop(),
+                }
+            }
             continue;
         }
         if !eof && queued < output.buffer.len() && !stopped() {
-            let count = output.fill(&mut decoder, queued)?;
-            submitted += count as u64;
-            eof = count == 0;
+            eof = output.fill(&mut decoder, queued)? == 0;
         }
-        if stopped() || (eof && queued == 0) {
+        if stopped() {
+            break;
+        }
+        if eof && queued == 0 {
+            if !due {
+                update(progress);
+            }
             break;
         }
         if !output.running {
@@ -247,6 +273,49 @@ mod tests {
         )?;
         assert_eq!(step, 3);
         assert!(last > Duration::from_millis(900));
+        File::options().read(true).share_mode(0).open(path)?;
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "需要 Windows 默认播放设备，输出合成的全零 PCM"]
+    fn selected_output_uses_absolute_progress_and_clamps_both_seek_limits() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("选区试听.wav");
+        let mut writer = wave::Writer::create(&path)?;
+        writer.append(&vec![0; RATE as usize * 2])?;
+        writer.finish()?;
+        let (send, commands) = mpsc::channel();
+        let mut positions = Vec::new();
+        let start = Duration::from_millis(250);
+        let end = Duration::from_millis(750);
+        play_range(
+            &path,
+            false,
+            0.25..0.75,
+            &commands,
+            &AtomicBool::new(false),
+            |progress| {
+                assert_eq!(progress.duration, Duration::from_secs(1));
+                assert!((start..=end).contains(&progress.position));
+                positions.push(progress.position);
+                let command = match positions.len() {
+                    1 => PlaybackCommand::Toggle,
+                    2 => PlaybackCommand::Seek(0.0),
+                    3 => PlaybackCommand::Seek(1.0),
+                    4 => PlaybackCommand::Seek(0.5),
+                    5 => PlaybackCommand::Toggle,
+                    _ => return,
+                };
+                assert_eq!(progress.paused, positions.len() != 1);
+                send.send(command).unwrap();
+            },
+        )?;
+        assert_eq!(
+            &positions[..5],
+            &[start, start, start, end, Duration::from_millis(500)]
+        );
+        assert_eq!(positions.last(), Some(&end));
         File::options().read(true).share_mode(0).open(path)?;
         Ok(())
     }

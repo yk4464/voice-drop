@@ -10,6 +10,26 @@ pub enum AudioFormat {
 }
 
 impl AudioFormat {
+    pub const ALL: [Self; 4] = [Self::M4a, Self::Ogg, Self::Mp3, Self::Wav];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::M4a => "M4A",
+            Self::Mp3 => "MP3",
+            Self::Wav => "WAV",
+            Self::Ogg => "Opus",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::M4a => "AAC · 约 720 KB / 分钟",
+            Self::Ogg => "语音 · 约 180 KB / 分钟",
+            Self::Mp3 => "兼容 · 约 960 KB / 分钟",
+            Self::Wav => "无损 · 约 5.8 MB / 分钟",
+        }
+    }
+
     pub fn extension(self) -> &'static str {
         match self {
             Self::M4a => "m4a",
@@ -29,6 +49,7 @@ pub enum TalkMode {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CodexMode {
+    Local,
     CopyOnly,
     Attach,
     Send,

@@ -21,6 +21,19 @@ fn step(state: &mut State, key: u32, down: bool) -> Decision {
 }
 
 #[test]
+fn manual_recording_allows_typing_and_keeps_escape_cancellation() {
+    let mut s = state(0x20, 0);
+    s.enabled = false;
+    s.recording = true;
+    assert_eq!(step(&mut s, 0x20, true), PASS);
+    assert_eq!(step(&mut s, 0x20, false), PASS);
+    assert_eq!(step(&mut s, 0x1b, true), Decision(true, Some(Cancelled)));
+    s.recording = false;
+    assert_eq!(step(&mut s, 0x1b, false), BLOCK);
+    assert_eq!(step(&mut s, 0x1b, true), PASS);
+}
+
+#[test]
 fn settings_compatible_with_json_string_enum_converter() {
     for (json, value) in [
         (r#"{"Key":93,"Modifiers":"None"}"#, Shortcut::default()),

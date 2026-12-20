@@ -12,6 +12,7 @@ const BUTTON_OFFSET: f32 = METER_WIDTH / 2.0 + 21.0;
 pub(super) enum Button {
     Cancel,
     Finish,
+    Toggle,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -52,6 +53,8 @@ pub(super) struct Pill {
     pub hovered: bool,
     pub hot: Option<Button>,
     pub pressed: Option<Button>,
+    pub can_pause: bool,
+    pub paused: bool,
     pub width: Spring,
     pub height: Spring,
     pub pop: Spring,
@@ -136,12 +139,14 @@ impl Pill {
     }
 
     pub fn button_at(&self, x: f32, y: f32) -> Option<Button> {
-        if !self.hovered
-            || self.reveal() <= 0.65
-            || !self.contains(x, y)
-            || (x.abs() - self.offset()).abs() > 17.0
-            || y.abs() > 17.0
-        {
+        if !self.contains(x, y) || y.abs() > 17.0 {
+            return None;
+        }
+        let revealed = self.hovered && self.reveal() > 0.65;
+        if self.can_pause && (revealed || self.paused) && (x + 13.).abs() <= 16. {
+            return Some(Button::Toggle);
+        }
+        if !revealed || (x.abs() - self.offset()).abs() > 17.0 {
             return None;
         }
         Some(if x < 0.0 {
@@ -155,6 +160,9 @@ impl Pill {
         let button = self.pressed.take()?;
         if self.button_at(x, y) != Some(button) {
             return None;
+        }
+        if button == Button::Toggle {
+            return Some(button);
         }
         self.submitted = true;
         self.hovered = false;
@@ -264,7 +272,7 @@ impl Pill {
     }
 
     fn update_meter(&mut self, now: f64, dt: f32, peak: f32) {
-        let measuring = self.measuring();
+        let measuring = self.measuring() && !self.paused;
         if measuring {
             self.second = (now - self.meter_start) as u64;
             self.peak = self.peak.max(peak);

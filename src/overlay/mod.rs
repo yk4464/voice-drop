@@ -57,6 +57,8 @@ struct Window {
     origin: POINT,
     animate: bool,
     peak: Arc<AtomicU32>,
+    clock: Option<Arc<crate::audio::CaptureClock>>,
+    toggle: Option<Rc<dyn Fn()>>,
     cancel: Rc<dyn Fn()>,
     finish: Rc<dyn Fn()>,
     error: Option<anyhow::Error>,
@@ -77,6 +79,8 @@ impl Overlay {
             origin: POINT::default(),
             animate: true,
             peak,
+            clock: None,
+            toggle: None,
             cancel: Rc::new(on_cancel),
             finish: Rc::new(on_finish),
             error: None,
@@ -123,6 +127,13 @@ impl Overlay {
             return Err(e.context("录音条显示失败"));
         }
         Ok(())
+    }
+
+    pub fn set_clock(&self, clock: Arc<crate::audio::CaptureClock>, toggle: impl Fn() + 'static) {
+        let mut window = self.window.borrow_mut();
+        window.clock = Some(clock);
+        window.toggle = Some(Rc::new(toggle));
+        window.pill.can_pause = true;
     }
 
     pub fn take_error(&mut self) -> Option<anyhow::Error> {
@@ -231,6 +242,7 @@ impl Window {
 
     fn tick(&mut self, hwnd: HWND) -> Result<()> {
         let second = self.pill.second;
+        self.pill.paused = self.pill.measuring() && self.clock.as_ref().is_some_and(|c| c.paused());
         let peak = if self.pill.measuring() {
             // 透明区不会产生 WM_MOUSEMOVE，主动读取位置才能从侧面接近按钮。
             let mut cursor = POINT::default();
@@ -247,6 +259,11 @@ impl Window {
         };
         self.pill
             .step(self.started.elapsed().as_secs_f64(), peak, self.animate);
+        if self.pill.measuring()
+            && let Some(clock) = &self.clock
+        {
+            self.pill.second = clock.elapsed().as_secs();
+        }
         if !self.pill.visible {
             self.hide(hwnd);
             return Ok(());
@@ -363,6 +380,12 @@ unsafe extern "system" fn window_proc(
                         let callback = match button {
                             Button::Cancel => Rc::clone(&window.cancel),
                             Button::Finish => Rc::clone(&window.finish),
+                            Button::Toggle => {
+                                let Some(callback) = &window.toggle else {
+                                    return LRESULT(0);
+                                };
+                                Rc::clone(callback)
+                            }
                         };
                         drop(window);
                         callback();

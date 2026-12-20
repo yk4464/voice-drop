@@ -26,6 +26,17 @@ pub(super) struct Writer {
     saved: u32,
 }
 
+pub(super) fn peak(pcm: &[u8]) -> f32 {
+    let peak = pcm
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&s| i16::from_le_bytes(s).unsigned_abs())
+        .max()
+        .unwrap_or(0);
+    f32::from(peak) / 32768.0
+}
+
 impl Writer {
     pub fn create(path: &Path) -> Result<Self> {
         let file = File::options()
@@ -33,6 +44,10 @@ impl Writer {
             .create_new(true)
             .share_mode(1)
             .open(path)?;
+        Self::from_file(file)
+    }
+
+    pub(super) fn from_file(file: File) -> Result<Self> {
         let mut writer = Self {
             file,
             bytes: 0,
@@ -54,14 +69,7 @@ impl Writer {
         if self.bytes - self.saved >= FORMAT.nAvgBytesPerSec {
             self.write_header()?;
         }
-        let peak = pcm
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|&s| i16::from_le_bytes(s).unsigned_abs())
-            .max()
-            .unwrap_or(0);
-        Ok(f32::from(peak) / 32768.0)
+        Ok(peak(pcm))
     }
 
     fn write_header(&mut self) -> Result<()> {
@@ -73,13 +81,15 @@ impl Writer {
         Ok(())
     }
 
+    pub fn duration(&self) -> Duration {
+        Duration::from_secs_f64(f64::from(self.bytes) / f64::from(FORMAT.nAvgBytesPerSec))
+    }
+
     pub fn finish(mut self) -> Result<Duration> {
         if self.saved != self.bytes {
             self.write_header()?;
         }
-        Ok(Duration::from_secs_f64(
-            f64::from(self.bytes) / f64::from(FORMAT.nAvgBytesPerSec),
-        ))
+        Ok(self.duration())
     }
 }
 

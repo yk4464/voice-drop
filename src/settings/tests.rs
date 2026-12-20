@@ -96,7 +96,13 @@ fn render(ui: &Ui, name: &str, dpi: u32, width: i32, height: i32) -> Result<()> 
         let before = pixels().to_vec();
         let page = ui.form.borrow().page;
         let policy = Control::Codex(ui.form.borrow().settings.codex_mode());
-        let preview = ui.form.borrow().preview_index().map(Control::Seek);
+        let preview = if ui.form.borrow().studio.is_some() {
+            Some(Control::Wave)
+        } else if page == Page::Record && ui.layout().offset == 0. {
+            Some(Control::MeterArea)
+        } else {
+            ui.form.borrow().preview_index().map(Control::Seek)
+        };
         for target in [Control::Nav(page), Control::Startup, policy]
             .into_iter()
             .chain(preview)
@@ -134,7 +140,9 @@ fn render(ui: &Ui, name: &str, dpi: u32, width: i32, height: i32) -> Result<()> 
         }
         ui.form.borrow_mut().motion = None;
         for (edit, area) in ui.editors.iter().zip(ui.layout().editors) {
-            if let Some(r) = area {
+            if let Some(r) = area
+                && IsWindowVisible(*edit) != 0
+            {
                 let mut p = POINT::default();
                 ClientToScreen(*edit, &mut p);
                 ScreenToClient(ui.hwnd, &mut p);
@@ -154,7 +162,11 @@ fn render(ui: &Ui, name: &str, dpi: u32, width: i32, height: i32) -> Result<()> 
         pix
     };
     assert_eq!(&pixels[..3], &[0x15, 0x13, 0x13]);
-    for area in ui.layout().editors.into_iter().flatten() {
+    for (i, area) in ui.layout().editors.into_iter().enumerate() {
+        let Some(area) = area else { continue };
+        if native::text(ui.editors[i]).is_empty() {
+            continue;
+        }
         let x = ui.px(area.x + 10.);
         let y = ui.px(area.y + 10.);
         assert!(
@@ -212,16 +224,19 @@ fn settings_pages_and_save() -> Result<()> {
     ui.click(Control::Format(AudioFormat::Ogg));
     render(ui, "RecordTab", 96, 736, 536)?;
     assert_eq!(ui.layout().limit, 0.);
-    assert_eq!(ui.hit(534., 399.), Some(Control::Format(AudioFormat::Ogg)));
+    assert_eq!(ui.hit(628., 136.), Some(Control::StartRecording));
+    assert_eq!(ui.hit(659., 231.), Some(Control::Test));
+    assert_eq!(ui.hit(525., 417.), Some(Control::Format(AudioFormat::Ogg)));
     ui.click(Control::Mode(TalkMode::Toggle));
     ui.click(Control::Nav(Page::Delivery));
     render(ui, "DeliveryTab", 96, 736, 536)?;
     assert_eq!(ui.layout().limit, 0.);
     assert_eq!(
-        ui.hit(483., 112.),
+        ui.hit(519., 112.),
         Some(Control::Codex(CodexMode::CopyOnly))
     );
-    assert_eq!(ui.hit(564., 112.), Some(Control::Codex(CodexMode::Attach)));
+    assert_eq!(ui.hit(458., 112.), Some(Control::Codex(CodexMode::Local)));
+    assert_eq!(ui.hit(589., 112.), Some(Control::Codex(CodexMode::Attach)));
     assert_eq!(ui.hit(651., 112.), Some(Control::Codex(CodexMode::Send)));
     ui.click(Control::Codex(CodexMode::CopyOnly));
     assert_eq!(ui.form.borrow().settings.codex_mode(), CodexMode::CopyOnly);
@@ -231,7 +246,7 @@ fn settings_pages_and_save() -> Result<()> {
     assert_eq!(native::text(ui.editors[0]), "Codex");
     assert_eq!(native::text(ui.editors[1]), s.folder.to_string_lossy());
     assert_eq!(ui.layout().limit, 0.);
-    assert_eq!(ui.hit(300., 229.), Some(Control::Edit(0)));
+    assert_eq!(ui.hit(300., 246.), Some(Control::Edit(0)));
     ui.click(Control::Codex(CodexMode::Send));
     ui.click(Control::Startup);
     native::set_text(ui.editors[0], "Codex，notepad.exe，NOTEPAD.EXE");
@@ -249,7 +264,7 @@ fn settings_pages_and_save() -> Result<()> {
     let ui = &win.ui;
     ui.click(Control::Nav(Page::History));
     render(ui, "HistoryTab", 96, 736, 536)?;
-    assert_eq!(ui.hit(640., 110.), Some(Control::Copy(0)));
+    assert_eq!(ui.hit(640., 168.), Some(Control::Copy(0)));
     assert!(ui.layout().limit > 0.);
     unsafe {
         SetWindowPos(
@@ -275,6 +290,19 @@ fn example_history() -> Vec<HistoryRow> {
     (0..12)
         .map(|n| HistoryRow {
             id: n.to_string(),
+            title: match n {
+                1 => "语音输入体验反馈".into(),
+                3 => "客户端发布清单".into(),
+                _ => String::new(),
+            },
+            favorite: n == 1 || n == 4,
+            format: [
+                AudioFormat::Wav,
+                AudioFormat::M4a,
+                AudioFormat::Ogg,
+                AudioFormat::Mp3,
+                AudioFormat::Wav,
+            ][n % 5],
             label: format!("12-19  15:{:02}:{:02}", 48 - n * 3, 53 - n * 3),
             pending: n == 0,
             original: n == 0,
@@ -382,10 +410,10 @@ fn history_seeking_and_keys_target_the_playing_recording() -> Result<()> {
     };
     win.set_progress("1", playing);
     render(ui, "Playing", 96, 736, 536)?;
-    assert_eq!(ui.hit(240., 189.), Some(Control::Play(1)));
-    assert_eq!(ui.hit(678., 189.), Some(Control::More(1)));
-    assert_eq!(ui.hit(365., 202.), Some(Control::Seek(1)));
-    assert_eq!(ui.hit(365., 128.), None);
+    assert_eq!(ui.hit(240., 243.), Some(Control::Play(1)));
+    assert_eq!(ui.hit(678., 243.), Some(Control::More(1)));
+    assert_eq!(ui.hit(365., 256.), Some(Control::Seek(1)));
+    assert_eq!(ui.hit(280., 128.), None);
     let area = ui
         .hits
         .borrow()
@@ -417,8 +445,8 @@ fn history_seeking_and_keys_target_the_playing_recording() -> Result<()> {
     win.set_progress("1", playing);
     for dpi in [120, 144, 192] {
         render(ui, &format!("Paused-{dpi}"), dpi, 662, 422)?;
-        assert_eq!(ui.hit(240., 189.), Some(Control::Play(1)));
-        assert_eq!(ui.hit(365., 202.), Some(Control::Seek(1)));
+        assert_eq!(ui.hit(240., 243.), Some(Control::Play(1)));
+        assert_eq!(ui.hit(365., 256.), Some(Control::Seek(1)));
     }
     ui.key(VK_RIGHT);
     assert!(
@@ -436,6 +464,422 @@ fn history_seeking_and_keys_target_the_playing_recording() -> Result<()> {
         events.borrow_mut().pop(),
         Some(Action::History(false))
     ));
+    Ok(())
+}
+
+fn test_input() -> Device {
+    Device {
+        id: "mic".into(),
+        name: "麦克风 (USB Audio Device)".into(),
+        is_default: true,
+    }
+}
+
+#[test]
+fn local_recording_and_meter_are_explicit_and_cancel_on_leave() -> Result<()> {
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let sink = events.clone();
+    let mut win = SettingsWindow::new(move |e| sink.borrow_mut().push(e))?;
+    let settings = Settings {
+        format: AudioFormat::Ogg,
+        ..Default::default()
+    };
+    win.ui.populate(&settings, false, vec![]);
+    win.set_shortcut_state(true, false);
+    win.set_devices(vec![test_input()]);
+    let ui = &win.ui;
+    assert!(events.borrow().is_empty());
+    render(ui, "Recorder", 96, 864, 624)?;
+    ui.click(Control::StartRecording);
+    assert!(matches!(
+        events.borrow_mut().pop(),
+        Some(Action::Record(None, AudioFormat::Ogg))
+    ));
+    win.set_activity(Activity::Opening, true);
+    win.set_activity(Activity::Recording, true);
+    for i in 0..200 {
+        let sample = ((i * 37 % 90) as f32 / 90.).powi(2) * (i as f32 / 5.5).sin().abs();
+        win.level(Duration::from_millis(40 * i), sample);
+    }
+    assert_eq!(ui.form.borrow().meter.trace.len(), 128);
+    for dpi in [96, 120, 144, 192] {
+        render(ui, &format!("Live-{dpi}"), dpi, 864, 624)?;
+        assert_eq!(ui.hit(750., 122.), Some(Control::StartRecording));
+        assert_eq!(ui.hit(650., 122.), Some(Control::PauseRecording));
+        assert_eq!(ui.hit(750., 174.), Some(Control::CancelRecording));
+    }
+    ui.click(Control::PauseRecording);
+    assert!(matches!(
+        events.borrow_mut().pop(),
+        Some(Action::PauseRecording)
+    ));
+    let elapsed = ui.form.borrow().meter.elapsed;
+    win.set_activity(Activity::Paused, true);
+    win.level(Duration::from_secs(10), 0.9);
+    assert_eq!(ui.form.borrow().meter.elapsed, elapsed);
+    render(ui, "RecorderPaused", 96, 864, 624)?;
+    win.set_activity(Activity::Recording, true);
+    assert_eq!(ui.form.borrow().meter.elapsed, elapsed);
+    ui.click(Control::StartRecording);
+    assert!(matches!(events.borrow_mut().pop(), Some(Action::Finish)));
+    ui.key(VK_ESCAPE);
+    assert!(matches!(
+        events.borrow_mut().pop(),
+        Some(Action::CancelRecording)
+    ));
+    win.set_activity(Activity::Idle, false);
+    ui.click(Control::Test);
+    assert!(matches!(
+        events.borrow_mut().pop(),
+        Some(Action::Test(None))
+    ));
+    win.set_activity(Activity::Testing, false);
+    render(ui, "InputTest", 96, 864, 624)?;
+    let hits = ui.hits.borrow();
+    assert_eq!(
+        hits.iter().filter(|h| h.control == Control::Test).count(),
+        1
+    );
+    assert_eq!(
+        hits.iter()
+            .filter(|h| h.control == Control::StopTest)
+            .count(),
+        1
+    );
+    drop(hits);
+    win.level(Duration::from_secs(2), 0.);
+    assert!(ui.form.borrow().meter.summary().contains("未检测"));
+    win.level(Duration::from_secs(3), 0.5);
+    assert_eq!(ui.form.borrow().meter.reading(), "-6 dB");
+    win.level(Duration::from_secs(4), 1.);
+    assert!(ui.form.borrow().meter.summary().contains("上限"));
+    ui.click(Control::Nav(Page::Delivery));
+    assert!(matches!(events.borrow_mut().pop(), Some(Action::EndTest)));
+    win.set_activity(Activity::Idle, false);
+    assert!(ui.form.borrow().meter.tested);
+    render(ui, "Delivery", 96, 864, 624)?;
+    ui.click(Control::Codex(CodexMode::Local));
+    ui.click(Control::Save);
+    let Some(Action::Save(saved, false)) = events.borrow_mut().pop() else {
+        panic!("设置未保存")
+    };
+    assert!(saved.local_only && !saved.auto_send && saved.copy_only);
+    Ok(())
+}
+
+#[test]
+fn manual_review_opens_only_the_recorded_id_and_device_events_are_debounced() -> Result<()> {
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let sink = events.clone();
+    let mut win = SettingsWindow::new(move |e| sink.borrow_mut().push(e))?;
+    win.ui.populate(&Settings::default(), false, Vec::new());
+    win.set_devices(vec![test_input()]);
+    win.set_shortcut_state(true, true);
+    let hwnd = win.ui.hwnd;
+    unsafe {
+        SetWindowLongPtrW(
+            hwnd,
+            GWL_EXSTYLE,
+            (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) as isize,
+        );
+        assert_ne!(
+            SetWindowPos(
+                hwnd,
+                null_mut(),
+                -14000,
+                -14000,
+                864,
+                624,
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW
+            ),
+            0
+        );
+        for _ in 0..3 {
+            SendMessageW(hwnd, WM_DEVICECHANGE, DBT_DEVNODES_CHANGED as usize, 0);
+        }
+        assert!(events.borrow().is_empty());
+        SendMessageW(hwnd, WM_TIMER, DEVICE_TIMER, 0);
+    }
+    assert!(matches!(events.borrow_mut().pop(), Some(Action::Refresh)));
+    win.show_new_recording("4".to_owned());
+    win.set_history(example_history(), false);
+    assert!(win.editing_clip("4"));
+    assert!(matches!(events.borrow_mut().pop(), Some(Action::Waveform(Some(id))) if id == "4"));
+    win.ui.click(Control::Nav(Page::Record));
+    win.show_new_recording("3".to_owned());
+    win.ui.click(Control::Show(Filter::Favorites));
+    win.set_history(example_history(), false);
+    assert!(!win.in_studio());
+    assert_eq!(win.ui.form.borrow().list.rows, [1, 4]);
+    assert!(win.ui.form.borrow().paused);
+    win.hide();
+    Ok(())
+}
+
+#[test]
+fn library_search_and_filters_keep_the_selected_id() -> Result<()> {
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let sink = events.clone();
+    let win = SettingsWindow::new(move |e| sink.borrow_mut().push(e))?;
+    let ui = &win.ui;
+    ui.populate(&Settings::default(), false, example_history());
+    win.set_shortcut_state(true, false);
+    win.show_history();
+    win.set_progress(
+        "1",
+        Progress {
+            position: Duration::from_secs(16),
+            duration: Duration::from_secs(39),
+            paused: false,
+        },
+    );
+    render(ui, "Library", 96, 864, 624)?;
+    let drag = |slot: usize| {
+        let y = ui.layout().row_y(slot) as i32 + 20;
+        let at = |x: i32| ((y << 16) | x) as isize;
+        // 消息只送给测试窗口，实际系统鼠标和剪贴板保持原状。
+        ui.pressed.set(Some(Control::Details(slot)));
+        ui.file_press.set((300., y as f32));
+        unsafe {
+            SendMessageW(ui.hwnd, WM_MOUSEMOVE, 0, at(350));
+            SendMessageW(ui.hwnd, WM_LBUTTONUP, 0, at(350));
+        }
+        assert!(ui.pressed.get().is_none());
+    };
+    drag(1);
+    assert!(matches!(events.borrow_mut().pop(), Some(Action::Drag(id)) if id == "1"));
+    let count = events.borrow().len();
+    drag(0);
+    assert_eq!(events.borrow().len(), count);
+    assert!(ui.form.borrow().message.contains("先恢复"));
+    ui.pressed.set(Some(Control::Copy(1)));
+    native::set_text(ui.editors[SEARCH], "  发布  Mp3  ");
+    assert_eq!(ui.pressed.get(), None);
+    assert_eq!(ui.form.borrow().list.rows, [3]);
+    assert!(matches!(events.borrow_mut().pop(), Some(Action::Stop)));
+    win.stop_preview();
+    ui.click(Control::Favorite(0));
+    assert!(matches!(events.borrow_mut().pop(), Some(Action::Favorite(id, true)) if id == "3"));
+    win.set_metadata("3", "客户端发布清单", true);
+    ui.click(Control::Show(Filter::Favorites));
+    render(ui, "LibrarySearch", 120, 864, 624)?;
+    ui.click(Control::Copy(0));
+    assert!(matches!(events.borrow_mut().pop(), Some(Action::Copy(id)) if id == "3"));
+    win.set_metadata("3", "客户端发布清单", false);
+    assert!(ui.form.borrow().list.rows.is_empty());
+    ui.key(VK_ESCAPE);
+    assert_eq!(ui.form.borrow().list.rows, [1, 4]);
+    ui.click(Control::Show(Filter::Pending));
+    assert_eq!(ui.form.borrow().list.rows, [0]);
+    ui.click(Control::Show(Filter::All));
+    native::set_text(ui.editors[SEARCH], "12-19 15:45");
+    assert_eq!(ui.form.borrow().list.rows, [1]);
+    ui.focus.set(Some(Control::Edit(SEARCH)));
+    ui.key(VK_DOWN);
+    assert_eq!(ui.focus.get(), Some(Control::Play(0)));
+    ui.key(VK_RETURN);
+    assert!(matches!(events.borrow_mut().pop(), Some(Action::Play(id)) if id == "1"));
+    ui.focus.set(Some(Control::Edit(SEARCH)));
+    ui.key(VK_RETURN);
+    assert!(matches!(events.borrow_mut().pop(), Some(Action::Waveform(Some(id))) if id == "1"));
+    ui.close_studio();
+    ui.clear_search();
+    ui.key(VK_DOWN);
+    ui.key(VK_END);
+    assert_eq!(ui.focus.get(), Some(Control::Play(11)));
+    assert!(ui.layout().visible(11));
+    ui.key(VK_UP);
+    ui.key(VK_SPACE);
+    assert!(matches!(events.borrow_mut().pop(), Some(Action::Play(id)) if id == "10"));
+    ui.key(VK_HOME);
+    assert_eq!(ui.layout().offset, 0.);
+    Ok(())
+}
+
+fn peaks() -> Result<Vec<f32>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("合成语音包络.wav");
+    let mut data = b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x80\xbb\0\0\0\x77\x01\0\x02\0\x10\0data\0\0\0\0".to_vec();
+    for i in 0..(39 * 48_000) {
+        let t = i as f32 / 48_000.;
+        let envelope = ((t * 2.9).sin() * 0.33 + 0.45 + 0.32 * (t * 8.2).sin()).clamp(0., 1.);
+        let gain = if (t * 0.19).sin() < -0.72 && (t * 0.6).cos() < -0.3 {
+            0.002
+        } else {
+            0.74
+        };
+        let sample = (gain
+            * envelope.powi(3)
+            * (0.52 + 0.48 * (t * 41.).cos())
+            * (t * 2140.).sin()
+            * 32000.) as i16;
+        data.extend(sample.to_le_bytes());
+    }
+    let bytes = (data.len() - 44) as u32;
+    data[4..8].copy_from_slice(&(bytes + 36).to_le_bytes());
+    data[40..44].copy_from_slice(&bytes.to_le_bytes());
+    fs::write(&path, data)?;
+    crate::audio::waveform(&path, false, 4096, || false)
+}
+
+#[test]
+fn selection_handles_time_input_preview_and_export_share_the_same_bounds() -> Result<()> {
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let sink = events.clone();
+    let win = SettingsWindow::new(move |e| sink.borrow_mut().push(e))?;
+    let ui = &win.ui;
+    ui.populate(&Settings::default(), false, example_history());
+    win.set_shortcut_state(true, false);
+    win.show_history();
+    ui.click(Control::Trim(1));
+    assert!(matches!(events.borrow_mut().pop(), Some(Action::Waveform(Some(id))) if id == "1"));
+    win.set_waveform("2", Ok((Duration::from_secs(1), vec![1.])));
+    assert_eq!(win.pending_wave().as_deref(), Some("1"));
+    win.set_waveform("1", Ok((Duration::from_secs(39), peaks()?)));
+    render(ui, "Whole", 96, 864, 624)?;
+    let track = ui.layout().wave();
+    let start = Control::Handle(Boundary::Start);
+    let end = Control::Handle(Boundary::End);
+    assert_eq!(ui.hit(track.x, track.y + 27.), Some(start));
+    assert_eq!(ui.hit(track.x + track.w, track.y + 27.), Some(end));
+    ui.drag_wave(start, track.x + 0.25 * track.w, true);
+    ui.drag_wave(end, track.x + 0.75 * track.w, true);
+    ui.key(VK_SPACE);
+    assert!(
+        matches!(events.borrow_mut().pop(), Some(Action::PlayRange(id, part)) if id == "1" && part.range == (0.25..0.75))
+    );
+    win.set_progress(
+        "1",
+        Progress {
+            position: Duration::from_secs(16),
+            duration: Duration::from_secs(39),
+            paused: false,
+        },
+    );
+    ui.click(Control::ExportFormat(AudioFormat::Ogg));
+    for dpi in [96, 120, 144, 168, 192] {
+        render(ui, &format!("Studio-{dpi}"), dpi, 864, 624)?;
+    }
+    ui.click(Control::CopySelection);
+    let Some(Action::CopySelection(selection)) = events.borrow_mut().pop() else {
+        panic!("没有收到复制选区")
+    };
+    assert_eq!(selection.format, AudioFormat::Ogg);
+    assert_eq!(selection.audio.range, 0.25..0.75);
+    assert_eq!(selection.id, "1");
+    ui.click(Control::Undo);
+    assert_eq!(ui.form.borrow().studio.as_ref().unwrap().range, 0.25..1.);
+    ui.click(Control::Redo);
+    assert_eq!(ui.form.borrow().studio.as_ref().unwrap().range, 0.25..0.75);
+    let x = track.x + track.w * 0.4;
+    assert!(ui.wheel_wave(x, track.y + 25., 2., true, false));
+    let viewport = ui.form.borrow().studio.as_ref().unwrap().viewport.clone();
+    assert!((viewport.start - 0.3).abs() < 0.00001);
+    assert!((viewport.end - 0.55).abs() < 0.00001);
+    render(ui, "Zoom", 96, 864, 624)?;
+    assert_eq!(ui.hit(x, ui.layout().overview().y + 9.), Some(Control::Pan));
+    ui.drag_wave(Control::Pan, -100., true);
+    let span = ui.form.borrow().studio.as_ref().unwrap().span();
+    assert!((span - 0.25).abs() < 0.00001);
+    ui.click(Control::FitWave);
+    assert_eq!(ui.form.borrow().studio.as_ref().unwrap().viewport, 0.0..1.);
+    assert_eq!(ui.form.borrow().studio.as_ref().unwrap().range, 0.25..0.75);
+    win.stop_preview();
+    ui.click(Control::SetTime(Boundary::Start));
+    render(ui, "EditTime", 96, 864, 624)?;
+    assert_eq!(ui.hit(711., 588.), Some(Control::CancelValue));
+    assert_eq!(ui.hit(792., 588.), Some(Control::ApplyValue));
+    assert_eq!(ui.hit(514., 250.), None);
+    native::set_text(ui.editors[START], "0:35");
+    ui.key(VK_RETURN);
+    assert!(!ui.form.borrow().message.is_empty());
+    assert_eq!(ui.form.borrow().studio.as_ref().unwrap().range, 0.25..0.75);
+    native::set_text(ui.editors[START], "00:04.125");
+    ui.key(VK_RETURN);
+    let time = ui.form.borrow().studio.as_ref().unwrap().range.start * 39.;
+    assert!((time - 4.125).abs() < 0.0001);
+    ui.click(Control::Export);
+    assert!(
+        matches!(events.borrow_mut().pop(), Some(Action::Choose(Picker::Export(id))) if id == "1")
+    );
+    ui.key(VK_F2);
+    native::set_text(ui.editors[TITLE], "剪辑后的思路");
+    render(ui, "EditTitle", 144, 864, 624)?;
+    ui.click(ui.hit(792., 588.).unwrap());
+    assert!(
+        matches!(events.borrow_mut().pop(), Some(Action::Rename(id, title)) if id=="1" && title=="剪辑后的思路")
+    );
+    win.title_saved("1");
+    win.set_metadata("1", "剪辑后的思路", true);
+    render(ui, "StudioSmall", 96, 662, 422)?;
+    ui.key(VK_ESCAPE);
+    assert!(ui.form.borrow().studio.is_none());
+    assert!(matches!(
+        events.borrow_mut().pop(),
+        Some(Action::Waveform(None))
+    ));
+    assert_eq!(ui.form.borrow().row(1).unwrap().title, "剪辑后的思路");
+    Ok(())
+}
+
+#[test]
+fn trim_is_non_destructive_and_drag_keeps_the_pointer_offset() -> Result<()> {
+    let win = SettingsWindow::new(|_| {})?;
+    let ui = &win.ui;
+    ui.populate(&Settings::default(), false, example_history());
+    win.show_history();
+    ui.click(Control::Trim(2));
+    let mut levels = vec![0.; 1000];
+    win.set_waveform("2", Ok((Duration::from_secs(10), levels.clone())));
+    ui.click(Control::Boost);
+    assert!(!ui.form.borrow().studio.as_ref().unwrap().boost);
+    ui.click(Control::TrimSilence);
+    assert_eq!(ui.form.borrow().studio.as_ref().unwrap().range, 0.0..1.);
+    levels[200..400].fill(0.2);
+    levels[600..800].fill(0.3);
+    win.set_waveform("2", Ok((Duration::from_secs(10), levels)));
+    ui.click(Control::Boost);
+    assert!(ui.form.borrow().studio.as_ref().unwrap().audio().gain() > 2.);
+    render(ui, "Gain", 96, 864, 624)?;
+    ui.click(Control::Boost);
+    assert!(
+        ui.form
+            .borrow()
+            .studio
+            .as_ref()
+            .unwrap()
+            .audio()
+            .unchanged()
+    );
+    ui.click(Control::TrimSilence);
+    let range = ui.form.borrow().studio.as_ref().unwrap().range.clone();
+    assert!((range.start - 0.185).abs() < 0.00001 && (range.end - 0.815).abs() < 0.00001);
+    let track = ui.layout().wave();
+    ui.begin_selection(track.x + track.w * 0.75);
+    ui.drag_wave(Control::Wave, track.x + track.w * 0.25, true);
+    assert_eq!(ui.form.borrow().studio.as_ref().unwrap().range, 0.25..0.75);
+    ui.click(Control::Undo);
+    assert_eq!(ui.form.borrow().studio.as_ref().unwrap().range, range);
+    let pos = track.x + track.w * range.start - 7.;
+    ui.begin_handle(Boundary::Start, pos);
+    let handle = Control::Handle(Boundary::Start);
+    for x in [pos, pos + 18., pos + 26.] {
+        ui.drag_wave(handle, x, false);
+    }
+    ui.drag_wave(handle, pos + 28., true);
+    let dx = (ui.form.borrow().studio.as_ref().unwrap().range.start - range.start) * track.w;
+    assert!((dx - 28.).abs() < 0.01);
+    ui.click(Control::Undo);
+    assert_eq!(ui.form.borrow().studio.as_ref().unwrap().range, range);
+    ui.click(Control::Undo);
+    assert_eq!(ui.form.borrow().studio.as_ref().unwrap().range, 0.0..1.);
+    ui.click(Control::Redo);
+    ui.click(Control::ResetRange);
+    assert!(ui.form.borrow().studio.as_ref().unwrap().redo.is_empty());
+    win.set_activity(Activity::Exporting, false);
+    ui.key(VK_ESCAPE);
+    render(ui, "ExportList", 96, 736, 536)?;
+    assert_eq!(ui.hit(660., 495.), Some(Control::CancelExport));
     Ok(())
 }
 
@@ -460,7 +904,7 @@ fn tray_history_drops_keyboard_focus_from_the_delivery_page() -> Result<()> {
     win.ui.focus.set(Some(Control::Nav(Page::Record)));
     win.ui.key(VK_RETURN);
     assert_eq!(win.ui.form.borrow().page, Page::Record);
-    assert_eq!(win.ui.hit(240., 189.), None);
+    assert_eq!(win.ui.hit(240., 243.), None);
     Ok(())
 }
 
@@ -478,7 +922,7 @@ fn reordering_history_cancels_the_pressed_action() -> Result<()> {
     win.set_history(rows, false);
     assert_eq!(win.ui.pressed.get(), None);
     assert_eq!(win.ui.focus.get(), None);
-    assert_eq!(win.ui.hit(240., 189.), None);
+    assert_eq!(win.ui.hit(240., 243.), None);
     Ok(())
 }
 

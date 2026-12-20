@@ -1,5 +1,8 @@
 mod canvas;
+mod catalog;
 mod native;
+mod session;
+mod studio;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -19,17 +22,25 @@ use windows_sys::Win32::{
 };
 
 use crate::{
-    audio::{Device, Progress},
+    audio::{Device, Excerpt, Progress},
     frame::{FRAME, FrameClock},
     input::Shortcut,
+    model::AudioFormat,
     storage::Settings,
 };
 use canvas::{Canvas, Rect};
+use catalog::{Filter, Listing};
+pub use session::Activity;
+use session::Meter;
+use studio::{Boundary, Studio};
 use view::{Control, DAYS, Hit, Layout, Page, View, day_label};
 
 pub struct HistoryRow {
     pub id: String,
     pub label: String,
+    pub title: String,
+    pub favorite: bool,
+    pub format: AudioFormat,
     pub path: PathBuf,
     pub pending: bool,
     pub original: bool,
@@ -43,6 +54,14 @@ pub enum Picker {
     Days,
     Folder,
     Recording(String),
+    Export(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct Selection {
+    pub id: String,
+    pub format: AudioFormat,
+    pub audio: Excerpt,
 }
 
 pub enum Action {
@@ -52,13 +71,29 @@ pub enum Action {
     Refresh,
     Choose(Picker),
     History(bool),
+    Inspect(Vec<usize>),
+    Waveform(Option<String>),
+    Favorite(String, bool),
+    Rename(String, String),
     Play(String),
+    PlayRange(String, Excerpt),
     Seek(String, f32),
     Stop,
     Reveal(String),
+    Drag(String),
     SaveCopy(String, PathBuf),
+    Export(Selection, PathBuf),
+    CopySelection(Selection),
     Copy(String),
     OpenFolder,
+    Test(Option<String>),
+    EndTest,
+    Record(Option<String>, AudioFormat),
+    Finish,
+    PauseRecording,
+    CancelRecording,
+    CancelExport,
+    PauseHotkey(bool),
 }
 
 struct Motion {
@@ -71,7 +106,15 @@ struct Motion {
 struct Form {
     settings: Settings,
     startup: bool,
+    saved: Option<(Settings, bool)>,
+    text_dirty: bool,
     history: Vec<HistoryRow>,
+    list: Listing,
+    studio: Option<Studio>,
+    review: Option<String>,
+    meter: Meter,
+    available: bool,
+    paused: bool,
     history_loading: bool,
     unavailable: bool,
     preview: Option<(String, Progress)>,
@@ -87,14 +130,24 @@ struct Form {
 }
 
 impl Form {
+    fn dirty(&self) -> bool {
+        self.text_dirty
+            || self.saved.as_ref().is_some_and(|(settings, startup)| {
+                *settings != self.settings || *startup != self.startup
+            })
+    }
+
     fn preview_index(&self) -> Option<usize> {
         let (id, _) = self.preview.as_ref()?;
-        self.history.iter().position(|row| row.id == *id)
+        self.list
+            .rows
+            .iter()
+            .position(|&i| self.history[i].id == *id)
     }
 
     fn progress(&self, index: usize) -> Option<Progress> {
         let (id, progress) = self.preview.as_ref()?;
-        (self.history.get(index)?.id == *id).then_some(*progress)
+        (self.row(index)?.id == *id).then_some(*progress)
     }
 
     fn value(&self, control: Control) -> f32 {
@@ -118,7 +171,7 @@ impl Form {
 
     fn default_device(&self) -> String {
         self.devices.iter().find(|d| d.is_default).map_or_else(
-            || "跟随系统默认".to_string(),
+            || "系统未设置默认麦克风".to_string(),
             |d| format!("系统默认 · {}", d.name),
         )
     }
@@ -139,10 +192,18 @@ impl Form {
 }
 
 // 窗口过程只通过共享引用访问。SetFocus、ShowWindow 和系统对话框会同步重入窗口过程。
+const APPS: usize = 0;
+const FOLDER: usize = 1;
+const SEARCH: usize = 2;
+const TITLE: usize = 3;
+const START: usize = 4;
+const END: usize = 5;
+const EDITORS: usize = 6;
+
 struct Ui {
     hwnd: HWND,
     frames: FrameClock,
-    editors: [HWND; 2],
+    editors: [HWND; EDITORS],
     font: Cell<HFONT>,
     icon: Cell<HICON>,
     scale: Cell<f32>,
@@ -154,6 +215,7 @@ struct Ui {
     pressed: Cell<Option<Control>>,
     focus: Cell<Option<Control>>,
     drag: Cell<f32>,
+    file_press: Cell<(f32, f32)>,
 }
 
 pub struct SettingsWindow {
@@ -167,6 +229,10 @@ impl SettingsWindow {
 
     pub fn is_visible(&self) -> bool {
         unsafe { IsWindowVisible(self.ui.hwnd) != 0 }
+    }
+
+    pub fn on_screen(&self) -> bool {
+        self.is_visible() && unsafe { IsIconic(self.ui.hwnd) == 0 }
     }
 
     pub fn show(&mut self, settings: &Settings, startup: bool) {
@@ -195,6 +261,10 @@ impl SettingsWindow {
         self.ui.notice(text, true);
     }
 
+    pub fn feedback(&self, text: &str, warning: bool) {
+        self.ui.notice(text, warning);
+    }
+
     pub fn choose(&mut self, picker: Picker) -> Result<()> {
         if !self.is_visible() {
             return Ok(());
@@ -209,14 +279,33 @@ impl SettingsWindow {
                 }
             }
             Picker::Recording(id) => self.ui.file_menu(id)?,
+            Picker::Export(id) => self.ui.export_dialog(&id)?,
         }
         self.ui.update();
         Ok(())
     }
 
     pub fn show_history(&self) {
+        self.ui.close_studio();
         self.ui.clear_input(|_| true);
         self.ui.click(Control::Nav(Page::History));
+    }
+
+    pub fn show_new_recording(&self, id: String) {
+        if self.showing_record() {
+            let previous = {
+                let mut f = self.ui.form.borrow_mut();
+                f.list = Listing::default();
+                f.rebuild();
+                (std::mem::take(&mut f.message), f.warning)
+            };
+            native::set_text(self.ui.editors[SEARCH], "");
+            self.show_history();
+            self.ui.form.borrow_mut().review = Some(id);
+            if previous.1 {
+                self.ui.notice(&previous.0, true);
+            }
+        }
     }
 
     pub fn viewing_history(&self) -> bool {
@@ -224,7 +313,7 @@ impl SettingsWindow {
     }
 
     pub fn set_history(&mut self, rows: Vec<HistoryRow>, unavailable: bool) {
-        let reordered = {
+        let (reordered, missing) = {
             let mut form = self.ui.form.borrow_mut();
             form.history_loading = false;
             form.unavailable = unavailable;
@@ -238,25 +327,62 @@ impl SettingsWindow {
                 form.seeking = None;
             }
             form.history = rows;
-            reordered
+            form.rebuild();
+            (
+                reordered,
+                form.studio.is_some() && form.selected().is_none(),
+            )
         };
-        if reordered {
-            self.ui.clear_input(Control::is_row);
+        if missing {
+            self.ui.close_studio();
+            self.ui.notice("原文件已改变或不可用，请刷新录音库。", true);
         }
-        self.ui.update();
+        if reordered {
+            self.ui.after_listing_change();
+        } else {
+            self.ui.update();
+            self.ui.request_visible();
+        }
+        let review = self.ui.form.borrow_mut().review.take();
+        if let Some(id) = review
+            && self.viewing_history()
+            && self.ui.form.borrow().studio.is_none()
+        {
+            self.ui.open_studio(id);
+        }
     }
 
     pub fn set_duration(&self, index: usize, result: Result<Duration>) {
         if let Some(row) = self.ui.form.borrow_mut().history.get_mut(index) {
             row.duration = Some(result.map_err(|e| format!("{e:#}")));
         }
-        if self.ui.layout().visible(index) {
+        if self
+            .ui
+            .form
+            .borrow()
+            .list
+            .rows
+            .iter()
+            .position(|&i| i == index)
+            .is_some_and(|slot| self.ui.layout().visible(slot))
+        {
             self.ui.invalidate();
         }
     }
 
     pub fn set_progress(&self, id: &str, progress: Progress) {
         let mut form = self.ui.form.borrow_mut();
+        if let Some(s) = &mut form.studio
+            && s.id == id
+            && !progress.duration.is_zero()
+            && !matches!(
+                self.ui.pressed.get(),
+                Some(Control::Wave | Control::Handle(_))
+            )
+        {
+            s.cursor = (progress.position.as_secs_f32() / progress.duration.as_secs_f32())
+                .clamp(s.range.start, s.range.end);
+        }
         let position_only = match &mut form.preview {
             Some((active, current)) if active == id => {
                 let same_controls = !current.duration.is_zero()
@@ -289,21 +415,25 @@ impl SettingsWindow {
         let mut form = self.ui.form.borrow_mut();
         form.preview = None;
         form.seeking = None;
+        if let Some(s) = &mut form.studio {
+            s.cursor = s.range.start;
+        }
+        drop(form);
         self.ui.invalidate();
     }
 
     pub fn set_devices(&mut self, devices: Vec<Device>) {
-        let empty = devices.is_empty();
+        let mut f = self.ui.form.borrow_mut();
+        if f.settings.device_id.is_none()
+            && f.devices.iter().find(|d| d.is_default).map(|d| &d.id)
+                != devices.iter().find(|d| d.is_default).map(|d| &d.id)
         {
-            let mut f = self.ui.form.borrow_mut();
-            f.devices = devices;
-            f.loading = false;
+            f.meter.tested = false;
         }
-        if empty {
-            self.notice("未检测到可用的输入设备，请连接麦克风后刷新。");
-        } else {
-            self.ui.invalidate();
-        }
+        f.devices = devices;
+        f.loading = false;
+        drop(f);
+        self.ui.invalidate();
     }
 
     pub fn bound(&mut self, key: Option<Shortcut>) {
@@ -334,19 +464,23 @@ impl Drop for SettingsWindow {
 }
 
 const BIND_TIMER: usize = 1;
+const DEVICE_TIMER: usize = 2;
 
 impl Ui {
     fn populate(&self, settings: &Settings, startup: bool, history: Vec<HistoryRow>) {
         *self.form.borrow_mut() = Form {
             settings: settings.clone(),
             startup,
+            saved: Some((settings.clone(), startup)),
             history,
             loading: true,
             ..Form::default()
         };
+        self.form.borrow_mut().rebuild();
         self.clear_input(|_| true);
         native::set_text(self.editors[0], &settings.allowed_apps.join(", "));
         native::set_text(self.editors[1], &settings.folder.to_string_lossy());
+        native::set_text(self.editors[SEARCH], "");
         self.update();
     }
 
@@ -360,16 +494,25 @@ impl Ui {
     }
 
     fn hide(&self) {
+        self.form.borrow_mut().review = None;
         self.bind(false);
+        self.end_test();
         if self.form.borrow().page == Page::History {
             (self.callback)(Action::History(false));
         }
         (self.callback)(Action::Editing(false));
         self.finish_motion();
         unsafe {
+            KillTimer(self.hwnd, DEVICE_TIMER);
             ShowWindow(self.hwnd, SW_HIDE);
         }
         self.canvas.borrow_mut().take();
+    }
+
+    fn end_test(&self) {
+        if self.form.borrow().meter.state == Activity::Testing {
+            (self.callback)(Action::EndTest);
+        }
     }
 
     fn finish_motion(&self) {
@@ -457,6 +600,7 @@ impl Ui {
                     .checked_sub(1)
                     .and_then(|i| f.devices.get(i))
                     .map(|d| d.id.clone());
+                f.meter.tested = false;
             } else if let Some(days) = DAYS.get(index) {
                 f.settings.keep_days = *days;
             }
@@ -468,8 +612,10 @@ impl Ui {
         let (index, path, original) = {
             let form = self.form.borrow();
             let Some((index, row)) = form
-                .history
+                .list
+                .rows
                 .iter()
+                .map(|&i| &form.history[i])
                 .enumerate()
                 .find(|(_, row)| row.id == id)
             else {
@@ -492,14 +638,21 @@ impl Ui {
                     "另存一份…"
                 }
                 .to_owned(),
+                "编辑标题".to_owned(),
+                "剪辑与导出…".to_owned(),
             ];
             match native::menu(self, anchor, &actions, None)? {
                 Some(0) => (self.callback)(Action::Reveal(id)),
                 Some(1) => {
-                    if let Some(destination) = native::save_as(self.hwnd, &path)? {
+                    if let Some(destination) = native::save_as(self.hwnd, &path, false)? {
                         (self.callback)(Action::SaveCopy(id, destination));
                     }
                 }
+                Some(2) => {
+                    self.open_studio(id);
+                    self.edit_value(TITLE);
+                }
+                Some(3) => self.open_studio(id),
                 _ => {}
             }
         }
@@ -520,9 +673,30 @@ impl Ui {
 
     fn click(&self, control: Control) {
         use Control::*;
+        self.form.borrow_mut().review = None;
         let binding = self.form.borrow().binding;
         self.bind(false);
         self.notice("", false);
+        if !matches!(
+            control,
+            Test | StopTest | Minimize | Close | Cancel | StartRecording
+        ) {
+            self.end_test();
+        }
+        if self
+            .form
+            .borrow()
+            .studio
+            .as_ref()
+            .is_some_and(|s| s.editing.is_some())
+            && !matches!(
+                control,
+                ApplyValue | Edit(_) | Back | Nav(_) | Close | Minimize | CancelValue
+            )
+        {
+            self.notice("按 Enter 确认，或按 Esc 取消编辑。", true);
+            return;
+        }
         let changed = match control {
             Nav(page) => page != self.form.borrow().page,
             Codex(mode) => mode != self.form.borrow().settings.codex_mode(),
@@ -544,6 +718,7 @@ impl Ui {
         }
         match control {
             Nav(page) => {
+                self.close_studio();
                 if changed {
                     self.clear_input(|control| !matches!(control, Nav(_)));
                 }
@@ -563,6 +738,35 @@ impl Ui {
             },
             Close | Cancel => return self.hide(),
             Save => self.save(),
+            TogglePause => (self.callback)(Action::PauseHotkey(!self.form.borrow().paused)),
+            StopTest => self.end_test(),
+            ReturnToRecorder => return self.click(Nav(Page::Record)),
+            HotkeyPolicy => return self.click(Nav(Page::Delivery)),
+            Test | StartRecording => {
+                let f = self.form.borrow();
+                if control == Test && f.meter.state == Activity::Testing {
+                    (self.callback)(Action::EndTest);
+                } else if control == StartRecording && f.meter.state.capturing() {
+                    (self.callback)(Action::Finish);
+                } else if f.loading {
+                    drop(f);
+                    self.notice("正在读取输入设备，请稍候。", true);
+                } else if !f.input_ready() {
+                    drop(f);
+                    self.notice("麦克风不可用，请检查连接后刷新。", true);
+                } else if control == Test {
+                    (self.callback)(Action::Test(f.settings.device_id.clone()));
+                } else {
+                    (self.callback)(Action::Record(
+                        f.settings.device_id.clone(),
+                        f.settings.format,
+                    ));
+                }
+            }
+            CancelRecording => (self.callback)(Action::CancelRecording),
+            PauseRecording => (self.callback)(Action::PauseRecording),
+            CancelExport => (self.callback)(Action::CancelExport),
+            ReloadHistory => (self.callback)(Action::History(true)),
             Startup => {
                 let mut f = self.form.borrow_mut();
                 f.startup = !f.startup;
@@ -582,21 +786,42 @@ impl Ui {
             Device => (self.callback)(Action::Choose(Picker::Device)),
             Days => (self.callback)(Action::Choose(Picker::Days)),
             Browse => (self.callback)(Action::Choose(Picker::Folder)),
-            Edit(index) => unsafe {
-                SetFocus(self.editors[index]);
-            },
+            Edit(index) => self.focus_editor(index),
             OpenFolder => (self.callback)(Action::OpenFolder),
-            Play(index) | Copy(index) | More(index) => {
-                if let Some(row) = self.form.borrow().history.get(index) {
-                    let id = row.id.clone();
-                    (self.callback)(match control {
-                        Play(_) => Action::Play(id),
-                        More(_) => Action::Choose(Picker::Recording(id)),
-                        _ => Action::Copy(id),
+            Play(i) | Copy(i) | More(i) | Favorite(i) | Trim(i) | Details(i) => {
+                self.catalog_action(control, i)
+            }
+            Show(filter) => self.refilter(filter, native::text(self.editors[SEARCH])),
+            ClearSearch => self.clear_search(),
+            Back => self.close_studio(),
+            Rename => self.edit_value(TITLE),
+            SetTime(which) => self.edit_value(if which == Boundary::Start { START } else { END }),
+            ApplyValue => self.apply_value(),
+            CancelValue => self.cancel_rename(),
+            PlayRange => self.studio_play(),
+            ResetRange | Undo | Redo | TrimSilence | ZoomIn | ZoomOut | FitWave | Boost => {
+                self.studio_command(control)
+            }
+            ExportFormat(format) => {
+                if let Some(s) = &mut self.form.borrow_mut().studio {
+                    s.format = format;
+                }
+            }
+            StarSelection => {
+                if let Some(row) = self.form.borrow().selected() {
+                    (self.callback)(Action::Favorite(row.id.clone(), !row.favorite));
+                }
+            }
+            CopySelection | Export => {
+                if let Some(s) = self.form.borrow().studio.as_ref().filter(|s| s.ready()) {
+                    (self.callback)(if control == Export {
+                        Action::Choose(Picker::Export(s.id.clone()))
+                    } else {
+                        Action::CopySelection(s.selection())
                     });
                 }
             }
-            Scroll | Seek(_) => {}
+            Scroll | Seek(_) | Handle(_) | Wave | Pan | MeterArea => {}
         }
         self.update();
     }
@@ -642,6 +867,7 @@ impl Ui {
             self.focus.set(None);
         }
         self.update();
+        self.request_visible();
     }
 
     fn seek(&self, index: usize, x: f32, commit: bool) {
@@ -659,7 +885,9 @@ impl Ui {
         let fraction = ((x - bounds.x) / bounds.w).clamp(0., 1.);
         if commit {
             form.seeking = None;
-            (self.callback)(Action::Seek(form.history[index].id.clone(), fraction));
+            if let Some(row) = form.row(index) {
+                (self.callback)(Action::Seek(row.id.clone(), fraction));
+            }
         } else {
             form.seeking = Some(fraction);
         }
@@ -674,8 +902,47 @@ impl Ui {
             }
             return;
         }
+        if self.studio_key(vk) {
+            return;
+        }
+        let page = self.form.borrow().page;
+        if page == Page::History && self.form.borrow().studio.is_none() {
+            if self.list_key(vk) {
+                return;
+            }
+            if vk == VK_F && unsafe { GetKeyState(VK_CONTROL as i32) } < 0 {
+                self.focus_editor(SEARCH);
+                unsafe {
+                    SendMessageW(
+                        self.editors[SEARCH],
+                        windows_sys::Win32::UI::Controls::EM_SETSEL,
+                        0,
+                        -1,
+                    )
+                };
+                return;
+            }
+            if vk == VK_ESCAPE
+                && self.form.borrow().preview.is_none()
+                && !self.form.borrow().list.query.is_empty()
+            {
+                self.clear_search();
+                return;
+            }
+            if vk == VK_F2
+                && let Some(i) = self.focus.get().and_then(Control::row_index)
+            {
+                self.catalog_action(Control::Trim(i), i);
+                self.edit_value(TITLE);
+                return;
+            }
+        }
         let layout = self.layout();
         match vk {
+            VK_ESCAPE if self.form.borrow().meter.state == Activity::Testing => self.end_test(),
+            VK_ESCAPE if self.form.borrow().meter.state.capturing() => {
+                (self.callback)(Action::CancelRecording)
+            }
             VK_ESCAPE if self.form.borrow().preview.is_some() => (self.callback)(Action::Stop),
             VK_ESCAPE => self.hide(),
             VK_TAB => {
@@ -685,7 +952,14 @@ impl Ui {
                     .iter()
                     .map(|h| h.control)
                     .filter(|id| {
-                        !matches!(id, Control::Scroll | Control::Minimize | Control::Seek(_))
+                        !matches!(
+                            id,
+                            Control::Scroll
+                                | Control::Minimize
+                                | Control::Seek(_)
+                                | Control::Wave
+                                | Control::Details(_)
+                        )
                     })
                     .collect();
                 if order.is_empty() {
@@ -699,22 +973,24 @@ impl Ui {
                     None => 0,
                 };
                 let id = order[next];
-                unsafe {
-                    SetFocus(if let Control::Edit(index) = id {
-                        self.editors[index]
-                    } else {
-                        self.hwnd
-                    });
+                if let Control::Edit(index) = id {
+                    self.focus_editor(index);
+                } else {
+                    unsafe {
+                        SetFocus(self.hwnd);
+                    }
+                    self.focus.set(Some(id));
+                    self.invalidate();
                 }
-                self.focus.set(Some(id));
-                self.invalidate();
             }
             VK_SPACE | VK_RETURN => {
                 let focused = self
                     .focus
                     .get()
                     .filter(|id| self.hits.borrow().iter().any(|hit| hit.control == *id));
-                if let Some(id) = focused {
+                if let Some(Control::Play(i)) = self.focus.get() {
+                    self.catalog_action(Control::Play(i), i);
+                } else if let Some(id) = focused {
                     self.click(id);
                 } else if vk == VK_SPACE
                     && let Some((id, _)) = &self.form.borrow().preview

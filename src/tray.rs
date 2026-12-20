@@ -2,7 +2,11 @@ use std::{
     cell::{Cell, RefCell},
     io,
     ptr::{null, null_mut},
-    sync::mpsc::Sender,
+    sync::{
+        Arc, Weak,
+        atomic::{AtomicBool, Ordering},
+        mpsc::Sender,
+    },
 };
 
 use anyhow::{Context, Result, ensure};
@@ -36,10 +40,12 @@ pub enum Command {
     Error,
     Exit,
     History,
+    Hold,
+    Continue,
 }
 
 impl Command {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 13] = [
         Self::Settings,
         Self::Pause,
         Self::Resume,
@@ -51,6 +57,8 @@ impl Command {
         Self::Error,
         Self::Exit,
         Self::History,
+        Self::Hold,
+        Self::Continue,
     ];
     fn by_id(id: usize) -> Option<Self> {
         Self::ALL.iter().find(|c| **c as usize == id).copied()
@@ -58,7 +66,9 @@ impl Command {
     fn label(self) -> &'static str {
         match self {
             Self::Settings => "打开设置",
-            Self::History => "最近录音",
+            Self::History => "录音库",
+            Self::Hold => "暂停录音",
+            Self::Continue => "继续录音",
             Self::Pause => "暂停快捷键",
             Self::Resume => "恢复快捷键",
             Self::Finish => "结束录音",
@@ -75,9 +85,32 @@ impl Command {
 thread_local! {
     static EVENTS: RefCell<Option<Sender<Event>>> = const { RefCell::new(None) };
     static TASKBAR: Cell<u32> = const { Cell::new(0) };
+    static INTERRUPT: RefCell<Weak<AtomicBool>> = const { RefCell::new(Weak::new()) };
+}
+
+pub fn interrupt_on_lock(flag: &Arc<AtomicBool>) {
+    INTERRUPT.set(Arc::downgrade(flag));
+}
+
+#[cfg(test)]
+pub fn simulate_lock() {
+    unsafe {
+        window_proc(
+            null_mut(),
+            WM_WTSSESSION_CHANGE,
+            WTS_SESSION_LOCK as usize,
+            0,
+        );
+    }
 }
 
 fn emit(event: Event) {
+    // 拖动窗口时系统接管了消息循环，采集和投递不能等主循环恢复后再中断。
+    if matches!(event, Event::Interrupt | Event::Command(Command::Exit))
+        && let Some(flag) = INTERRUPT.with_borrow(Weak::upgrade)
+    {
+        flag.store(true, Ordering::Release);
+    }
     EVENTS.with_borrow(|queue| {
         if let Some(sender) = queue {
             let _ = sender.send(event);
@@ -380,6 +413,7 @@ impl Tray {
 
 impl Drop for Tray {
     fn drop(&mut self) {
+        INTERRUPT.set(Weak::new());
         EVENTS.set(None);
         unsafe {
             Shell_NotifyIconW(NIM_DELETE, &self.data);

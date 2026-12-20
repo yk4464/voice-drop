@@ -63,6 +63,42 @@ pub fn reveal(path: &Path) -> Result<()> {
     }
 }
 
+struct Ole;
+
+impl Ole {
+    fn init() -> Result<Self> {
+        unsafe { windows::Win32::System::Ole::OleInitialize(None)? };
+        Ok(Self)
+    }
+}
+
+impl Drop for Ole {
+    fn drop(&mut self) {
+        unsafe { windows::Win32::System::Ole::OleUninitialize() }
+    }
+}
+
+fn shell_file(path: &Path) -> Result<windows::Win32::System::Com::IDataObject> {
+    use windows::Win32::UI::Shell::{BHID_DataObject, IShellItem, SHCreateItemFromParsingName};
+    unsafe {
+        let item: IShellItem =
+            SHCreateItemFromParsingName(&windows::core::HSTRING::from(path), None)?;
+        Ok(item.BindToHandler(None, &BHID_DataObject)?)
+    }
+}
+
+pub fn drag(path: &Path) -> Result<()> {
+    use windows::Win32::{System::Ole::DROPEFFECT_COPY, UI::Shell::SHDoDragDrop};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+    let _ole = Ole::init()?;
+    let data = shell_file(path)?;
+    // 拖动请求由窗口线程排队，启动系统拖放前先排除已松开的点击。只提供复制效果。
+    if unsafe { GetAsyncKeyState(VK_LBUTTON as i32) } < 0 {
+        unsafe { SHDoDragDrop(None, &data, None, DROPEFFECT_COPY)? };
+    }
+    Ok(())
+}
+
 pub fn expand_folder(path: &Path) -> Result<PathBuf> {
     let name = path.to_str().context("录音目录无效。")?.trim();
     ensure!(!name.contains('\0'), "录音目录无效。");
@@ -226,6 +262,44 @@ impl Instance {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_file_drag_contains_a_single_local_path_without_using_the_clipboard() -> Result<()> {
+        use windows::Win32::{
+            System::{
+                Com::{DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL},
+                Ole::{CF_HDROP, ReleaseStgMedium},
+            },
+            UI::Shell::{DragQueryFileW, HDROP},
+        };
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("示例 片段.ogg");
+        std::fs::write(&path, b"test")?;
+        let _ole = Ole::init()?;
+        let data = shell_file(&path)?;
+        let format = FORMATETC {
+            cfFormat: CF_HDROP.0,
+            dwAspect: DVASPECT_CONTENT.0,
+            lindex: -1,
+            tymed: TYMED_HGLOBAL.0 as u32,
+            ..Default::default()
+        };
+        let mut buf = vec![0; 32768];
+        let (count, units) = unsafe {
+            let mut medium = data.GetData(&format)?;
+            let hdrop = HDROP(medium.u.hGlobal.0);
+            let count = DragQueryFileW(hdrop, u32::MAX, None);
+            let units = DragQueryFileW(hdrop, 0, Some(&mut buf));
+            ReleaseStgMedium(&mut medium);
+            (count, units)
+        };
+        assert_eq!(count, 1);
+        assert_eq!(
+            path,
+            PathBuf::from(OsString::from_wide(&buf[..units as usize]))
+        );
+        Ok(())
+    }
 
     #[test]
     fn folder_expands_before_absolute_path_check() -> Result<()> {
