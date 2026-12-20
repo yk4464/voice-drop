@@ -1,0 +1,177 @@
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail, ensure};
+use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
+use windows::Win32::Foundation::{ERROR_NOT_FOUND, WAIT_FAILED};
+use windows::Win32::Media::Audio::*;
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree, STGM_READ,
+};
+use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+use windows::core::{HRESULT, HSTRING, Interface, Owned};
+
+use super::{Apartment, wave};
+
+#[derive(Clone, Debug)]
+pub struct Device {
+    pub id: String,
+    pub name: String,
+    pub is_default: bool,
+}
+
+fn enumerator() -> windows::core::Result<IMMDeviceEnumerator> {
+    unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER) }
+}
+
+fn endpoint_id(device: &IMMDevice) -> Result<String> {
+    unsafe {
+        let id = device.GetId()?;
+        let text = id.to_string();
+        CoTaskMemFree(Some(id.0.cast()));
+        Ok(text?)
+    }
+}
+
+pub fn devices() -> Result<Vec<Device>> {
+    let _apartment = Apartment::enter()?;
+    let enumerator = enumerator()?;
+    unsafe {
+        let endpoints = enumerator.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE)?;
+        let default = match enumerator.GetDefaultAudioEndpoint(eCapture, eConsole) {
+            Ok(device) => Some(endpoint_id(&device)?),
+            Err(e) if e.code() == HRESULT::from_win32(ERROR_NOT_FOUND.0) => None,
+            Err(e) => return Err(e.into()),
+        };
+        let mut devices = Vec::new();
+        for index in 0..endpoints.GetCount()? {
+            let device = endpoints.Item(index)?;
+            let id = endpoint_id(&device)?;
+            let properties = device.OpenPropertyStore(STGM_READ)?;
+            let name = properties.GetValue(&PKEY_Device_FriendlyName)?.to_string();
+            devices.push(Device {
+                is_default: default.as_ref() == Some(&id),
+                name: if name.is_empty() { id.clone() } else { name },
+                id,
+            });
+        }
+        Ok(devices)
+    }
+}
+
+fn open_device(id: Option<&str>) -> Result<IMMDevice> {
+    let enumerator = enumerator()?;
+    unsafe {
+        let device = match id.filter(|s| !s.trim().is_empty()) {
+            Some(id) => enumerator.GetDevice(&HSTRING::from(id)),
+            None => enumerator.GetDefaultAudioEndpoint(eCapture, eConsole),
+        }
+        .context("找不到麦克风，请检查设备是否已连接。")?;
+        ensure!(
+            device.cast::<IMMEndpoint>()?.GetDataFlow()? == eCapture,
+            "所选设备不是录音设备。"
+        );
+        Ok(device)
+    }
+}
+
+pub fn record(
+    device_id: Option<&str>,
+    source: &Path,
+    stop: &AtomicBool,
+    mut on_level: impl FnMut(f32),
+) -> Result<Duration> {
+    if stop.load(Ordering::Acquire) {
+        return Ok(Duration::ZERO);
+    }
+    let _apartment = Apartment::enter()?;
+    let device = open_device(device_id)?;
+    let ready = unsafe { Owned::new(CreateEventW(None, false, false, None)?) };
+    let client: IAudioClient = unsafe { device.Activate(CLSCTX_INPROC_SERVER, None)? };
+    let flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK
+        | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
+        | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+    unsafe {
+        client
+            .Initialize(
+                AUDCLNT_SHAREMODE_SHARED,
+                flags,
+                1_000_000,
+                0,
+                &wave::FORMAT,
+                None,
+            )
+            .context("无法初始化麦克风，请检查设备和录音权限。")?;
+        client.SetEventHandle(*ready)?;
+    }
+    let capture: IAudioCaptureClient = unsafe { client.GetService()? };
+    let mut pcm = vec![0; unsafe { client.GetBufferSize()? } as usize * 2];
+    if stop.load(Ordering::Acquire) {
+        return Ok(Duration::ZERO);
+    }
+    let mut writer = wave::Writer::create(source)?;
+    unsafe { client.Start()? };
+    let streaming = (|| -> Result<()> {
+        let mut last = Instant::now();
+        while !stop.load(Ordering::Acquire) {
+            // 设备拔出时可能不再触发事件，超时后仍检查缓冲区和停止标志。
+            if unsafe { WaitForSingleObject(*ready, 30) } == WAIT_FAILED {
+                return Err(std::io::Error::last_os_error().into());
+            }
+            if let Some(peak) = drain(&capture, &mut pcm, &mut writer, Some(stop))? {
+                last = Instant::now();
+                on_level(peak);
+            } else if last.elapsed() > Duration::from_secs(5) {
+                bail!("录音设备已连续 5 秒未返回音频数据。");
+            }
+        }
+        Ok(())
+    })();
+    let stopped = unsafe { client.Stop() };
+    let tail = streaming.and_then(|()| {
+        stopped?;
+        drain(&capture, &mut pcm, &mut writer, None)
+    });
+    // 即使采集被中断也回填实际长度，允许后续重试。
+    let duration = writer.finish()?;
+    if let Some(peak) = tail? {
+        on_level(peak);
+    }
+    Ok(duration)
+}
+
+fn drain(
+    capture: &IAudioCaptureClient,
+    pcm: &mut [u8],
+    writer: &mut wave::Writer,
+    stop: Option<&AtomicBool>,
+) -> Result<Option<f32>> {
+    let mut peak = None;
+    while !stop.is_some_and(|s| s.load(Ordering::Acquire))
+        && unsafe { capture.GetNextPacketSize()? } > 0
+    {
+        let mut data = std::ptr::null_mut();
+        let mut frames = 0;
+        let mut flags = 0;
+        unsafe { capture.GetBuffer(&mut data, &mut frames, &mut flags, None, None)? };
+        if frames == 0 {
+            break;
+        }
+        // WASAPI 的缓冲区仅在两次调用之间有效，在同一线程上先释放再做磁盘 I/O。
+        let len = frames as usize * 2;
+        let silent = flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0;
+        let valid = len <= pcm.len() && (silent || !data.is_null());
+        if valid {
+            if silent {
+                pcm[..len].fill(0);
+            } else {
+                unsafe { std::ptr::copy_nonoverlapping(data, pcm.as_mut_ptr(), len) };
+            }
+        }
+        unsafe { capture.ReleaseBuffer(frames)? };
+        ensure!(valid, "录音设备返回了无效的音频缓冲区。");
+        peak = Some(writer.append(&pcm[..len])?.max(peak.unwrap_or(0.0)));
+    }
+    Ok(peak)
+}

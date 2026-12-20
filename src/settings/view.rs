@@ -1,0 +1,653 @@
+use super::{Form, canvas::*};
+use crate::model::{AudioFormat, TalkMode};
+
+pub(super) const DAYS: [u32; 7] = [1, 3, 7, 14, 30, 90, 0];
+pub(super) const TOP: f32 = 82.;
+const LEFT: f32 = 208.;
+const FOOT: f32 = 76.;
+const BG: u32 = 0x242426;
+const EDGE: u32 = 0x343436;
+const WELL: u32 = 0x171719;
+const INK: u32 = 0xf5f5f5;
+const SUB: u32 = 0xb0b0b4;
+const ACCENT: u32 = 0xff8067;
+const WARN: u32 = 0xffce8c;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Page {
+    #[default]
+    Record,
+    Delivery,
+    History,
+}
+
+impl Page {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Record => "录音设置",
+            Self::Delivery => "发送与存储",
+            Self::History => "最近录音",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Control {
+    Nav(Page),
+    Close,
+    Cancel,
+    Minimize,
+    Startup,
+    Bind,
+    Mode(TalkMode),
+    Refresh,
+    Device,
+    Format(AudioFormat),
+    AutoSend,
+    Restricted(bool),
+    Edit(usize),
+    Browse,
+    Days,
+    Copy(usize),
+    OpenFolder,
+    Save,
+    Scroll,
+}
+use Control::*;
+
+pub(super) struct Hit {
+    pub control: Control,
+    pub area: Rect,
+    pub hint: String,
+}
+
+pub(super) fn day_label(days: u32) -> String {
+    if days == 0 {
+        "不自动清理".to_owned()
+    } else {
+        format!("{days} 天")
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Layout {
+    pub width: f32,
+    pub height: f32,
+    pub page: Rect,
+    pub limit: f32,
+    pub offset: f32,
+    pub editors: [Option<Rect>; 2],
+}
+
+impl Layout {
+    pub fn new(width: f32, height: f32, f: &Form) -> Self {
+        let page = rect(LEFT, TOP, width - LEFT - 28., (height - TOP - FOOT).max(1.));
+        let extra = if f.settings.restricted { 52. } else { 0. };
+        let content = match f.page {
+            Page::Record => 364.,
+            Page::Delivery => 308. + extra,
+            Page::History => f.history.len() as f32 * 74.,
+        };
+        let limit = (content - page.h).max(0.);
+        let offset = f.scroll.clamp(0., limit);
+        let mut editors = [None, None];
+        if f.page == Page::Delivery {
+            if f.settings.restricted {
+                editors[0] = Some(rect(229., TOP + 126. - offset, page.w - 42., 38.));
+            }
+            editors[1] = Some(rect(229., TOP + 184. + extra - offset, page.w - 109., 38.));
+        }
+        Self {
+            width,
+            height,
+            page,
+            limit,
+            offset,
+            editors,
+        }
+    }
+
+    pub fn thumb(self) -> Rect {
+        let h = self.page.h;
+        let len = (h * h / (self.limit + h)).max(24.);
+        let top = TOP + (h - len) * self.offset / self.limit.max(1.);
+        rect(self.width - 13., top, 6., len)
+    }
+}
+
+pub(super) struct View<'a> {
+    pub c: &'a Canvas,
+    pub form: &'a Form,
+    pub layout: Layout,
+    pub hover: Option<Control>,
+    pub pressed: Option<Control>,
+    pub focus: Option<Control>,
+    pub hits: Vec<Hit>,
+}
+
+impl View<'_> {
+    fn item(&mut self, control: Control, mut area: Rect, hint: impl Into<String>) {
+        if !matches!(
+            control,
+            Nav(_) | Minimize | Close | Cancel | Save | Startup | OpenFolder
+        ) {
+            let bottom = (area.y + area.h).min(self.layout.height - FOOT);
+            area.y = area.y.max(TOP);
+            area.h = bottom - area.y;
+        }
+        if area.h > 0. {
+            self.hits.push(Hit {
+                control,
+                area,
+                hint: hint.into(),
+            });
+        }
+    }
+
+    fn line(&self, y: f32) {
+        self.c
+            .fill(rect(229., y, self.layout.page.w - 42., 1.), 0., EDGE);
+    }
+
+    fn label(&self, y: f32, icon: &str, title: &str) {
+        match icon {
+            "wave" => {
+                for (i, h) in [4., 9., 15., 8., 4.].into_iter().enumerate() {
+                    self.c
+                        .fill(rect(229.5 + i as f32 * 4., y - h / 2., 1.4, h), 0.7, SUB);
+                }
+            }
+            "folder" => {
+                self.c.fill(rect(230., y - 6.5, 8., 7.), 2., SUB);
+                self.c.panel(rect(230., y - 4., 16.5, 11.), 2., BG, SUB);
+                self.c.fill(rect(231., y - 5.5, 6., 5.), 1., BG);
+            }
+            _ => self
+                .c
+                .text(rect(228., y - 14., 20., 28.), icon, Font::Icon, SUB),
+        }
+        self.c.text(
+            rect(258., y - 14., self.layout.width - 319., 28.),
+            title,
+            Font::Body,
+            INK,
+        );
+    }
+
+    fn border(&self, id: Control) -> u32 {
+        if self.focus == Some(id) {
+            ACCENT
+        } else if self.hover == Some(id) {
+            0xb6b5bb
+        } else {
+            0x46464b
+        }
+    }
+
+    fn button(&mut self, id: Control, r: Rect, label: &str, hint: impl Into<String>, warn: bool) {
+        self.item(id, r, hint);
+        let (bg, fg, font) = if id == Save {
+            (
+                if self.pressed == Some(id) {
+                    0xe36b55
+                } else {
+                    ACCENT
+                },
+                0x291611,
+                Font::Primary,
+            )
+        } else {
+            (
+                if self.pressed == Some(id) {
+                    0x29292d
+                } else {
+                    0x353539
+                },
+                if warn { WARN } else { INK },
+                Font::Button,
+            )
+        };
+        let edge = if id == Save && self.focus != Some(id) && self.hover != Some(id) {
+            bg
+        } else if id == Save {
+            INK
+        } else {
+            self.border(id)
+        };
+        self.c.panel(r, 9., bg, edge);
+        self.c.text(r, label, font, fg);
+    }
+
+    fn tool(&mut self, id: Control, r: Rect, glyph: &str, hint: &str) {
+        self.item(id, r, hint);
+        let selected = self.hover == Some(id) || self.focus == Some(id);
+        if selected {
+            self.c.fill(r, 8., 0x343437);
+        }
+        self.c
+            .text(r, glyph, Font::Tool, if selected { INK } else { SUB });
+    }
+
+    fn switch(&mut self, id: Control, r: Rect, value: f32, hint: &str) {
+        self.item(id, r, hint);
+        let bg = if value > 0.5 { ACCENT } else { 0x54545b };
+        if self.focus == Some(id) || self.hover == Some(id) {
+            self.c.fill(r.inset(-1.), 13., SUB);
+        }
+        self.c.fill(r, 12., bg);
+        self.c.fill(
+            rect(r.x + 3. + 18. * value, r.y + 3., 18., 18.),
+            9.,
+            0xffffff,
+        );
+    }
+
+    fn segment(&mut self, center: f32, selected: Control, options: &[(Control, &str, &str)]) {
+        let x = self.layout.width - 291.;
+        self.c.fill(rect(x, center - 20., 242., 40.), 11., WELL);
+        let w = 236. / options.len() as f32;
+        for (i, &(id, label, hint)) in options.iter().enumerate() {
+            let r = rect(x + 3. + w * i as f32, center - 17., w, 34.);
+            self.item(id, r, hint);
+            let (bg, fg, font) = if selected == id {
+                (0x3f3f44, INK, Font::Primary)
+            } else if self.hover == Some(id) {
+                (0x303034, INK, Font::Button)
+            } else {
+                (WELL, SUB, Font::Button)
+            };
+            if self.focus == Some(id) {
+                self.c.panel(r, 7., bg, ACCENT);
+            } else {
+                self.c.fill(r, 7., bg);
+            }
+            self.c.text(r, label, font, fg);
+        }
+    }
+
+    fn picker(&mut self, id: Control, r: Rect, label: &str, hint: &str) {
+        self.item(id, r, hint);
+        self.c.panel(r, 9., WELL, self.border(id));
+        self.c.text(
+            rect(r.x + 12., r.y, r.w - 47., r.h),
+            label,
+            Font::Small,
+            INK,
+        );
+        self.c.text(
+            rect(r.x + r.w - 31., r.y, 22., r.h),
+            "\u{e70d}",
+            Font::Tool,
+            SUB,
+        );
+    }
+
+    fn record(&mut self) {
+        let f = self.form;
+        let s = &f.settings;
+        let y = TOP - self.layout.offset;
+        let w = self.layout.page.w;
+        self.c.panel(rect(LEFT, y, w, 153.), 15., BG, EDGE);
+        let hint = if f.binding {
+            "支持组合键和鼠标侧键，按 Esc 取消。"
+        } else if s.hotkey.affects_typing() {
+            "此键会影响输入，建议限定生效范围。"
+        } else {
+            ""
+        };
+        self.label(
+            y + if hint.is_empty() { 39. } else { 27. },
+            "\u{e765}",
+            "录音快捷键",
+        );
+        self.c.text(
+            rect(229., y + 40., w - 150., 24.),
+            hint,
+            Font::Status,
+            if f.binding { ACCENT } else { WARN },
+        );
+        let name = if f.binding {
+            "请按键…".to_owned()
+        } else {
+            s.hotkey.display_name()
+        };
+        let cap_width = (name
+            .chars()
+            .map(|c| if c.is_ascii() { 8. } else { 15. })
+            .sum::<f32>()
+            + 56.)
+            .clamp(104., 202.);
+        let cap = rect(LEFT + w - 21. - cap_width, y + 19., cap_width, 39.);
+        self.item(
+            Bind,
+            cap,
+            format!("{name} · 点击后按下新的快捷键，按 Esc 取消"),
+        );
+        self.c
+            .fill(rect(cap.x, cap.y + 3., cap.w, cap.h), 10., 0x161619);
+        self.c.panel(
+            cap,
+            9.,
+            if self.hover == Some(Bind) {
+                0x45454a
+            } else {
+                0x37373b
+            },
+            if f.binding { ACCENT } else { self.border(Bind) },
+        );
+        self.c.text(
+            rect(cap.x + 8., cap.y, cap.w - 43., cap.h),
+            &name,
+            Font::Primary,
+            INK,
+        );
+        self.c.text(
+            rect(cap.x + cap.w - 36., cap.y, 24., cap.h),
+            "\u{e70f}",
+            Font::Tool,
+            SUB,
+        );
+        self.line(y + 77.);
+        self.label(y + 115., "wave", "录音方式");
+        self.segment(
+            y + 115.,
+            Mode(s.mode),
+            &[
+                (
+                    Mode(TalkMode::Hold),
+                    "按住说话",
+                    "松开快捷键结束，按 Esc 取消。鼠标靠近录音条可取消或完成。",
+                ),
+                (
+                    Mode(TalkMode::Toggle),
+                    "单击切换",
+                    "再按一次结束，按 Esc 取消。鼠标靠近录音条可取消或完成。",
+                ),
+            ],
+        );
+        self.c.panel(rect(LEFT, y + 170., w, 184.), 15., BG, EDGE);
+        self.label(y + 199., "\u{e720}", "麦克风");
+        self.tool(
+            Refresh,
+            rect(LEFT + w - 51., y + 185., 30., 28.),
+            "\u{e72c}",
+            "刷新输入设备",
+        );
+        let label = f.device_label();
+        self.picker(Device, rect(229., y + 221., w - 42., 40.), &label, &label);
+        self.line(y + 279.);
+        self.label(y + 317., "\u{e8d6}", "音频格式");
+        self.segment(
+            y + 317.,
+            Format(s.format),
+            &[
+                (
+                    Format(AudioFormat::M4a),
+                    "M4A",
+                    "AAC，48 kHz，96 kbps，约 720 KB / 分钟",
+                ),
+                (
+                    Format(AudioFormat::Ogg),
+                    "Opus",
+                    "Ogg Opus（.ogg），单声道语音，24 kbps 可变码率，约 180 KB / 分钟",
+                ),
+                (
+                    Format(AudioFormat::Mp3),
+                    "MP3",
+                    "48 kHz，128 kbps，约 960 KB / 分钟",
+                ),
+                (
+                    Format(AudioFormat::Wav),
+                    "WAV",
+                    "无损 PCM，48 kHz，16 位，约 5.8 MB / 分钟",
+                ),
+            ],
+        );
+    }
+
+    fn delivery(&mut self) {
+        let f = self.form;
+        let s = &f.settings;
+        let y = TOP - self.layout.offset;
+        let w = self.layout.page.w;
+        let right = LEFT + w - 21.;
+        let extra = if s.restricted { 52. } else { 0. };
+        self.c.panel(rect(LEFT, y, w, 127. + extra), 15., BG, EDGE);
+        self.label(y + 31., "\u{e724}", "在 Codex 空白草稿中自动发送");
+        self.switch(
+            AutoSend,
+            rect(right - 42., y + 19., 42., 24.),
+            f.value(AutoSend),
+            "确认录音已附加后发送。关闭时只附加，不发送。",
+        );
+        self.line(y + 61.);
+        self.label(y + 94., "\u{e81d}", "快捷键范围");
+        self.segment(
+            y + 94.,
+            Restricted(s.restricted),
+            &[
+                (
+                    Restricted(false),
+                    "全局",
+                    "在 Codex 输入框中自动附加，其他应用只复制录音文件",
+                ),
+                (
+                    Restricted(true),
+                    "指定应用",
+                    "多个程序名用逗号分隔，例如 Codex, notepad.exe",
+                ),
+            ],
+        );
+        let y = y + extra;
+        self.c.panel(rect(LEFT, y + 143., w, 165.), 15., BG, EDGE);
+        self.label(y + 166., "folder", "录音文件夹");
+        for (index, field) in self.layout.editors.iter().enumerate() {
+            if let Some(r) = *field {
+                self.c.panel(r, 8., WELL, self.border(Edit(index)));
+            }
+        }
+        if let Some(r) = self.layout.editors[0] {
+            self.item(Edit(0), r, "多个程序名用逗号分隔，例如 Codex, notepad.exe");
+        }
+        if let Some(r) = self.layout.editors[1] {
+            self.item(Edit(1), r, "录音文件夹");
+        }
+        self.button(
+            Browse,
+            rect(right - 59., y + 184., 59., 38.),
+            "浏览",
+            "选择录音保存位置",
+            false,
+        );
+        self.line(y + 236.);
+        self.label(y + 271., "\u{e823}", "保留时间");
+        self.picker(
+            Days,
+            rect(right - 148., y + 252., 148., 38.),
+            &day_label(s.keep_days),
+            "待重试或剪贴板仍在使用的录音会保留",
+        );
+    }
+
+    fn history(&mut self) {
+        let page = self.layout.page;
+        if self.form.history.is_empty() {
+            let center = page.y + page.h.min(294.) / 2.;
+            for (i, h) in [10., 22., 30., 18., 36., 25., 12.].iter().enumerate() {
+                self.c.fill(
+                    rect(
+                        LEFT + page.w / 2. - 19. + i as f32 * 6.,
+                        center - 17. - h / 2.,
+                        3.,
+                        *h,
+                    ),
+                    1.5,
+                    ACCENT,
+                );
+            }
+            self.c.text(
+                rect(LEFT, center + 10., page.w, 24.),
+                "还没有录音",
+                Font::Button,
+                SUB,
+            );
+            return;
+        }
+        for (i, row) in self.form.history.iter().enumerate() {
+            let y = TOP + i as f32 * 74. - self.layout.offset;
+            if y + 66. <= TOP || y >= TOP + page.h {
+                continue;
+            }
+            self.c.panel(rect(LEFT, y, page.w, 66.), 15., BG, EDGE);
+            self.c
+                .text(rect(229., y, 125., 66.), &row.label, Font::Body, INK);
+            let ext = row
+                .path
+                .extension()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_ascii_uppercase();
+            self.c.text(rect(354., y, 84., 66.), &ext, Font::Small, SUB);
+            self.button(
+                Copy(i),
+                rect(LEFT + page.w - 113., y + 14., 92., 38.),
+                if row.pending {
+                    "重试复制"
+                } else {
+                    "复制文件"
+                },
+                row.path.to_string_lossy(),
+                row.pending,
+            );
+        }
+    }
+
+    pub fn draw(mut self) -> Vec<Hit> {
+        let f = self.form;
+        let w = self.layout.width;
+        let h = self.layout.height;
+        let c = self.c;
+        c.fill(rect(0., 0., 180., h), 0., 0x131315);
+        c.fill(rect(179., 0., 1., h), 0., 0x28282a);
+        c.text(rect(62., 0., 116., 78.), "VoiceDrop", Font::Brand, INK);
+        c.fill(
+            rect(13., TOP + 48. * f.value(Nav(f.page)), 154., 42.),
+            10.,
+            0x402a27,
+        );
+        for (index, (id, glyph)) in [
+            (Page::Record, "\u{e720}"),
+            (Page::Delivery, "\u{e724}"),
+            (Page::History, "\u{e81c}"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let r = rect(13., TOP + 48. * index as f32, 154., 42.);
+            self.item(Nav(*id), r, "");
+            let active = f.page == *id;
+            if !active && self.hover == Some(Nav(*id)) {
+                c.fill(r, 10., BG);
+            }
+            if self.focus == Some(Nav(*id)) {
+                c.fill(rect(19., r.y + 13., 2., 16.), 1., ACCENT);
+            }
+            let color = if active { 0xff9a82 } else { 0xb6b6ba };
+            c.text(rect(25., r.y, 19., r.h), glyph, Font::Icon, color);
+            c.text(
+                rect(56., r.y, 109., r.h),
+                id.title(),
+                if active { Font::Selected } else { Font::Body },
+                color,
+            );
+        }
+        c.text(
+            rect(22., h - FOOT, 90., FOOT),
+            "开机自启",
+            Font::Small,
+            0xd5d4d8,
+        );
+        self.switch(
+            Startup,
+            rect(116., h - 50., 42., 24.),
+            f.value(Startup),
+            "登录 Windows 时在后台启动",
+        );
+        c.text(
+            rect(LEFT, 0., w - LEFT - 100., TOP),
+            f.page.title(),
+            Font::Heading,
+            INK,
+        );
+        self.tool(Minimize, rect(w - 81., 12., 35., 35.), "\u{e921}", "最小化");
+        self.tool(
+            Close,
+            rect(w - 46., 12., 35., 35.),
+            "\u{e8bb}",
+            "关闭设置，保留托盘运行",
+        );
+        c.clip(self.layout.page);
+        match f.page {
+            Page::Record => self.record(),
+            Page::Delivery => self.delivery(),
+            Page::History => self.history(),
+        }
+        c.unclip();
+        if self.layout.limit > 0. {
+            let r = self.layout.thumb();
+            self.item(Scroll, r.inset(-4.), "");
+            c.fill(
+                r,
+                3.,
+                if self.hover == Some(Scroll) {
+                    SUB
+                } else {
+                    0x515156
+                },
+            );
+        }
+        c.fill(rect(LEFT, h - FOOT, self.layout.page.w, 1.), 0., EDGE);
+        if f.page == Page::History {
+            self.button(
+                OpenFolder,
+                rect(LEFT, h - 57., 102., 38.),
+                "打开文件夹",
+                "打开录音文件夹",
+                false,
+            );
+        }
+        self.button(
+            Cancel,
+            rect(w - 207., h - 57., 70., 38.),
+            "取消",
+            "不保存，关闭设置",
+            false,
+        );
+        self.button(
+            Save,
+            rect(w - 127., h - 57., 99., 38.),
+            "保存设置",
+            "",
+            false,
+        );
+        let status_x = if f.page == Page::History { 322. } else { LEFT };
+        let (text, color) = if !f.message.is_empty() {
+            (f.message.as_str(), if f.warning { WARN } else { ACCENT })
+        } else {
+            (
+                self.hits
+                    .iter()
+                    .find(|hit| Some(hit.control) == self.hover)
+                    .map_or("", |h| &h.hint),
+                SUB,
+            )
+        };
+        c.text(
+            rect(status_x, h - 68., w - 219. - status_x, 60.),
+            text,
+            Font::Status,
+            color,
+        );
+        self.hits
+    }
+}

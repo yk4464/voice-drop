@@ -1,0 +1,243 @@
+use std::collections::HashSet;
+use std::fs::{self, File};
+use std::os::windows::fs::OpenOptionsExt;
+use std::path::Path;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+
+use anyhow::Result;
+use ogg::reading::PacketReader;
+use opus::{Channels, Decoder};
+use windows::Media::MediaProperties::{
+    AudioEncodingProperties, AudioEncodingQuality, MediaEncodingProfile, MediaEncodingSubtypes,
+};
+use windows::Media::Transcoding::MediaTranscoder;
+use windows::Storage::StorageFile;
+use windows::core::HSTRING;
+
+use super::{Apartment, RATE, devices, encode, record, wave};
+use crate::model::AudioFormat;
+
+const SECOND: usize = RATE as usize;
+const SAMPLES: usize = SECOND * 2 + 7_333;
+
+fn tone(count: usize) -> Vec<u8> {
+    (0..count)
+        .flat_map(|i| {
+            let phase = std::f64::consts::TAU * 997.0 * i as f64 / f64::from(RATE);
+            ((16_384.0 * phase.sin()) as i16).to_le_bytes()
+        })
+        .collect()
+}
+
+#[test]
+fn enumerate_only_and_cancel_before_start() -> Result<()> {
+    let inputs = devices()?;
+    assert!(inputs.iter().filter(|d| d.is_default).count() <= 1);
+    let mut ids = HashSet::new();
+    for input in inputs {
+        assert!(!input.id.trim().is_empty() && !input.name.trim().is_empty());
+        assert!(ids.insert(input.id));
+    }
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("取消.wav");
+    assert_eq!(
+        record(None, &path, &AtomicBool::new(true), |_| panic!())?,
+        Duration::ZERO
+    );
+    assert!(!path.exists());
+    Ok(())
+}
+
+#[test]
+fn periodic_header_and_peak() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("录音.wav");
+    let mut writer = wave::Writer::create(&path)?;
+    assert_eq!(writer.append(&tone(SECOND))?, 0.5);
+    let snapshot = fs::read(&path)?;
+    assert_eq!(u32::from_le_bytes(snapshot[40..44].try_into()?), RATE * 2);
+    assert_eq!(writer.append(&[0; 4])?, 0.0);
+    assert_eq!(writer.append(&[0, 128, 255, 127])?, 1.0);
+    assert_eq!(
+        writer.finish()?,
+        Duration::from_secs_f64(1.0 + 4.0 / f64::from(RATE))
+    );
+    assert_eq!(
+        wave::Wave::read(&mut File::open(path)?)?.bytes,
+        RATE * 2 + 8
+    );
+    Ok(())
+}
+
+fn decode_opus(path: &Path, samples: usize) -> Result<Vec<i16>> {
+    let mut reader = PacketReader::new(File::open(path)?);
+    let header = reader.read_packet()?.unwrap().data;
+    assert!(header.starts_with(b"OpusHead\x01\x01"));
+    let delay = usize::from(u16::from_le_bytes(header[10..12].try_into()?));
+    assert!(delay > 0);
+    assert_eq!(u32::from_le_bytes(header[12..16].try_into()?), RATE);
+    assert!(reader.read_packet()?.unwrap().data.starts_with(b"OpusTags"));
+    let mut decoder = Decoder::new(RATE, Channels::Mono)?;
+    let mut pcm = Vec::new();
+    let mut last = None;
+    while let Some(packet) = reader.read_packet()? {
+        assert!(last.is_none() && !packet.data.is_empty());
+        if packet.last_in_stream() {
+            last = Some(packet.absgp_page() as usize);
+        }
+        let mut frame = [0; 960];
+        let len = decoder.decode(&packet.data, &mut frame, false)?;
+        pcm.extend(&frame[..len]);
+    }
+    assert_eq!(last, Some(samples + delay));
+    assert!((samples + delay..samples + delay + 960).contains(&pcm.len()));
+    Ok(pcm[delay..samples + delay].to_vec())
+}
+
+fn decode_windows(path: &Path, format: AudioFormat) -> Result<Vec<i16>> {
+    let _apartment = Apartment::enter()?;
+    let input = StorageFile::GetFileFromPathAsync(&HSTRING::from(path))?.join()?;
+    let props = MediaEncodingProfile::CreateFromFileAsync(&input)?
+        .join()?
+        .Audio()?;
+    let (subtype, bitrate) = if format == AudioFormat::M4a {
+        (MediaEncodingSubtypes::Aac()?, 96_000)
+    } else {
+        (MediaEncodingSubtypes::Mp3()?, 128_000)
+    };
+    assert!(
+        props
+            .Subtype()?
+            .to_string()
+            .eq_ignore_ascii_case(&subtype.to_string())
+    );
+    assert!(props.Bitrate()?.abs_diff(bitrate) < bitrate / 10);
+    assert_eq!(props.SampleRate()?, RATE);
+    assert_eq!(props.ChannelCount()?, 1);
+    let decoded = path.with_extension("decoded.wav");
+    File::create(&decoded)?;
+    let output = StorageFile::GetFileFromPathAsync(&HSTRING::from(decoded.as_path()))?.join()?;
+    let profile = MediaEncodingProfile::CreateWav(AudioEncodingQuality::High)?;
+    profile.SetAudio(&AudioEncodingProperties::CreatePcm(RATE, 1, 16)?)?;
+    let prepared = MediaTranscoder::new()?
+        .PrepareFileTranscodeAsync(&input, &output, &profile)?
+        .join()?;
+    assert!(prepared.CanTranscode()?);
+    prepared.TranscodeAsync()?.join()?;
+    let wave = wave::Wave::read(&mut File::open(&decoded)?)?;
+    let bytes = fs::read(&decoded)?;
+    let data = &bytes[wave.offset as usize..][..wave.bytes as usize];
+    Ok(data
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .copied()
+        .map(i16::from_le_bytes)
+        .collect())
+}
+
+fn inspect_tone(pcm: &[i16]) {
+    assert!((SAMPLES - SECOND / 100..SAMPLES + SECOND * 8 / 100).contains(&pcm.len()));
+    let audible = |s: &i16| s.unsigned_abs() > 1000;
+    let start = pcm.iter().position(audible).unwrap();
+    let end = pcm.iter().rposition(audible).unwrap();
+    assert!(end + 1 - start >= SAMPLES - SECOND * 15 / 1000);
+    let middle = &pcm[SECOND / 2..SECOND * 3 / 2];
+    let crossings = middle.windows(2).filter(|p| p[0] <= 0 && p[1] > 0).count();
+    let energy: f64 = middle.iter().map(|&v| f64::from(v).powi(2)).sum();
+    let rms = (energy / f64::from(RATE)).sqrt() / 32768.0;
+    assert!(crossings.abs_diff(997) <= 2);
+    assert!((0.25..0.45).contains(&rms));
+}
+
+#[test]
+fn round_trip_all_formats() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("原始波形.wav");
+    let mut writer = wave::Writer::create(&path)?;
+    for packet in tone(SAMPLES).chunks(960) {
+        writer.append(packet)?;
+    }
+    writer.finish()?;
+    let original = fs::read(&path)?;
+    for format in [
+        AudioFormat::Wav,
+        AudioFormat::M4a,
+        AudioFormat::Mp3,
+        AudioFormat::Ogg,
+    ] {
+        let dest = dir.path().join(format!("语音 片段.{}", format.extension()));
+        encode(&path, &dest, format)?;
+        File::options()
+            .read(true)
+            .write(true)
+            .share_mode(0)
+            .open(&dest)?;
+        match format {
+            AudioFormat::Wav => assert_eq!(fs::read(dest)?, original),
+            AudioFormat::Ogg => {
+                assert!(dest.metadata()?.len() < original.len() as u64 / 15);
+                inspect_tone(&decode_opus(&dest, SAMPLES)?);
+            }
+            AudioFormat::M4a | AudioFormat::Mp3 => inspect_tone(&decode_windows(&dest, format)?),
+        }
+    }
+    assert_eq!(fs::read(path)?, original);
+    Ok(())
+}
+
+#[test]
+fn opus_tail_on_page_and_frame_boundaries() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    for n in [
+        SECOND * 3 / 10,
+        SECOND - 313,
+        SECOND - 312,
+        SECOND - 311,
+        SECOND - 1,
+        SECOND,
+    ] {
+        let path = dir.path().join(format!("尾音-{n}.wav"));
+        let mut writer = wave::Writer::create(&path)?;
+        writer.append(&vec![0; (n - 480) * 2])?;
+        writer.append(&tone(480))?;
+        writer.finish()?;
+        let output = path.with_extension("ogg");
+        encode(&path, &output, AudioFormat::Ogg)?;
+        let pcm = decode_opus(&output, n)?;
+        assert!(
+            pcm[n - 240..].iter().any(|s| s.unsigned_abs() > 1000),
+            "采样数 {n}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn invalid_inputs_and_existing_files_are_protected() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("原始.wav");
+    let dest = dir.path().join("录音.wav");
+    assert!(encode(&path, &dest, AudioFormat::Mp3).is_err());
+    wave::Writer::create(&path)?.finish()?;
+    assert!(encode(&path, &dest, AudioFormat::M4a).is_err());
+    let mut data = fs::read(&path)?;
+    data.extend([0; 16]);
+    data[4..8].copy_from_slice(&52_u32.to_le_bytes());
+    data[40..44].copy_from_slice(&16_u32.to_le_bytes());
+    fs::write(&path, &data[..46])?;
+    assert!(encode(&path, &dest, AudioFormat::Wav).is_err());
+    data[24..28].copy_from_slice(&24_000_u32.to_le_bytes());
+    data[28..32].copy_from_slice(&48_000_u32.to_le_bytes());
+    fs::write(&path, &data)?;
+    assert!(encode(&path, &dest, AudioFormat::Ogg).is_err());
+    assert!(!dest.exists());
+    fs::write(&dest, [1, 2, 3])?;
+    assert!(encode(&path, &dest, AudioFormat::Wav).is_err());
+    assert!(encode(&path, &path, AudioFormat::Wav).is_err());
+    assert_eq!(fs::read(path)?, data);
+    assert_eq!(fs::read(dest)?, [1, 2, 3]);
+    assert_eq!(fs::read_dir(dir.path())?.count(), 2);
+    Ok(())
+}

@@ -1,0 +1,51 @@
+[package]
+name = "voice-drop"
+version = "0.1.0"
+edition = "2024"
+description = "本地录音与语音附件快捷投递"
+license = "MIT"
+default-run = "VoiceDrop"
+
+[[bin]]
+name = "VoiceDrop"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+chrono = { version = "0.4", features = ["serde"] }
+ogg = "0.9"
+opus = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+uuid = { version = "1", features = ["v4"] }
+windows-numerics = "0.3.1"
+windows = { version = "0.62.2", features = [
+    "Foundation", "Storage_Streams", "Media_MediaProperties", "Media_Transcoding",
+    "Win32_Foundation", "Win32_Media_Audio", "Win32_Devices_FunctionDiscovery",
+    "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Ole",
+    "Win32_System_Variant", "Win32_System_WinRT", "Win32_UI_Shell_PropertiesSystem",
+    "Win32_Security", "Win32_System_Threading", "Win32_UI_Accessibility",
+    "Win32_Graphics_Direct2D", "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_DirectWrite", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_Shell_Common",
+] }
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Security",
+    "Win32_Storage_Packaging_Appx", "Win32_System_DataExchange", "Win32_System_Memory",
+    "Win32_System_Ole", "Win32_System_Threading", "Win32_System_RemoteDesktop",
+    "Win32_UI_Accessibility", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging", "Win32_System_LibraryLoader", "Win32_System_Registry",
+    "Win32_UI_HiDpi", "Win32_UI_Controls", "Win32_System_Environment",
+] }
+
+[build-dependencies]
+winresource = "0.1"
+
+[dev-dependencies]
+png = "0.18"
+
+[profile.release]
+lto = "thin"
+strip = true
