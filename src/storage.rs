@@ -2,7 +2,10 @@ use std::{
     collections::HashSet,
     fs::{self, Metadata},
     io::{ErrorKind, Write},
-    os::windows::fs::{MetadataExt, OpenOptionsExt},
+    os::windows::{
+        fs::{MetadataExt, OpenOptionsExt},
+        io::AsRawHandle,
+    },
     path::{Component, Path, PathBuf, Prefix},
 };
 
@@ -10,6 +13,13 @@ use anyhow::{Context, Result, bail, ensure};
 use chrono::{DateTime, Local, TimeDelta, Utc};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use uuid::Uuid;
+use windows_sys::Win32::{
+    Foundation::ERROR_SHARING_VIOLATION,
+    Storage::FileSystem::{
+        DELETE, FILE_DISPOSITION_INFO, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ, FileDispositionInfo, SetFileInformationByHandle,
+    },
+};
 
 use crate::{
     audio,
@@ -186,6 +196,10 @@ pub struct Clip {
     pub directory: PathBuf,
     pub format: AudioFormat,
     pub created_utc: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
+    #[serde(default)]
+    pub favorite: bool,
     #[serde(default = "pending")]
     pub pending: bool,
     #[serde(default)]
@@ -214,6 +228,16 @@ impl SourceStamp {
 
 fn pending() -> bool {
     true
+}
+
+fn normalized_title(text: &str) -> Result<&str> {
+    ensure!(
+        !text.chars().any(char::is_control),
+        "录音标题不能包含换行或控制字符。"
+    );
+    let title = text.trim();
+    ensure!(title.chars().count() <= 80, "录音标题最多 80 个字符。");
+    Ok(title)
 }
 
 fn valid_id(id: &str) -> bool {
@@ -253,6 +277,8 @@ impl Clip {
             directory: settings.folder.clone(),
             format: settings.format,
             created_utc: now,
+            title: String::new(),
+            favorite: false,
             pending: true,
             size: 0,
             modified_ticks: 0,
@@ -318,6 +344,7 @@ impl Library {
                 entry.valid() && ids.insert(entry.id.clone()),
                 "录音列表包含无效或重复的条目，已停止自动清理。"
             );
+            entry.title = normalized_title(&entry.title)?.to_owned();
             // 目录离线或无权访问时保留索引，不能把一次读取失败当成文件已删除。
             let file_missing = missing(&entry.file());
             if entry.size == 0 || file_missing {
@@ -363,6 +390,8 @@ impl Library {
                 directory: root.join("Recordings"),
                 format: AudioFormat::Wav,
                 created_utc: info.created()?.into(),
+                title: String::new(),
+                favorite: false,
                 pending: true,
                 size: 0,
                 modified_ticks: 0,
@@ -419,41 +448,56 @@ impl Library {
         })
     }
 
-    pub fn save_copy(&self, clip: &Clip, destination: &Path) -> Result<()> {
-        let mut recording = self.open_recording(clip)?;
-        let folder = destination.parent().context("没有选择保存文件夹。")?;
+    fn destination_folder<'a>(
+        &self,
+        clip: &Clip,
+        destination: &'a Path,
+        format: AudioFormat,
+    ) -> Result<&'a Path> {
         ensure!(local_folder(destination), "请选择本机的保存位置。");
-        if recording.original
-            && clip.format == AudioFormat::Wav
-            && destination
-                .file_stem()
-                .is_some_and(|s| s.eq_ignore_ascii_case(clip.id.as_str()))
-            && let Ok(output) = fs::canonicalize(&clip.directory)
+        ensure!(
+            destination
+                .extension()
+                .is_some_and(|s| s.eq_ignore_ascii_case(format.extension())),
+            "请使用 .{} 扩展名。",
+            format.extension()
+        );
+        let folder = destination.parent().context("没有选择保存文件夹。")?;
+        let target = fs::canonicalize(folder)?;
+        let staging = fs::canonicalize(self.root.join("Pending"))?;
+        ensure!(
+            !target
+                .ancestors()
+                .any(|dir| dir.as_os_str().eq_ignore_ascii_case(staging.as_os_str())),
+            "请将副本保存在临时目录以外。"
+        );
+        // 导出时允许改名和转换格式，但不能占用另一条待重试录音的成品路径。
+        if let Some(stem) = destination.file_stem()
+            && let Some(reserved) = std::iter::once(clip).chain(&self.items).find(|item| {
+                item.pending && item.format == format && stem.eq_ignore_ascii_case(item.id.as_str())
+            })
+            && let Ok(output) = fs::canonicalize(&reserved.directory)
         {
             ensure!(
-                !fs::canonicalize(folder)?
-                    .as_os_str()
-                    .eq_ignore_ascii_case(output.as_os_str()),
+                !target.as_os_str().eq_ignore_ascii_case(output.as_os_str()),
                 "此文件名留给重试使用，请为副本换一个名字。"
             );
         }
         ensure!(
-            !fs::canonicalize(folder)?
-                .as_os_str()
-                .eq_ignore_ascii_case(fs::canonicalize(self.root.join("Pending"))?.as_os_str()),
-            "请将副本保存在临时目录以外。"
-        );
-        let extension = recording.path.extension().context("录音没有扩展名。")?;
-        ensure!(
-            destination
-                .extension()
-                .is_some_and(|s| s.eq_ignore_ascii_case(extension)),
-            "请保留原录音的扩展名。"
-        );
-        ensure!(
             !destination.try_exists()?,
             "同名文件已存在，请换一个文件名。"
         );
+        Ok(folder)
+    }
+
+    pub fn save_copy(&self, clip: &Clip, destination: &Path) -> Result<()> {
+        let mut recording = self.open_recording(clip)?;
+        let format = if recording.original {
+            AudioFormat::Wav
+        } else {
+            clip.format
+        };
+        let folder = self.destination_folder(clip, destination, format)?;
         if recording.original {
             audio::encode_pending(&recording.path, destination, AudioFormat::Wav)?;
         } else {
@@ -466,6 +510,26 @@ impl Library {
             temp.persist_noclobber(destination)?;
         }
         Ok(())
+    }
+
+    pub fn export_range(
+        &self,
+        clip: &Clip,
+        destination: &Path,
+        format: AudioFormat,
+        range: std::ops::Range<f32>,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<()> {
+        let recording = self.open_recording(clip)?;
+        self.destination_folder(clip, destination, format)?;
+        audio::export_range(
+            &recording.path,
+            recording.original,
+            destination,
+            format,
+            range,
+            cancelled,
+        )
     }
 
     fn check_source(&self, clip: &Clip) -> Result<SourceStamp> {
@@ -500,8 +564,12 @@ impl Library {
             clip.source_stamp = Some(self.check_source(&clip)?);
         }
         if let Some(item) = self.items.iter_mut().find(|item| item.id == clip.id) {
+            // 编码或重试持有的快照可能早于用户对标题和收藏的修改。
+            clip.title = std::mem::take(&mut item.title);
+            clip.favorite = item.favorite;
             *item = clip;
         } else {
+            clip.title = normalized_title(&clip.title)?.to_owned();
             self.items.push(clip);
         }
         self.items
@@ -509,7 +577,13 @@ impl Library {
         self.save()
     }
 
-    pub fn prepare(&mut self, mut clip: Clip) -> Result<Clip> {
+    pub fn prepare(&mut self, clip: Clip) -> Result<Clip> {
+        let mut clip = self
+            .items
+            .iter()
+            .find(|item| item.id == clip.id)
+            .cloned()
+            .unwrap_or(clip);
         ensure!(clip.valid(), "无效录音路径。");
         let source = self.source(&clip);
         let file = clip.file();
@@ -554,23 +628,42 @@ impl Library {
             clip.modified_ticks = ticks(&info);
         }
         // 只删除本次编码使用的原件，保留编码期间被替换的同名文件。
-        self.check_source(&clip)?;
+        let stamp = self.check_source(&clip)?;
         self.track(clip.clone())?;
-        remove_if_present(&source)?;
+        ensure!(
+            remove_checked(&source, |info| SourceStamp::from_info(info) == Some(stamp))
+                .context("成品已保存，但无法移除原始录音。请关闭占用文件的程序后重试。")?,
+            "成品已保存，原始录音已变更，请在文件夹中检查。"
+        );
         Ok(clip)
     }
 
     pub fn complete(&mut self, clip: &Clip) -> Result<()> {
+        self.update(&clip.id, |item| {
+            item.pending = false;
+            item.source_stamp = None;
+        })
+    }
+
+    pub fn set_title(&mut self, id: &str, title: &str) -> Result<()> {
+        let title = normalized_title(title)?;
+        self.update(id, |item| title.clone_into(&mut item.title))
+    }
+
+    pub fn set_favorite(&mut self, id: &str, value: bool) -> Result<()> {
+        self.update(id, |item| item.favorite = value)
+    }
+
+    fn update(&mut self, id: &str, change: impl FnOnce(&mut Clip)) -> Result<()> {
         let index = self
             .items
             .iter()
-            .position(|c| c.id == clip.id)
+            .position(|c| c.id == id)
             .context("找不到录音条目。")?;
-        let old = std::mem::replace(&mut self.items[index].pending, false);
-        let stamp = self.items[index].source_stamp.take();
+        let old = self.items[index].clone();
+        change(&mut self.items[index]);
         if let Err(error) = self.save() {
-            self.items[index].pending = old;
-            self.items[index].source_stamp = stamp;
+            self.items[index] = old;
             return Err(error);
         }
         Ok(())
@@ -589,7 +682,12 @@ impl Library {
         let mut removed = HashSet::new();
         let mut errors = Vec::new();
         for clip in &self.items {
-            if clip.pending || clip.created_utc >= cutoff || clip.size == 0 || !clip.valid() {
+            if clip.favorite
+                || clip.pending
+                || clip.created_utc >= cutoff
+                || clip.size == 0
+                || !clip.valid()
+            {
                 continue;
             }
             let file = clip.file();
@@ -606,8 +704,11 @@ impl Library {
                 if !clip.matches(&info) || contains(&file)? {
                     return Ok(false);
                 }
-                fs::remove_file(&file)?;
-                Ok(true)
+                match remove_checked(&file, |info| clip.matches(info)) {
+                    // 试听、另存或其他应用仍在读取文件时推迟到下一轮。
+                    Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) => Ok(false),
+                    result => Ok(result?),
+                }
             };
             match clean() {
                 Ok(true) => {
@@ -632,12 +733,36 @@ fn missing(path: &Path) -> bool {
 
 fn open_readonly(path: &Path) -> std::io::Result<fs::File> {
     // 打开文件本身检查可读性，不跟随同名的符号链接。
-    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     fs::File::options()
         .read(true)
-        .share_mode(1)
+        .share_mode(FILE_SHARE_READ)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)
+}
+
+// 查询剪贴板、写索引等操作可能耗时。用同一个句柄复核并删除，避免误删其间被替换的文件。
+fn remove_checked(path: &Path, matches: impl FnOnce(&Metadata) -> bool) -> std::io::Result<bool> {
+    let file = fs::File::options()
+        .access_mode(DELETE | FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    if !matches(&file.metadata()?) {
+        return Ok(false);
+    }
+    let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
+    if unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle(),
+            FileDispositionInfo,
+            std::ptr::from_ref(&disposition).cast(),
+            size_of::<FILE_DISPOSITION_INFO>() as u32,
+        )
+    } == 0
+    {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(true)
 }
 
 fn regular(info: &Metadata) -> bool {
