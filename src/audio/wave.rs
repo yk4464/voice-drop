@@ -100,9 +100,8 @@ fn pcm_header(bytes: u32) -> [u8; 44] {
     header
 }
 
-// 只对 Pending 中符合录音器固定布局的文件补齐长度，普通 WAV 的附加块不属于音频。
-pub(super) fn recover_capture(source: &Path, dir: &Path) -> Result<Option<TempPath>> {
-    let mut input = File::options().read(true).share_mode(1).open(source)?;
+// 只有录音器还没来得及回填长度的固定布局才有尾音，普通 WAV 的附加块不属于音频。
+fn unsaved_tail(input: &mut File) -> Result<Option<u32>> {
     let bytes = input.metadata()?.len().saturating_sub(44);
     if bytes == 0 {
         return Ok(None);
@@ -121,10 +120,18 @@ pub(super) fn recover_capture(source: &Path, dir: &Path) -> Result<Option<TempPa
         bytes <= u64::from(u32::MAX - 36) && bytes.is_multiple_of(2),
         "录音长度异常，已保留原始 WAV，请检查待处理文件。"
     );
+    Ok(Some(bytes as u32))
+}
+
+pub(super) fn recover_capture(source: &Path, dir: &Path) -> Result<Option<TempPath>> {
+    let mut input = File::options().read(true).share_mode(1).open(source)?;
+    let Some(bytes) = unsaved_tail(&mut input)? else {
+        return Ok(None);
+    };
     let mut copy = Builder::new().suffix(".wav").tempfile_in(dir)?;
-    copy.write_all(&pcm_header(bytes as u32))?;
+    copy.write_all(&pcm_header(bytes))?;
     ensure!(
-        io::copy(&mut input, &mut copy)? == bytes,
+        io::copy(&mut input, &mut copy)? == u64::from(bytes),
         "恢复时录音长度发生变化，已保留原始 WAV。"
     );
     Ok(Some(copy.into_temp_path()))
@@ -137,6 +144,18 @@ pub(super) struct Wave {
 }
 
 impl Wave {
+    pub(super) fn read_pending(file: &mut File) -> Result<Self> {
+        if let Some(bytes) = unsaved_tail(file)? {
+            return Ok(Self {
+                offset: 44,
+                bytes,
+                format: FORMAT,
+            });
+        }
+        file.rewind()?;
+        Self::read(file)
+    }
+
     pub fn read(file: &mut File) -> Result<Self> {
         let mut header = [0; 12];
         file.read_exact(&mut header)?;

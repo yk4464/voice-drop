@@ -21,7 +21,7 @@ pub struct Device {
     pub is_default: bool,
 }
 
-fn enumerator() -> windows::core::Result<IMMDeviceEnumerator> {
+pub(super) fn enumerator() -> windows::core::Result<IMMDeviceEnumerator> {
     unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER) }
 }
 
