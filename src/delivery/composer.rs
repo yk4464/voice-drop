@@ -76,6 +76,8 @@ impl Observation {
             if let Some(rest) = strip_prefix(name, prefix) {
                 let removed = rest.trim_matches([' ', '“', '”', '"', '「', '」']);
                 if file.is_some_and(|f| removed.eq_ignore_ascii_case(f)) {
+                    // 同名附件各有一个移除按钮，即使其中一个按钮不可用也不能自动发送。
+                    self.other |= self.remove_found;
                     self.remove_found = true;
                     return Some(Action::Remove);
                 }
@@ -450,6 +452,18 @@ mod tests {
         assert!(!obs.can_submit());
         obs.focus.selected = false;
         obs.consider("Remove def.ogg", true, Some("abc.ogg"));
+        assert!(obs.confirmed() && !obs.can_submit());
+    }
+
+    #[test]
+    fn duplicate_attachment_names_require_manual_submission() {
+        let mut obs = Observation::default();
+        obs.focus.empty = true;
+        obs.can_send = true;
+        obs.consider("abc.ogg", false, Some("abc.ogg"));
+        obs.consider("Remove abc.ogg", true, Some("abc.ogg"));
+        assert!(obs.can_submit());
+        obs.consider("移除「ABC.ogg」", true, Some("abc.ogg"));
         assert!(obs.confirmed() && !obs.can_submit());
     }
 
