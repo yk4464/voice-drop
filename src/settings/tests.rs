@@ -727,7 +727,7 @@ fn selection_handles_time_input_preview_and_export_share_the_same_bounds() -> Re
     ui.drag_wave(end, track.x + 0.75 * track.w, true);
     ui.key(VK_SPACE);
     assert!(
-        matches!(events.borrow_mut().pop(), Some(Action::PlayRange(id, range)) if id == "1" && range == (0.25..0.75))
+        matches!(events.borrow_mut().pop(), Some(Action::PlayRange(id, part)) if id == "1" && part.range == (0.25..0.75))
     );
     win.set_progress(
         "1",
@@ -746,7 +746,7 @@ fn selection_handles_time_input_preview_and_export_share_the_same_bounds() -> Re
         panic!("没有收到复制选区")
     };
     assert_eq!(selection.format, AudioFormat::Ogg);
-    assert_eq!(selection.range, 0.25..0.75);
+    assert_eq!(selection.audio.range, 0.25..0.75);
     assert_eq!(selection.id, "1");
     ui.click(Control::Undo);
     assert_eq!(ui.form.borrow().studio.as_ref().unwrap().range, 0.25..1.);
@@ -812,11 +812,26 @@ fn trim_is_non_destructive_and_drag_keeps_the_pointer_offset() -> Result<()> {
     ui.click(Control::Trim(2));
     let mut levels = vec![0.; 1000];
     win.set_waveform("2", Ok((Duration::from_secs(10), levels.clone())));
+    ui.click(Control::Boost);
+    assert!(!ui.form.borrow().studio.as_ref().unwrap().boost);
     ui.click(Control::TrimSilence);
     assert_eq!(ui.form.borrow().studio.as_ref().unwrap().range, 0.0..1.);
     levels[200..400].fill(0.2);
     levels[600..800].fill(0.3);
     win.set_waveform("2", Ok((Duration::from_secs(10), levels)));
+    ui.click(Control::Boost);
+    assert!(ui.form.borrow().studio.as_ref().unwrap().audio().gain() > 2.);
+    render(ui, "Gain", 96, 864, 624)?;
+    ui.click(Control::Boost);
+    assert!(
+        ui.form
+            .borrow()
+            .studio
+            .as_ref()
+            .unwrap()
+            .audio()
+            .unchanged()
+    );
     ui.click(Control::TrimSilence);
     let range = ui.form.borrow().studio.as_ref().unwrap().range.clone();
     assert!((range.start - 0.185).abs() < 0.00001 && (range.end - 0.815).abs() < 0.00001);

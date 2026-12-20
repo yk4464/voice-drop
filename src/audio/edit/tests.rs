@@ -12,6 +12,40 @@ const FORMATS: [AudioFormat; 4] = [
 ];
 
 #[test]
+fn volume_boost_is_opt_in_and_export_matches_preview_after_seek() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("轻声.wav");
+    let output = dir.path().join("提升.wav");
+    recorded(&source)?;
+    let original = fs::read(&source)?;
+    let peaks = waveform(&source, false, 1000, || false)?;
+    let edit = Excerpt::boosted(0.25..0.75, &peaks);
+    let mut decoder = Decoder::open_range(&source, false, edit.clone())?;
+    let start = decoder.position();
+    let mut pcm = vec![0i16; 2 * SECOND];
+    assert_eq!(decoder.read(&mut pcm)?, 2 * SECOND);
+    let peak = f32::from(pcm.iter().map(|x| x.unsigned_abs()).max().unwrap()) / 32768.;
+    assert!((20. * peak.log10() + 2.).abs() < 0.001);
+    decoder.seek(start + 1133)?;
+    let mut seek = [0; 8192];
+    decoder.read(&mut seek)?;
+    assert_eq!(seek[..], pcm[1133..1133 + seek.len()]);
+    export_range(&source, false, &output, AudioFormat::Wav, edit, || false)?;
+    assert_eq!(fs::read(&source)?, original);
+    let mut file = Decoder::open(&output, false)?;
+    let mut read = vec![0i16; pcm.len()];
+    assert_eq!(file.read(&mut read)?, pcm.len());
+    assert_eq!(read, pcm);
+    assert!(Excerpt::boosted(0.0..1., &[0., 1.]).unchanged());
+    assert!(Excerpt::boosted(0.0..1., &[0., 0.]).unchanged());
+    let quiet = Excerpt::boosted(0.25..0.75, &[1., 0.001, 0.001, 1.]);
+    assert!((20. * quiet.gain().log10() - 12.).abs() < 0.001);
+    let boundary = Excerpt::boosted(0.249..0.75, &[1., 0.001, 0.001, 1.]);
+    assert_eq!(boundary.gain(), 1.);
+    Ok(())
+}
+
+#[test]
 fn seeking_into_a_sweep_matches_the_corresponding_waveform_samples() -> Result<()> {
     let _apartment = Apartment::enter()?;
     let dir = tempfile::tempdir()?;

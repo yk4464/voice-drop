@@ -1,6 +1,5 @@
 use std::{
     collections::{HashMap, HashSet},
-    ops::Range,
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -29,7 +28,7 @@ pub enum Update {
 
 struct Playing {
     id: String,
-    range: Range<f32>,
+    range: audio::Excerpt,
     commands: Sender<PlaybackCommand>,
     cancelled: Arc<AtomicBool>,
 }
@@ -210,13 +209,13 @@ impl History {
         window: &mut SettingsWindow,
         queue: &Queue,
     ) -> Result<()> {
-        self.play_range(id, 0.0..1.0, library, window, queue)
+        self.play_range(id, (0.0..1.0).into(), library, window, queue)
     }
 
     pub fn play_range(
         &mut self,
         id: String,
-        range: Range<f32>,
+        range: audio::Excerpt,
         library: &Library,
         window: &mut SettingsWindow,
         queue: &Queue,
@@ -475,7 +474,7 @@ mod tests {
         let format = AudioFormat::Wav;
         let selection = Selection {
             id: clip.id.clone(),
-            range: 0.25..0.75,
+            audio: (0.25..0.75).into(),
             format,
         };
         // 零序号必定拒绝写剪贴板。片段仍需进入录音库，原录音的状态不变。
@@ -513,17 +512,17 @@ mod tests {
         let destination = root.join("原件.ogg");
         let full = Selection {
             format: clip.format,
-            range: 0.0..1.0,
+            audio: (0.0..1.0).into(),
             ..selection
         };
-        library.export_range(&clip, &destination, full.format, full.range.clone(), || {
+        library.export_range(&clip, &destination, full.format, full.audio.clone(), || {
             false
         })?;
         assert_eq!(fs::read(destination)?, data);
         let cancelled = root.join("已取消.ogg");
         assert!(
             library
-                .export_range(&clip, &cancelled, full.format, full.range, || true)
+                .export_range(&clip, &cancelled, full.format, full.audio, || true)
                 .unwrap_err()
                 .is::<audio::ExportCancelled>()
         );

@@ -1,5 +1,6 @@
 use super::*;
 use std::collections::VecDeque;
+use std::ops::Range;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Boundary {
@@ -14,6 +15,7 @@ pub(super) struct Studio {
     pub range: Range<f32>,
     pub cursor: f32,
     pub format: AudioFormat,
+    pub boost: bool,
     pub wave: Option<Result<Vec<f32>, String>>,
     pub editing: Option<usize>,
     pub scroll: f32,
@@ -37,6 +39,7 @@ impl Studio {
             range: 0.0..1.0,
             cursor: 0.,
             format: row.format,
+            boost: false,
             wave: None,
             editing: None,
             scroll,
@@ -198,11 +201,20 @@ impl Studio {
         Ok(())
     }
 
+    pub fn audio(&self) -> Excerpt {
+        if self.boost
+            && let Some(Ok(peaks)) = &self.wave
+        {
+            return Excerpt::boosted(self.range.clone(), peaks);
+        }
+        self.range.clone().into()
+    }
+
     pub fn selection(&self) -> Selection {
         Selection {
             id: self.id.clone(),
             format: self.format,
-            range: self.range.clone(),
+            audio: self.audio(),
         }
     }
 }
@@ -304,6 +316,16 @@ impl Ui {
                 );
             }
             FitWave => s.viewport = 0.0..1.0,
+            Boost => {
+                s.boost = !s.boost;
+                if s.boost && s.audio().gain() == 1. {
+                    s.boost = false;
+                    drop(f);
+                    self.notice("选区为静音或峰值已足够高，音量保持不变。", false);
+                    return;
+                }
+                (self.callback)(Action::Stop);
+            }
             Undo | Redo => {
                 if s.recall(control == Undo) {
                     (self.callback)(Action::Stop);
@@ -484,7 +506,7 @@ impl Ui {
         if !s.ready() {
             return;
         }
-        (self.callback)(Action::PlayRange(s.id.clone(), s.range.clone()));
+        (self.callback)(Action::PlayRange(s.id.clone(), s.audio()));
         if f.preview.is_none() && s.cursor > s.range.start && s.cursor < s.range.end {
             (self.callback)(Action::Seek(s.id.clone(), s.cursor));
         }

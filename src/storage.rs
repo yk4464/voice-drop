@@ -539,10 +539,11 @@ impl Library {
         clip: &Clip,
         destination: &Path,
         format: AudioFormat,
-        range: std::ops::Range<f32>,
+        range: impl Into<audio::Excerpt>,
         cancelled: impl Fn() -> bool,
     ) -> Result<()> {
-        if range == (0.0..1.0) && clip.size > 0 && clip.format == format && !missing(&clip.file()) {
+        let range = range.into();
+        if range.unchanged() && clip.size > 0 && clip.format == format && !missing(&clip.file()) {
             return self.copy_checked(clip, destination, cancelled);
         }
         let recording = self.open_recording(clip)?;
@@ -562,7 +563,7 @@ impl Library {
         original: &Clip,
         settings: &Settings,
         format: AudioFormat,
-        range: std::ops::Range<f32>,
+        range: audio::Excerpt,
         cancelled: impl Fn() -> bool,
     ) -> Result<Clip> {
         let mut fragment = Clip::new(settings);

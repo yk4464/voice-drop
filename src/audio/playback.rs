@@ -1,5 +1,4 @@
 use std::{
-    ops::Range,
     path::Path,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -103,7 +102,7 @@ pub fn play(
 pub fn play_range(
     path: &Path,
     pending_wav: bool,
-    range: Range<f32>,
+    range: impl Into<super::Excerpt>,
     commands: &Receiver<PlaybackCommand>,
     cancelled: &AtomicBool,
     mut update: impl FnMut(Progress),

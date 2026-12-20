@@ -270,7 +270,7 @@ pub fn export(
     control: &Control,
 ) -> Result<Feedback> {
     let cancelled = || control.interrupted.load(Ordering::Acquire);
-    let whole = selection.range == (0.0..1.0);
+    let whole = selection.audio.unchanged();
     let format = selection.format;
     let unchanged = whole && !clip.pending && clip.format == format;
     let save = || -> Result<Feedback> {
@@ -278,13 +278,13 @@ pub fn export(
             return Ok(Feedback::new(Phase::Cancel, "导出已取消"));
         }
         if let Some(destination) = destination {
-            library.export_range(clip, destination, format, selection.range, cancelled)?;
+            library.export_range(clip, destination, format, selection.audio, cancelled)?;
             return Ok(Feedback::new(Phase::Success, "录音副本已保存"));
         }
         let ready = if unchanged {
             library.prepare(clip.clone())?
         } else {
-            library.create_fragment(clip, settings, format, selection.range, cancelled)?
+            library.create_fragment(clip, settings, format, selection.audio, cancelled)?
         };
         deliver(library, ready, None, false, control)
     };

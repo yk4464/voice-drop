@@ -9,7 +9,6 @@ mod view;
 
 use std::{
     cell::{Cell, RefCell},
-    ops::Range,
     path::PathBuf,
     ptr::{null, null_mut},
     time::{Duration, Instant},
@@ -23,7 +22,7 @@ use windows_sys::Win32::{
 };
 
 use crate::{
-    audio::{Device, Progress},
+    audio::{Device, Excerpt, Progress},
     frame::{FRAME, FrameClock},
     input::Shortcut,
     model::AudioFormat,
@@ -62,7 +61,7 @@ pub enum Picker {
 pub struct Selection {
     pub id: String,
     pub format: AudioFormat,
-    pub range: Range<f32>,
+    pub audio: Excerpt,
 }
 
 pub enum Action {
@@ -77,7 +76,7 @@ pub enum Action {
     Favorite(String, bool),
     Rename(String, String),
     Play(String),
-    PlayRange(String, Range<f32>),
+    PlayRange(String, Excerpt),
     Seek(String, f32),
     Stop,
     Reveal(String),
@@ -800,7 +799,7 @@ impl Ui {
             ApplyValue => self.apply_value(),
             CancelValue => self.cancel_rename(),
             PlayRange => self.studio_play(),
-            ResetRange | Undo | Redo | TrimSilence | ZoomIn | ZoomOut | FitWave => {
+            ResetRange | Undo | Redo | TrimSilence | ZoomIn | ZoomOut | FitWave | Boost => {
                 self.studio_command(control)
             }
             ExportFormat(format) => {

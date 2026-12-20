@@ -86,6 +86,7 @@ pub(super) enum Control {
     PlayRange,
     ResetRange,
     TrimSilence,
+    Boost,
     Undo,
     Redo,
     ZoomIn,

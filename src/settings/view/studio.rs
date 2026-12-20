@@ -149,22 +149,26 @@ impl View<'_> {
             Font::Glyph,
             0x281410,
         );
-        self.c.text(
-            rect(LEFT + 52., cy - 15., 76., 30.),
-            if playing {
-                "暂停试听"
-            } else if self.form.preview.is_some() {
-                "继续试听"
-            } else {
-                "试听选区"
-            },
-            Font::Body,
-            INK,
-        );
+        let narrow = p.w < 530.;
+        if !narrow {
+            self.c.text(
+                rect(LEFT + 52., cy - 15., 76., 30.),
+                if playing {
+                    "暂停试听"
+                } else if self.form.preview.is_some() {
+                    "继续试听"
+                } else {
+                    "试听选区"
+                },
+                Font::Body,
+                INK,
+            );
+        }
+        let undo_x = LEFT + if narrow { 47. } else { 130. };
         if !s.undo.is_empty() {
             self.tool(
                 Undo,
-                rect(LEFT + 130., cy - 16., 31., 32.),
+                rect(undo_x, cy - 16., 31., 32.),
                 "\u{e7a7}",
                 "撤销上次选区调整，Ctrl + Z",
             );
@@ -172,21 +176,62 @@ impl View<'_> {
         if !s.redo.is_empty() {
             self.tool(
                 Redo,
-                rect(LEFT + 164., cy - 16., 31., 32.),
+                rect(undo_x + 34., cy - 16., 31., 32.),
                 "\u{e7a6}",
                 "重做，Ctrl + Y",
             );
         }
+        let tools_width = if narrow { 194. } else { 216. };
+        let reset_width = if narrow { 88. } else { 98. };
+        let boost_width = if narrow { 92. } else { 106. };
+        let area = rect(
+            right - tools_width - boost_width - 8.,
+            cy - 18.,
+            boost_width,
+            36.,
+        );
+        if s.boost {
+            self.item(Boost, area, "点击还原音量，原文件不变");
+            self.c.panel(
+                area,
+                9.,
+                0x412e29,
+                if self.hover == Some(Boost) || self.focus == Some(Boost) {
+                    INK
+                } else {
+                    ACCENT
+                },
+            );
+            self.c.text(
+                area,
+                &format!("+{:.1} dB", 20. * s.audio().gain().log10()),
+                Font::Primary,
+                ACCENT,
+            );
+        } else {
+            self.button(
+                Boost,
+                area,
+                "提升音量",
+                "按所选片段的峰值提升音量，最多 12 dB。仅影响试听和导出副本",
+                false,
+            );
+        }
         self.button(
             TrimSilence,
-            rect(right - 216., cy - 18., 110., 36.),
+            rect(
+                right - tools_width,
+                cy - 18.,
+                tools_width - reset_width - 8.,
+                36.,
+            ),
             "去首尾静音",
             "仅调整选区，保留开头和结尾各 150 毫秒余量",
             false,
         );
         self.button(
             ResetRange,
-            rect(right - 98., cy - 18., 98., 36.),
+            rect(right - reset_width, cy - 18., reset_width, 36.),
             "重置选区",
             "恢复整段录音",
             false,
@@ -254,6 +299,7 @@ impl View<'_> {
             );
         }
         let count = (track.w / 3.).round() as usize;
+        let gain = s.audio().gain();
         let unit = track.w / count as f32;
         for i in 0..count {
             let index =
@@ -261,8 +307,13 @@ impl View<'_> {
             let l = index(i).min(peaks.len() - 1);
             let r = index(i + 1).max(l + 1).min(peaks.len());
             let val = peaks[l..r].iter().copied().fold(0.0f32, f32::max);
-            let h = (val.sqrt() * (track.h - 12.)).max(2.);
             let pos = track.x + unit * (i as f32 + 0.5);
+            let val = if pos < a || pos > b {
+                val
+            } else {
+                (val * gain).min(1.)
+            };
+            let h = (val.sqrt() * (track.h - 12.)).max(2.);
             let accent = if pos < a || pos > b {
                 0x64646c
             } else if pos < x(s.cursor) {

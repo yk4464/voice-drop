@@ -160,8 +160,8 @@ fn run(root: PathBuf) -> Result<()> {
     };
     // 只验证复制请求的内容，实际执行另存，不触碰系统剪贴板。
     assert_eq!(selection.id, ready.id);
-    assert!((selection.range.start - 0.25).abs() < 0.002);
-    assert!((selection.range.end - 0.75).abs() < 0.002);
+    assert!((selection.audio.range.start - 0.25).abs() < 0.002);
+    assert!((selection.audio.range.end - 0.75).abs() < 0.002);
     let output = root.join("独立副本.wav");
     h.app
         .handle(Event::Settings(Action::Export(selection, output.clone())))?;

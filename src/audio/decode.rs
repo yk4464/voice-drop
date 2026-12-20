@@ -25,6 +25,7 @@ pub(super) struct Decoder {
     source: Source,
     frames: u64,
     selection: Range<u64>,
+    gain: f32,
     position: u64,
     packet: Vec<i16>,
     cursor: usize,
@@ -68,18 +69,26 @@ impl Decoder {
             source,
             frames,
             selection: 0..frames,
+            gain: 1.,
             position: 0,
             packet: Vec::new(),
             cursor: 0,
         })
     }
 
-    pub(super) fn open_range(path: &Path, pending_wav: bool, range: Range<f32>) -> Result<Self> {
+    pub(super) fn open_range(
+        path: &Path,
+        pending_wav: bool,
+        edit: impl Into<super::Excerpt>,
+    ) -> Result<Self> {
+        let edit = edit.into();
+        let range = &edit.range;
         ensure!(
             range.start >= 0. && range.end <= 1. && range.start < range.end,
             "请选择录音中的有效片段。"
         );
         let mut decoder = Self::open(path, pending_wav)?;
+        decoder.gain = edit.gain();
         let frame = |fraction| (f64::from(fraction) * decoder.frames as f64).round() as u64;
         let start = frame(range.start);
         let end = frame(range.end).min(decoder.frames);
@@ -146,6 +155,12 @@ impl Decoder {
                 .copy_from_slice(&self.packet[self.cursor..self.cursor + count]);
             self.cursor += count;
             written += count;
+        }
+        if self.gain != 1. {
+            // 试听与导出共用这一步，整数饱和转换避免峰值越界时回绕。
+            for sample in &mut output[..written] {
+                *sample = (f32::from(*sample) * self.gain).round() as i16;
+            }
         }
         self.position += written as u64;
         Ok(written)

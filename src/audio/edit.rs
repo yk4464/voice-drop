@@ -10,6 +10,46 @@ mod tests;
 
 const BLOCK: usize = 8192;
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct Excerpt {
+    pub range: Range<f32>,
+    gain: f32,
+}
+
+impl From<Range<f32>> for Excerpt {
+    fn from(range: Range<f32>) -> Self {
+        Self { range, gain: 1. }
+    }
+}
+
+impl Excerpt {
+    pub fn boosted(range: Range<f32>, peaks: &[f32]) -> Self {
+        let mut part = Self::from(range);
+        let count = peaks.len() as f32;
+        let start = (part.range.start * count).floor() as usize;
+        let end = (part.range.end * count).ceil() as usize;
+        // 取与选区相交的完整波形格，边界宁可少增益。留 2 dB 余量，最多提升 12 dB。
+        if let Some(visible) = peaks.get(start..end) {
+            let peak = visible.iter().copied().fold(0.0f32, f32::max);
+            if peak >= 0.0001 {
+                let db = (-2. - 20. * peak.log10()).clamp(0., 12.);
+                if db >= 0.1 {
+                    part.gain = 10f32.powf(db / 20.);
+                }
+            }
+        }
+        part
+    }
+
+    pub fn gain(&self) -> f32 {
+        self.gain
+    }
+
+    pub fn unchanged(&self) -> bool {
+        self.range == (0.0..1.0) && self.gain == 1.
+    }
+}
+
 /// 每个等宽时间段的最大绝对振幅，以 16 位 PCM 满刻度为 1。取消时不返回残缺波形。
 pub fn waveform(
     path: &Path,
@@ -67,7 +107,7 @@ pub fn export_range(
     pending_wav: bool,
     destination: &Path,
     format: AudioFormat,
-    range: Range<f32>,
+    range: impl Into<Excerpt>,
     cancelled: impl Fn() -> bool,
 ) -> Result<()> {
     ensure!(!cancelled(), super::ExportCancelled);
