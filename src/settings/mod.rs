@@ -18,7 +18,12 @@ use windows_sys::Win32::{
     UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 
-use crate::{audio::Device, input::Shortcut, storage::Settings};
+use crate::{
+    audio::Device,
+    frame::{FRAME, FrameClock},
+    input::Shortcut,
+    storage::Settings,
+};
 use canvas::{Canvas, Rect};
 use view::{Control, DAYS, Hit, Layout, Page, View, day_label};
 
@@ -101,6 +106,7 @@ impl Form {
 // 窗口过程只通过共享引用访问。SetFocus、ShowWindow 和系统对话框会同步重入窗口过程。
 struct Ui {
     hwnd: HWND,
+    frames: FrameClock,
     editors: [HWND; 2],
     font: Cell<HFONT>,
     icon: Cell<HICON>,
@@ -190,6 +196,7 @@ impl SettingsWindow {
 
 impl Drop for SettingsWindow {
     fn drop(&mut self) {
+        self.ui.frames.stop();
         unsafe {
             DestroyWindow(self.ui.hwnd);
             if !self.ui.font.get().is_null() {
@@ -200,7 +207,6 @@ impl Drop for SettingsWindow {
 }
 
 const BIND_TIMER: usize = 1;
-const MOTION_TIMER: usize = 2;
 
 impl Ui {
     fn populate(&self, settings: &Settings, startup: bool, history: Vec<HistoryRow>) {
@@ -231,8 +237,8 @@ impl Ui {
     fn hide(&self) {
         self.bind(false);
         (self.callback)(Action::Editing(false));
+        self.frames.stop();
         unsafe {
-            KillTimer(self.hwnd, MOTION_TIMER);
             ShowWindow(self.hwnd, SW_HIDE);
         }
         self.canvas.borrow_mut().take();
@@ -335,12 +341,15 @@ impl Ui {
         self.notice("", false);
         if matches!(control, Nav(_) | Startup | AutoSend) && native::animations_enabled() {
             let from = self.form.borrow().value(control);
-            if unsafe { SetTimer(self.hwnd, MOTION_TIMER, 15, None) } != 0 {
-                self.form.borrow_mut().motion = Some(Motion {
-                    target: control,
-                    from,
-                    start: Instant::now(),
-                });
+            match self.frames.start(self.hwnd) {
+                Ok(()) => {
+                    self.form.borrow_mut().motion = Some(Motion {
+                        target: control,
+                        from,
+                        start: Instant::now(),
+                    })
+                }
+                Err(e) => self.notice(&format!("无法启动设置动画。{e}"), true),
             }
         }
         match control {

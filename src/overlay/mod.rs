@@ -3,6 +3,7 @@ mod pill;
 #[cfg(test)]
 mod tests;
 
+use crate::frame::{FRAME, FrameClock};
 use anyhow::{Context, Result, ensure};
 use draw::Canvas;
 use pill::{Button, HEIGHT, Pill, WIDTH};
@@ -46,6 +47,7 @@ pub struct Overlay {
 }
 
 struct Window {
+    frames: FrameClock,
     pill: Pill,
     canvas: Canvas,
     started: Instant,
@@ -64,6 +66,7 @@ impl Overlay {
         on_finish: impl Fn() + 'static,
     ) -> Result<Self> {
         let window = Rc::new(RefCell::new(Window {
+            frames: FrameClock::default(),
             pill: Pill::default(),
             canvas: Canvas::new(1.0).context("录音条绘图初始化失败")?,
             started: Instant::now(),
@@ -125,6 +128,7 @@ impl Overlay {
 
 impl Drop for Overlay {
     fn drop(&mut self) {
+        self.window.borrow().frames.stop();
         unsafe {
             SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
             let _ = DestroyWindow(self.hwnd);
@@ -176,11 +180,8 @@ impl Window {
         self.tick(hwnd)?;
         unsafe {
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-            ensure!(
-                SetTimer(Some(hwnd), 1, 16, None) != 0,
-                "无法启动录音条计时器。"
-            );
         }
+        self.frames.start(hwnd.0).context("无法启动录音条刷新。")?;
         Ok(())
     }
 
@@ -251,17 +252,15 @@ impl Window {
         self.canvas.render(&self.pill)?;
         self.canvas.display(hwnd, self.origin, self.pill.alpha)?;
         if !self.pill.in_motion() {
-            unsafe {
-                KillTimer(Some(hwnd), 1)?;
-            }
+            self.frames.stop();
         }
         Ok(())
     }
 
     fn hide(&mut self, hwnd: HWND) {
         self.pill.visible = false;
+        self.frames.stop();
         unsafe {
-            let _ = KillTimer(Some(hwnd), 1);
             if GetCapture() == hwnd {
                 let _ = ReleaseCapture();
             }
@@ -293,7 +292,7 @@ unsafe extern "system" fn window_proc(
             && let Ok(mut window) = cell.try_borrow_mut()
         {
             match msg {
-                WM_TIMER if wparam.0 == 1 => {
+                FRAME if window.frames.take() => {
                     if let Err(e) = window.tick(hwnd) {
                         window.hide(hwnd);
                         window.error = Some(e.context("录音条绘制失败"));

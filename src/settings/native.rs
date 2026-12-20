@@ -188,6 +188,7 @@ pub(super) fn create(callback: Box<dyn Fn(Action)>) -> Result<SettingsWindow> {
         }
         let ui = Box::new(Ui {
             hwnd,
+            frames: FrameClock::default(),
             editors,
             callback,
             font: Cell::new(null_mut()),
@@ -541,7 +542,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 ui.bind(false);
                 ui.notice("未检测到按键，请试试菜单键或鼠标侧键。", true);
             }
-            WM_TIMER if wp == MOTION_TIMER => {
+            FRAME if ui.frames.take() => {
                 if ui
                     .form
                     .borrow()
@@ -549,7 +550,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                     .as_ref()
                     .is_none_or(|m| m.start.elapsed().as_millis() >= 160)
                 {
-                    KillTimer(hwnd, MOTION_TIMER);
+                    ui.frames.stop();
                     ui.form.borrow_mut().motion = None;
                 }
                 ui.invalidate();

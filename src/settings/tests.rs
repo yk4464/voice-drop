@@ -3,6 +3,49 @@ use std::{fs, path::Path, rc::Rc};
 use super::*;
 use crate::model::{AudioFormat, TalkMode};
 
+#[test]
+#[ignore = "在交互式桌面上测量设置页切换的实际绘制间隔"]
+fn measure_frame_pacing() -> Result<()> {
+    let win = SettingsWindow::new(|_| {})?;
+    let ui = &win.ui;
+    ui.populate(&Settings::default(), false, Vec::new());
+    unsafe {
+        SetWindowLongPtrW(
+            ui.hwnd,
+            GWL_EXSTYLE,
+            (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) as isize,
+        );
+        assert_ne!(
+            SetWindowPos(
+                ui.hwnd,
+                null_mut(),
+                -14000,
+                -14000,
+                736,
+                536,
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW
+            ),
+            0
+        );
+        UpdateWindow(ui.hwnd);
+    }
+    assert!(native::animations_enabled(), "系统已关闭界面动画");
+    let mut period = None;
+    crate::pacing::measure(ui.hwnd, WM_PAINT, std::time::Duration::from_secs(3), |t| {
+        let index = t.as_millis() / 150;
+        if period != Some(index) {
+            period = Some(index);
+            ui.click(Control::Nav(if index % 2 == 0 {
+                Page::Delivery
+            } else {
+                Page::Record
+            }));
+        }
+    });
+    assert_ne!(unsafe { GetForegroundWindow() }, ui.hwnd);
+    Ok(())
+}
+
 fn render(ui: &Ui, name: &str, dpi: u32, width: i32, height: i32) -> Result<()> {
     ui.dpi(dpi);
     let w = ui.px(width as f32);

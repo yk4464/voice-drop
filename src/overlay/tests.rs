@@ -1,6 +1,32 @@
 use super::*;
 
 #[test]
+#[ignore = "在交互式桌面上测量录音条的实际提交间隔"]
+fn measure_frame_pacing() -> Result<()> {
+    let peak = Arc::new(AtomicU32::new(0));
+    let mut overlay = Overlay::new(peak.clone(), || (), || ())?;
+    let hwnd = overlay.hwnd;
+    {
+        let mut window = overlay.window.borrow_mut();
+        window.origin = POINT {
+            x: -14000,
+            y: -14000,
+        };
+        window.set_phase(hwnd, Phase::Recording, "正在录音")?;
+    }
+    overlay.present(Phase::Recording, "正在录音", 0)?;
+    crate::pacing::measure(hwnd.0, FRAME, std::time::Duration::from_secs(5), |t| {
+        peak.store(
+            (0.05 + 0.04 * (t.as_secs_f32() * 27.).sin()).to_bits(),
+            Ordering::Relaxed,
+        );
+    });
+    assert!(overlay.take_error().is_none());
+    assert_ne!(unsafe { GetForegroundWindow() }, hwnd);
+    Ok(())
+}
+
+#[test]
 fn motion_is_independent_of_frame_rate() {
     for hz in [60, 90, 120, 144, 240] {
         let mut pill = Pill::default();
