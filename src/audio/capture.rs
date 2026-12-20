@@ -1,5 +1,4 @@
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -79,10 +78,10 @@ fn open_device(id: Option<&str>) -> Result<IMMDevice> {
 pub fn record(
     device_id: Option<&str>,
     source: &Path,
-    stop: &AtomicBool,
+    stop: impl Fn() -> bool,
     mut on_level: impl FnMut(f32),
 ) -> Result<Duration> {
-    if stop.load(Ordering::Acquire) {
+    if stop() {
         return Ok(Duration::ZERO);
     }
     let _apartment = Apartment::enter()?;
@@ -107,19 +106,19 @@ pub fn record(
     }
     let capture: IAudioCaptureClient = unsafe { client.GetService()? };
     let mut pcm = vec![0; unsafe { client.GetBufferSize()? } as usize * 2];
-    if stop.load(Ordering::Acquire) {
+    if stop() {
         return Ok(Duration::ZERO);
     }
     let mut writer = wave::Writer::create(source)?;
     unsafe { client.Start()? };
     let streaming = (|| -> Result<()> {
         let mut last = Instant::now();
-        while !stop.load(Ordering::Acquire) {
+        while !stop() {
             // 设备拔出时可能不再触发事件，超时后仍检查缓冲区和停止标志。
             if unsafe { WaitForSingleObject(*ready, 30) } == WAIT_FAILED {
                 return Err(std::io::Error::last_os_error().into());
             }
-            if let Some(peak) = drain(&capture, &mut pcm, &mut writer, Some(stop))? {
+            if let Some(peak) = drain(&capture, &mut pcm, &mut writer, &stop)? {
                 last = Instant::now();
                 on_level(peak);
             } else if last.elapsed() > Duration::from_secs(5) {
@@ -131,7 +130,7 @@ pub fn record(
     let stopped = unsafe { client.Stop() };
     let tail = streaming.and_then(|()| {
         stopped?;
-        drain(&capture, &mut pcm, &mut writer, None)
+        drain(&capture, &mut pcm, &mut writer, &|| false)
     });
     // 即使采集被中断也回填实际长度，允许后续重试。
     let duration = writer.finish()?;
@@ -145,12 +144,10 @@ fn drain(
     capture: &IAudioCaptureClient,
     pcm: &mut [u8],
     writer: &mut wave::Writer,
-    stop: Option<&AtomicBool>,
+    stop: &dyn Fn() -> bool,
 ) -> Result<Option<f32>> {
     let mut peak = None;
-    while !stop.is_some_and(|s| s.load(Ordering::Acquire))
-        && unsafe { capture.GetNextPacketSize()? } > 0
-    {
+    while !stop() && unsafe { capture.GetNextPacketSize()? } > 0 {
         let mut data = std::ptr::null_mut();
         let mut frames = 0;
         let mut flags = 0;

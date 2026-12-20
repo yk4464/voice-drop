@@ -6,7 +6,9 @@ mod system;
 mod tray;
 
 use std::{
+    cell::RefCell,
     path::PathBuf,
+    rc::{Rc, Weak},
     sync::{
         Arc,
         atomic::{AtomicU32, Ordering},
@@ -65,6 +67,7 @@ fn start() -> Result<()> {
 
 enum Event {
     Input(Signal),
+    RecordingChanged,
     Settings(Action),
     Command(Command),
     Menu,
@@ -100,7 +103,7 @@ enum Operation {
 
 struct Job {
     anchor: isize,
-    capture: Option<Capture>,
+    capture: Option<Rc<Capture>>,
     control: Arc<Control>,
     // 必须在消息线程持有焦点钩子，直至附件操作完全结束。
     _guard: Option<Guard>,
@@ -108,7 +111,7 @@ struct Job {
 
 impl Job {
     fn recording(&self) -> bool {
-        self.capture.as_ref().is_some_and(Capture::recording)
+        self.capture.as_deref().is_some_and(Capture::recording)
     }
 }
 
@@ -118,6 +121,7 @@ struct Desktop {
     library: Option<Library>,
     queue: Queue,
     keys: Listener,
+    active_capture: Rc<RefCell<Weak<Capture>>>,
     window: SettingsWindow,
     history: History,
     overlay: Overlay,
@@ -146,7 +150,18 @@ impl Desktop {
         let settings = queue.clone();
         let cancel = queue.clone();
         let finish = queue.clone();
-        let mut keys = Listener::new(move |key| input.post(Event::Input(key)))?;
+        let active_capture = Rc::new(RefCell::new(Weak::<Capture>::new()));
+        let active = active_capture.clone();
+        let mut keys = Listener::new(move |key| {
+            // 移动或缩放窗口时 Windows 会接管消息循环。按键回调只更新停止标志，
+            // 采集线程也检查尾音截止时间，无需等待外层消息循环恢复。
+            let consumed = active.borrow().upgrade().is_some_and(|c| c.handle(key));
+            input.post(if consumed {
+                Event::RecordingChanged
+            } else {
+                Event::Input(key)
+            });
+        })?;
         keys.set_enabled(false);
         let app = Self {
             settings: Settings::default(),
@@ -161,6 +176,7 @@ impl Desktop {
             root,
             queue,
             keys,
+            active_capture,
             peak,
             tray,
             job: None,
@@ -227,11 +243,9 @@ impl Desktop {
                 cleanup = now + Duration::from_hours(6);
             }
             if let Some(capture) = self.capture() {
-                let active = capture.recording();
                 if capture.tick(now) {
                     self.present(Phase::Starting, "正在打开麦克风");
-                }
-                if active && !self.recording() {
+                } else if !capture.recording() {
                     self.sync_input();
                 }
             }
@@ -278,6 +292,7 @@ impl Desktop {
         }
         match event {
             Event::Input(key) => self.input(key)?,
+            Event::RecordingChanged => {}
             Event::Settings(action) => self.action(action)?,
             Event::Command(cmd) => self.command(cmd)?,
             Event::Menu => self.menu()?,
@@ -333,8 +348,8 @@ impl Desktop {
         Ok(())
     }
 
-    fn capture(&mut self) -> Option<&mut Capture> {
-        self.job.as_mut()?.capture.as_mut()
+    fn capture(&self) -> Option<&Capture> {
+        self.job.as_ref()?.capture.as_deref()
     }
 
     fn recording(&self) -> bool {
@@ -373,15 +388,16 @@ impl Desktop {
     }
 
     fn input(&mut self, key: Signal) -> Result<()> {
+        // 短按时按下与松开可能在开始采集之前就已同时入队。
+        if self.capture().is_some_and(|capture| capture.handle(key)) {
+            return Ok(());
+        }
         match key {
             Signal::Pressed(hwnd) if self.job.is_none() => {
                 if self.available() && !self.paused && !self.editing && !self.binding {
                     self.begin(hwnd, Operation::Record)?;
                 }
             }
-            Signal::Pressed(_) if self.settings.mode == TalkMode::Toggle => self.finish(),
-            Signal::Released if self.settings.mode == TalkMode::Hold => self.finish(),
-            Signal::Cancelled => self.cancel(),
             Signal::Interrupted => {
                 if let Some(job) = &self.job {
                     job.control.interrupt();
@@ -588,7 +604,11 @@ impl Desktop {
 
     fn begin(&mut self, anchor: isize, operation: Operation) -> Result<()> {
         let mut library = self.library.clone().context("录音列表无法加载。")?;
-        let capture = matches!(operation, Operation::Record).then(Capture::new);
+        let capture = matches!(operation, Operation::Record)
+            .then(|| Rc::new(Capture::new(self.settings.mode)));
+        if let Some(active) = &capture {
+            *self.active_capture.borrow_mut() = Rc::downgrade(active);
+        }
         let control = match &capture {
             Some(c) => c.control.clone(),
             None if matches!(operation, Operation::Retry(_)) => Arc::new(Control::for_retry()),

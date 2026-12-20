@@ -2,7 +2,6 @@ use std::collections::HashSet;
 use std::fs::{self, File};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::Path;
-use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -42,10 +41,7 @@ fn enumerate_only_and_cancel_before_start() -> Result<()> {
     }
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("取消.wav");
-    assert_eq!(
-        record(None, &path, &AtomicBool::new(true), |_| panic!())?,
-        Duration::ZERO
-    );
+    assert_eq!(record(None, &path, || true, |_| panic!())?, Duration::ZERO);
     assert!(!path.exists());
     Ok(())
 }
