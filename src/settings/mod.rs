@@ -232,6 +232,10 @@ impl SettingsWindow {
         unsafe { IsWindowVisible(self.ui.hwnd) != 0 }
     }
 
+    pub fn on_screen(&self) -> bool {
+        self.is_visible() && unsafe { IsIconic(self.ui.hwnd) == 0 }
+    }
+
     pub fn show(&mut self, settings: &Settings, startup: bool) {
         if !self.is_visible() {
             self.ui.populate(settings, startup, Vec::new());

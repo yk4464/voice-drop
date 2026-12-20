@@ -1,5 +1,7 @@
 #![windows_subsystem = "windows"]
 
+#[cfg(test)]
+mod desktop_test;
 mod history;
 mod monitor;
 mod recording;
@@ -392,6 +394,7 @@ impl Desktop {
                 self.job = None;
                 if let Some(id) = review
                     && !self.exiting
+                    && self.window.on_screen()
                     && self.window.showing_record()
                 {
                     self.window.show_new_recording(id);
@@ -947,6 +950,7 @@ impl Desktop {
     fn present(&mut self, phase: Phase, text: &str) {
         if !self.exiting
             && let Some(job) = &self.job
+            && !(job.exporting && (phase == Phase::Processing || self.window.on_screen()))
             && let Err(e) = self.overlay.present(phase, text, job.anchor)
         {
             self.report(format!("{e:#}"));
