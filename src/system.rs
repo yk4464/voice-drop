@@ -47,6 +47,22 @@ pub fn open_folder(path: &Path) -> Result<()> {
     Ok(())
 }
 
+pub fn reveal(path: &Path) -> Result<()> {
+    use windows::Win32::{
+        System::Com::CoTaskMemFree,
+        UI::Shell::{SHOpenFolderAndSelectItems, SHParseDisplayName},
+    };
+    use windows::core::HSTRING;
+    unsafe {
+        let mut item = null_mut();
+        SHParseDisplayName(&HSTRING::from(path), None, &mut item, 0, None)
+            .context("找不到录音文件。")?;
+        let result = SHOpenFolderAndSelectItems(item, None, 0);
+        CoTaskMemFree(Some(item.cast()));
+        result.context("无法在文件夹中显示录音。")
+    }
+}
+
 pub fn expand_folder(path: &Path) -> Result<PathBuf> {
     let name = path.to_str().context("录音目录无效。")?.trim();
     ensure!(!name.contains('\0'), "录音目录无效。");

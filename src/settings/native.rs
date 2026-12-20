@@ -5,11 +5,13 @@ use windows::{
         Graphics::Gdi::HDC as WinHdc,
         System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree},
         UI::Shell::{
-            FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, IShellItem,
+            Common::COMDLG_FILTERSPEC, FOS_DONTADDTORECENT, FOS_FORCEFILESYSTEM,
+            FOS_OVERWRITEPROMPT, FOS_PICKFOLDERS, FOS_STRICTFILETYPES, FileOpenDialog,
+            FileSaveDialog, IFileDialog, IFileOpenDialog, IFileSaveDialog, IShellItem,
             SHCreateItemFromParsingName, SIGDN_FILESYSPATH,
         },
     },
-    core::{HRESULT, HSTRING},
+    core::{HRESULT, HSTRING, PCWSTR},
 };
 use windows_sys::{
     Win32::{
@@ -70,6 +72,39 @@ pub(super) fn choose_folder(owner: HWND, current: &str) -> Result<Option<String>
             let folder: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(current), None)?;
             dialog.SetFolder(&folder)?;
         }
+        selected_path(owner, &dialog)
+    }
+}
+
+pub(super) fn save_as(owner: HWND, source: &Path) -> Result<Option<PathBuf>> {
+    let ext = source.extension().unwrap_or_default().to_string_lossy();
+    let stem = source.file_stem().unwrap_or_default().to_string_lossy();
+    let label = wide(&format!("{} 音频", ext.to_uppercase()));
+    let pattern = wide(&format!("*.{ext}"));
+    unsafe {
+        let dialog: IFileSaveDialog =
+            CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER)?;
+        // 写入时只创建新文件，不向用户显示实际上不会执行的替换确认。
+        dialog.SetOptions(
+            (dialog.GetOptions()?
+                | FOS_FORCEFILESYSTEM
+                | FOS_STRICTFILETYPES
+                | FOS_DONTADDTORECENT)
+                & !FOS_OVERWRITEPROMPT,
+        )?;
+        dialog.SetTitle(windows::core::w!("保存录音副本"))?;
+        dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
+            pszName: PCWSTR(label.as_ptr()),
+            pszSpec: PCWSTR(pattern.as_ptr()),
+        }])?;
+        dialog.SetDefaultExtension(&HSTRING::from(ext.as_ref()))?;
+        dialog.SetFileName(&HSTRING::from(format!("{stem}-副本.{ext}")))?;
+        Ok(selected_path(owner, &dialog)?.map(PathBuf::from))
+    }
+}
+
+fn selected_path(owner: HWND, dialog: &IFileDialog) -> Result<Option<String>> {
+    unsafe {
         if let Err(err) = dialog.Show(Some(WinHwnd(owner))) {
             if err.code() == HRESULT::from_win32(ERROR_CANCELLED) {
                 return Ok(None);
@@ -432,6 +467,10 @@ impl Ui {
         unsafe {
             match msg {
                 WM_MOUSEMOVE => {
+                    if let Some(Control::Seek(index)) = self.pressed.get() {
+                        self.seek(index, x, false);
+                        return;
+                    }
                     if self.pressed.get() == Some(Control::Scroll) {
                         let lay = self.layout();
                         let range = (lay.page.h - lay.thumb().h).max(1.);
@@ -460,6 +499,8 @@ impl Ui {
                     }
                     if hit == Some(Control::Scroll) {
                         self.drag.set(y - self.layout().thumb().y);
+                    } else if let Some(Control::Seek(index)) = hit {
+                        self.seek(index, x, false);
                     }
                     if hit.is_some() {
                         self.pressed.set(hit);
@@ -469,12 +510,15 @@ impl Ui {
                 }
                 WM_LBUTTONUP => {
                     let pressed = self.pressed.take();
+                    if let Some(Control::Seek(index)) = pressed {
+                        self.seek(index, x, true);
+                    }
                     if pressed.is_some() {
                         ReleaseCapture();
                     }
                     if let Some(control) = hit
                         && pressed == hit
-                        && control != Control::Scroll
+                        && !matches!(control, Control::Scroll | Control::Seek(_))
                     {
                         self.click(control);
                     }
@@ -544,7 +588,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 );
                 ui.update();
             }
-            WM_SIZE if wp as u32 == SIZE_MINIMIZED => ui.finish_motion(),
+            WM_SIZE if wp as u32 == SIZE_MINIMIZED => {
+                ui.finish_motion();
+                (ui.callback)(Action::Stop);
+            }
             WM_SIZE => ui.update(),
             WM_CLOSE => ui.hide(),
             WM_ACTIVATE if wp as u16 as u32 == WA_INACTIVE => {
@@ -583,6 +630,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MOUSEMOVE => ui.mouse(msg, lp),
             WM_CAPTURECHANGED => {
                 ui.pressed.set(None);
+                ui.form.borrow_mut().seeking = None;
                 ui.invalidate();
             }
             WM_MOUSELEAVE => {

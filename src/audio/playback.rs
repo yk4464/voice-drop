@@ -91,6 +91,11 @@ pub fn play(
     commands: &Receiver<PlaybackCommand>,
     mut update: impl FnMut(Progress),
 ) -> Result<()> {
+    let mut next = match commands.try_recv() {
+        Ok(command) => Some(command),
+        Err(TryRecvError::Empty) => None,
+        Err(TryRecvError::Disconnected) => return Ok(()),
+    };
     let _apartment = Apartment::enter()?;
     let mut decoder = Decoder::open(path, pending_wav).context("无法读取录音。")?;
     let mut output = Output::open().context("无法打开默认播放设备。")?;
@@ -99,7 +104,6 @@ pub fn play(
     let mut paused = false;
     let mut eof = false;
     let mut next_update = Instant::now();
-    let mut next = None;
     loop {
         let command = match next.take().map_or_else(|| commands.try_recv(), Ok) {
             Ok(command) => Some(command),

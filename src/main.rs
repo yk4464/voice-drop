@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 
+mod history;
 mod recording;
 mod system;
 mod tray;
@@ -22,12 +23,13 @@ use voice_drop::{
     input::{Listener, Signal},
     model::TalkMode,
     overlay::{Overlay, Phase},
-    settings::{Action, HistoryRow, SettingsWindow},
+    settings::{Action, SettingsWindow},
     storage::{self, Clip, Library, Settings},
 };
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows_sys::Win32::{Foundation::HWND, UI::WindowsAndMessaging::*};
 
+use history::History;
 use recording::{Capture, Control, Feedback};
 use system::{Instance, Startup};
 use tray::{Command, Tray};
@@ -69,6 +71,7 @@ enum Event {
     Interrupt,
     Taskbar,
     Devices(u64, Result<Vec<Device>>),
+    History(history::Update),
     Progress(Phase),
     Done(Library, Result<Feedback>),
 }
@@ -87,6 +90,12 @@ impl Queue {
             }
         }
     }
+}
+
+enum Operation {
+    Record,
+    Retry(Clip),
+    SaveCopy(Clip, PathBuf),
 }
 
 struct Job {
@@ -110,6 +119,7 @@ struct Desktop {
     queue: Queue,
     keys: Listener,
     window: SettingsWindow,
+    history: History,
     overlay: Overlay,
     peak: Arc<AtomicU32>,
     tray: Tray,
@@ -142,6 +152,7 @@ impl Desktop {
             settings: Settings::default(),
             library: None,
             window: SettingsWindow::new(move |a| settings.post(Event::Settings(a)))?,
+            history: History::default(),
             overlay: Overlay::new(
                 peak.clone(),
                 move || cancel.post(Event::Command(Command::Cancel)),
@@ -209,7 +220,7 @@ impl Desktop {
                 }
                 next_tick = now + Duration::from_secs(1);
             }
-            if now >= cleanup && self.job.is_none() && !self.exiting {
+            if now >= cleanup && self.job.is_none() && !self.exiting && !self.history.playing() {
                 if let Err(e) = self.cleanup() {
                     self.report(format!("{e:#}"));
                 }
@@ -272,11 +283,13 @@ impl Desktop {
             Event::Menu => self.menu()?,
             Event::Taskbar => self.tray.add()?,
             Event::Interrupt => {
+                self.history.stop(&mut self.window);
                 if let Some(job) = &self.job {
                     job.control.interrupt();
                 }
                 self.keys.reset();
             }
+            Event::History(update) => return self.history.update(update, &mut self.window),
             Event::Devices(id, result) => {
                 if id == self.devices_request && self.window.is_visible() {
                     match result {
@@ -363,7 +376,7 @@ impl Desktop {
         match key {
             Signal::Pressed(hwnd) if self.job.is_none() => {
                 if self.available() && !self.paused && !self.editing && !self.binding {
-                    self.begin(hwnd, None)?;
+                    self.begin(hwnd, Operation::Record)?;
                 }
             }
             Signal::Pressed(_) if self.settings.mode == TalkMode::Toggle => self.finish(),
@@ -409,10 +422,36 @@ impl Desktop {
             Action::Choose(picker) => {
                 // 系统菜单和目录对话框会接管消息循环，期间主线程无法响应松键和取消。
                 ensure!(self.job.is_none(), "请先结束录音，再打开选择窗口。");
+                self.history.stop(&mut self.window);
                 self.keys.set_enabled(false);
                 let result = self.window.choose(picker);
                 self.sync_input();
                 result?;
+            }
+            Action::History(true) => self.refresh_history(),
+            Action::History(false) => self.history.leave(&mut self.window),
+            Action::Play(id) if self.window.viewing_history() => {
+                ensure!(self.job.is_none(), "请先结束录音，再试听。");
+                let library = self.library.as_ref().context("录音列表无法加载。")?;
+                self.history
+                    .play(id, library, &mut self.window, &self.queue)?;
+            }
+            Action::Play(_) => {}
+            Action::Seek(id, fraction) => self.history.seek(&id, fraction),
+            Action::Stop => self.history.stop(&mut self.window),
+            Action::Reveal(id) => {
+                let library = self.library.as_ref().context("录音列表无法加载。")?;
+                let file = library.preview_path(history::find(library, &id)?)?;
+                system::reveal(&file)?;
+            }
+            Action::SaveCopy(id, destination) => {
+                ensure!(self.job.is_none(), "请先结束当前录音或处理。");
+                let library = self.library.as_ref().context("录音列表无法加载。")?;
+                let clip = history::find(library, &id)?.clone();
+                self.begin(
+                    unsafe { GetForegroundWindow() } as isize,
+                    Operation::SaveCopy(clip, destination),
+                )?;
             }
             Action::Refresh => {
                 self.devices_request += 1;
@@ -434,6 +473,10 @@ impl Desktop {
     fn command(&mut self, command: Command) -> Result<()> {
         match command {
             Command::Settings => self.show(),
+            Command::History => {
+                self.show();
+                self.window.show_history();
+            }
             Command::Pause | Command::Resume if self.job.is_none() => {
                 self.paused = command == Command::Pause
             }
@@ -457,7 +500,7 @@ impl Desktop {
     fn menu(&mut self) -> Result<()> {
         use Command::*;
         let idle = self.job.is_none();
-        let mut items = vec![(Settings, true)];
+        let mut items = vec![(Settings, true), (History, self.library.is_some())];
         if self.recording() {
             items.extend([(Finish, true), (Cancel, true)]);
         } else {
@@ -485,11 +528,8 @@ impl Desktop {
 
     fn show(&mut self) {
         let startup = Startup::read();
-        self.window.show(
-            &self.settings,
-            startup.as_ref().is_ok_and(Startup::enabled),
-            history(self.library.as_ref()),
-        );
+        self.window
+            .show(&self.settings, startup.as_ref().is_ok_and(Startup::enabled));
         if let Err(e) = startup {
             self.report(format!("{e:#}"));
         }
@@ -535,16 +575,21 @@ impl Desktop {
         }
         .context("未找到可用录音。")?
         .clone();
-        self.begin(unsafe { GetForegroundWindow() } as isize, Some(clip))
+        self.begin(
+            unsafe { GetForegroundWindow() } as isize,
+            Operation::Retry(clip),
+        )
     }
 
-    fn begin(&mut self, anchor: isize, retry: Option<Clip>) -> Result<()> {
+    fn begin(&mut self, anchor: isize, operation: Operation) -> Result<()> {
         let mut library = self.library.clone().context("录音列表无法加载。")?;
-        let capture = retry.is_none().then(Capture::new);
-        let control = capture
-            .as_ref()
-            .map(|c| c.control.clone())
-            .unwrap_or_else(|| Arc::new(Control::for_retry()));
+        let capture = matches!(operation, Operation::Record).then(Capture::new);
+        let control = match &capture {
+            Some(c) => c.control.clone(),
+            None if matches!(operation, Operation::Retry(_)) => Arc::new(Control::for_retry()),
+            None => Arc::default(),
+        };
+        let preview = self.history.before_job(&mut self.window);
         let guard = capture.as_ref().map(|_| Guard::start(anchor));
         let session = guard.as_ref().map(Guard::session);
         let worker = control.clone();
@@ -556,17 +601,23 @@ impl Desktop {
             .name("VoiceDrop.Audio".into())
             .spawn(move || {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    if let Some(clip) = retry {
-                        recording::retry(&mut library, clip, &worker)
-                    } else {
-                        recording::record(
+                    history::finish(preview)?;
+                    match operation {
+                        Operation::Retry(clip) => recording::retry(&mut library, clip, &worker),
+                        Operation::SaveCopy(clip, destination) => {
+                            library
+                                .save_copy(&clip, &destination)
+                                .context("录音另存失败。")?;
+                            Ok((Phase::Success, "录音副本已保存".to_owned()))
+                        }
+                        Operation::Record => recording::record(
                             &mut library,
                             &settings,
                             &worker,
                             &peak,
                             session.context("无法获取录音窗口。")?,
                             |p| queue.post(Event::Progress(p)),
-                        )
+                        ),
                     }
                 }))
                 .unwrap_or_else(|_| Err(anyhow::anyhow!("音频处理线程异常退出，请检查录音文件。")));
@@ -608,6 +659,7 @@ impl Desktop {
 
     fn exit(&mut self) {
         self.exiting = true;
+        self.history.leave(&mut self.window);
         self.keys.set_enabled(false);
         if let Some(job) = &self.job {
             job.control.interrupt();
@@ -615,8 +667,16 @@ impl Desktop {
     }
 
     fn refresh_history(&mut self) {
-        if self.window.is_visible() {
-            self.window.set_history(history(self.library.as_ref()));
+        if self.window.viewing_history() && !self.exiting {
+            let result = self
+                .library
+                .as_ref()
+                .context("录音列表无法加载。")
+                .and_then(|library| self.history.refresh(library, &self.queue));
+            if let Err(e) = result {
+                self.window.set_history(Vec::new(), true);
+                self.report(format!("{e:#}"));
+            }
         }
     }
 
@@ -644,26 +704,6 @@ impl Desktop {
 fn configure(listener: &mut Listener, settings: &Settings) -> Result<()> {
     let scope = settings.clone();
     listener.configure(settings.hotkey, move |hwnd| scope.allows(hwnd))
-}
-
-fn history(library: Option<&Library>) -> Vec<HistoryRow> {
-    let Some(library) = library else {
-        return vec![];
-    };
-    let mut entries = library.items().iter().collect::<Vec<_>>();
-    entries.sort_by_key(|clip| std::cmp::Reverse((clip.pending, clip.created_utc)));
-    entries
-        .into_iter()
-        .filter_map(|clip| {
-            Some(HistoryRow {
-                id: clip.id.clone(),
-                label: clip.label(),
-                path: library.available_path(clip)?,
-                pending: clip.pending,
-            })
-        })
-        .take(80)
-        .collect()
 }
 
 #[cfg(test)]

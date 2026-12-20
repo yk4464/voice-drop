@@ -225,16 +225,7 @@ fn settings_pages_and_save() -> Result<()> {
     assert!(settings.restricted && settings.auto_send);
     assert_eq!(settings.allowed_apps, ["Codex", "notepad.exe"]);
     assert_eq!(settings.folder, s.folder);
-    win.set_history(
-        (0..12)
-            .map(|n| HistoryRow {
-                id: n.to_string(),
-                label: format!("12-19  05:37:{:02}", 16 + n),
-                pending: n < 2,
-                path: PathBuf::from(["1.wav", "2.m4a", "3.ogg", "4.mp3"][n % 4]),
-            })
-            .collect(),
-    );
+    win.set_history(example_history(), false);
     let ui = &win.ui;
     ui.click(Control::Nav(Page::History));
     render(ui, "HistoryTab", 96, 736, 536)?;
@@ -260,18 +251,127 @@ fn settings_pages_and_save() -> Result<()> {
     Ok(())
 }
 
+fn example_history() -> Vec<HistoryRow> {
+    (0..12)
+        .map(|n| HistoryRow {
+            id: n.to_string(),
+            label: format!("12-19  15:{:02}:{:02}", 48 - n * 3, 53 - n * 3),
+            pending: n == 0,
+            original: n == 0,
+            bytes: [1_152_044, 473_408, 247_590, 443_962, 2_309_356][n % 5],
+            duration: Some(Ok(Duration::from_secs([12, 39, 82, 27, 24][n % 5]))),
+            path: PathBuf::from(["1.wav", "2.m4a", "3.ogg", "4.mp3", "5.wav"][n % 5]),
+        })
+        .collect()
+}
+
+#[test]
+fn history_seeking_and_keys_target_the_playing_recording() -> Result<()> {
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let sink = events.clone();
+    let win = SettingsWindow::new(move |a| sink.borrow_mut().push(a))?;
+    let ui = &win.ui;
+    ui.populate(&Settings::default(), false, example_history());
+    win.show_history();
+    assert!(matches!(
+        events.borrow_mut().pop(),
+        Some(Action::History(true))
+    ));
+    ui.click(Control::Play(1));
+    assert!(matches!(events.borrow_mut().pop(), Some(Action::Play(id)) if id == "1"));
+    let mut playing = Progress {
+        position: Duration::from_secs(16),
+        duration: Duration::from_secs(39),
+        paused: false,
+    };
+    win.set_progress("1", playing);
+    render(ui, "Playing", 96, 736, 536)?;
+    assert_eq!(ui.hit(240., 189.), Some(Control::Play(1)));
+    assert_eq!(ui.hit(678., 189.), Some(Control::More(1)));
+    assert_eq!(ui.hit(365., 202.), Some(Control::Seek(1)));
+    assert_eq!(ui.hit(365., 128.), None);
+    let area = ui
+        .hits
+        .borrow()
+        .iter()
+        .find(|h| h.control == Control::Seek(1))
+        .unwrap()
+        .area;
+    ui.seek(1, area.x + area.w * 0.75, false);
+    assert_eq!(ui.form.borrow().seeking, Some(0.75));
+    assert!(events.borrow().is_empty());
+    ui.seek(1, area.x + area.w * 0.75, true);
+    assert!(
+        matches!(events.borrow_mut().pop(), Some(Action::Seek(id, fraction)) if id == "1" && fraction == 0.75)
+    );
+    ui.seek(1, -50., true);
+    assert!(matches!(
+        events.borrow_mut().pop(),
+        Some(Action::Seek(_, 0.))
+    ));
+    ui.key(VK_SPACE);
+    assert!(matches!(events.borrow_mut().pop(), Some(Action::Play(id)) if id == "1"));
+    playing.paused = true;
+    playing.duration = Duration::from_secs(5400);
+    win.set_progress("1", playing);
+    for dpi in [120, 144, 192] {
+        render(ui, &format!("Paused-{dpi}"), dpi, 662, 422)?;
+        assert_eq!(ui.hit(240., 189.), Some(Control::Play(1)));
+        assert_eq!(ui.hit(365., 202.), Some(Control::Seek(1)));
+    }
+    ui.key(VK_RIGHT);
+    assert!(
+        matches!(events.borrow_mut().pop(), Some(Action::Seek(id, f)) if id == "1" && (f * 5400. - 21.).abs() < 0.001)
+    );
+    ui.key(VK_ESCAPE);
+    assert!(matches!(events.borrow_mut().pop(), Some(Action::Stop)));
+    win.stop_preview();
+    ui.click(Control::More(0));
+    assert!(
+        matches!(events.borrow_mut().pop(), Some(Action::Choose(Picker::Recording(id))) if id == "0")
+    );
+    ui.click(Control::Nav(Page::Record));
+    assert!(matches!(
+        events.borrow_mut().pop(),
+        Some(Action::History(false))
+    ));
+    Ok(())
+}
+
+#[test]
+fn reordering_history_cancels_the_pressed_action() -> Result<()> {
+    let mut win = SettingsWindow::new(|_| {})?;
+    win.ui
+        .populate(&Settings::default(), false, example_history());
+    win.show_history();
+    render(&win.ui, "HistoryOrder", 96, 736, 536)?;
+    win.ui.focus.set(Some(Control::Copy(0)));
+    win.ui.pressed.set(Some(Control::Play(1)));
+    let mut rows = example_history();
+    rows.swap(0, 1);
+    win.set_history(rows, false);
+    assert_eq!(win.ui.pressed.get(), None);
+    assert_eq!(win.ui.focus.get(), None);
+    assert_eq!(win.ui.hit(240., 189.), None);
+    Ok(())
+}
+
 #[test]
 fn native_pickers_wait_for_the_recording_controller() -> Result<()> {
     let events = Rc::new(RefCell::new(Vec::new()));
     let sink = events.clone();
     let win = SettingsWindow::new(move |a| sink.borrow_mut().push(a))?;
     win.ui.populate(&Settings::default(), false, Vec::new());
-    for control in [Control::Device, Control::Days, Control::Browse] {
+    for (control, picker) in [
+        (Control::Device, Picker::Device),
+        (Control::Days, Picker::Days),
+        (Control::Browse, Picker::Folder),
+    ] {
         win.ui.click(control);
-        let Some(Action::Choose(Picker(request))) = events.borrow_mut().pop() else {
+        let Some(Action::Choose(request)) = events.borrow_mut().pop() else {
             panic!("选择窗口没有交给主消息循环调度");
         };
-        assert_eq!(request, control);
+        assert_eq!(request, picker);
         assert!(events.borrow().is_empty());
     }
     Ok(())

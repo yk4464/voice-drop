@@ -62,6 +62,8 @@ pub(super) enum Font {
     Icon,
     Tool,
     Status,
+    Detail,
+    Time,
 }
 
 pub(super) struct Canvas {
@@ -95,6 +97,8 @@ impl Canvas {
                 (17., false, true, true, false),
                 (14., false, true, true, false),
                 (13., false, false, false, true),
+                (13., false, false, false, false),
+                (13., false, false, false, false),
             ] {
                 let font = writer.CreateTextFormat(
                     if icon {
@@ -118,6 +122,8 @@ impl Canvas {
                 font.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
                 if centered {
                     font.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+                } else if fonts.len() == Font::Time as usize {
+                    font.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING)?;
                 }
                 if !wrap {
                     font.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;

@@ -35,10 +35,11 @@ pub enum Command {
     Folder,
     Error,
     Exit,
+    History,
 }
 
 impl Command {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::Settings,
         Self::Pause,
         Self::Resume,
@@ -49,6 +50,7 @@ impl Command {
         Self::Folder,
         Self::Error,
         Self::Exit,
+        Self::History,
     ];
     fn by_id(id: usize) -> Option<Self> {
         Self::ALL.iter().find(|c| **c as usize == id).copied()
@@ -56,6 +58,7 @@ impl Command {
     fn label(self) -> &'static str {
         match self {
             Self::Settings => "打开设置",
+            Self::History => "最近录音",
             Self::Pause => "暂停快捷键",
             Self::Resume => "恢复快捷键",
             Self::Finish => "结束录音",
