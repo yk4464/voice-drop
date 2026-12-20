@@ -1,14 +1,11 @@
-**/bin/
-**/obj/
 .vs/
 .idea/
-*.user
-*.suo
-*.nupkg
+**/obj/
+**/bin/
+!/src/bin/
 *.pfx
 artifacts/
 target/
-TestResults/
 *.wav
 *.m4a
 *.mp3

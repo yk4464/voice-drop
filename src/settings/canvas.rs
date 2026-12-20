@@ -1,0 +1,215 @@
+use windows::{
+    Win32::{
+        Foundation::RECT,
+        Graphics::{
+            Direct2D::{Common::*, *},
+            DirectWrite::*,
+            Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
+            Gdi::HDC,
+        },
+    },
+    core::{Result, w},
+};
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+pub(super) fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
+    Rect { x, y, w, h }
+}
+
+impl Rect {
+    fn native(self) -> D2D_RECT_F {
+        D2D_RECT_F {
+            left: self.x,
+            top: self.y,
+            right: self.x + self.w,
+            bottom: self.y + self.h,
+        }
+    }
+    pub fn contains(self, x: f32, y: f32) -> bool {
+        (self.x..self.x + self.w).contains(&x) && (self.y..self.y + self.h).contains(&y)
+    }
+    pub fn inset(self, d: f32) -> Self {
+        rect(self.x + d, self.y + d, self.w - 2. * d, self.h - 2. * d)
+    }
+}
+
+fn color(rgb: u32) -> D2D1_COLOR_F {
+    let channel = |value: u32| (value & 255) as f32 / 255.;
+    D2D1_COLOR_F {
+        r: channel(rgb >> 16),
+        g: channel(rgb >> 8),
+        b: channel(rgb),
+        a: 1.,
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Font {
+    Heading,
+    Brand,
+    Body,
+    Selected,
+    Small,
+    Button,
+    Primary,
+    Icon,
+    Tool,
+    Status,
+}
+
+pub(super) struct Canvas {
+    target: ID2D1DCRenderTarget,
+    brush: ID2D1SolidColorBrush,
+    fonts: Vec<IDWriteTextFormat>,
+}
+
+impl Canvas {
+    pub fn new() -> Result<Self> {
+        unsafe {
+            let factory: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
+            let target = factory.CreateDCRenderTarget(&D2D1_RENDER_TARGET_PROPERTIES {
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_IGNORE,
+                },
+                ..Default::default()
+            })?;
+            let brush = target.CreateSolidColorBrush(&color(0), None)?;
+            let writer: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+            let mut fonts = Vec::new();
+            for (size, bold, centered, icon, wrap) in [
+                (22., true, false, false, false),
+                (19., true, false, false, false),
+                (15., false, false, false, false),
+                (15., true, false, false, false),
+                (14., false, false, false, false),
+                (14., false, true, false, false),
+                (14., true, true, false, false),
+                (17., false, true, true, false),
+                (14., false, true, true, false),
+                (13., false, false, false, true),
+            ] {
+                let font = writer.CreateTextFormat(
+                    if icon {
+                        w!("Segoe MDL2 Assets")
+                    } else if size == 19. {
+                        w!("Segoe UI")
+                    } else {
+                        w!("Microsoft YaHei UI")
+                    },
+                    None,
+                    if bold {
+                        DWRITE_FONT_WEIGHT_SEMI_BOLD
+                    } else {
+                        DWRITE_FONT_WEIGHT_NORMAL
+                    },
+                    DWRITE_FONT_STYLE_NORMAL,
+                    DWRITE_FONT_STRETCH_NORMAL,
+                    size,
+                    w!("zh-CN"),
+                )?;
+                font.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+                if centered {
+                    font.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+                }
+                if !wrap {
+                    font.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+                }
+                if !icon {
+                    let ellipsis = writer.CreateEllipsisTrimmingSign(&font)?;
+                    font.SetTrimming(
+                        &DWRITE_TRIMMING {
+                            granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                            ..Default::default()
+                        },
+                        &ellipsis,
+                    )?;
+                }
+                fonts.push(font);
+            }
+            Ok(Self {
+                target,
+                brush,
+                fonts,
+            })
+        }
+    }
+
+    pub fn begin(&self, dc: HDC, width: i32, height: i32, dpi: f32) -> Result<()> {
+        unsafe {
+            self.target.BindDC(
+                dc,
+                &RECT {
+                    left: 0,
+                    top: 0,
+                    right: width,
+                    bottom: height,
+                },
+            )?;
+            self.target.SetDpi(dpi, dpi);
+            self.target
+                .SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            self.target.BeginDraw();
+            self.target.Clear(Some(&color(0x1b1b1d)));
+        }
+        Ok(())
+    }
+
+    pub fn end(&self) -> Result<()> {
+        unsafe { self.target.EndDraw(None, None) }
+    }
+
+    pub fn clip(&self, area: Rect) {
+        unsafe {
+            self.target
+                .PushAxisAlignedClip(&area.native(), D2D1_ANTIALIAS_MODE_ALIASED)
+        }
+    }
+
+    pub fn unclip(&self) {
+        unsafe { self.target.PopAxisAlignedClip() }
+    }
+
+    pub fn fill(&self, r: Rect, radius: f32, rgb: u32) {
+        unsafe {
+            self.brush.SetColor(&color(rgb));
+            self.target.FillRoundedRectangle(
+                &D2D1_ROUNDED_RECT {
+                    rect: r.native(),
+                    radiusX: radius,
+                    radiusY: radius,
+                },
+                &self.brush,
+            );
+        }
+    }
+
+    pub fn panel(&self, r: Rect, radius: f32, rgb: u32, edge: u32) {
+        self.fill(r, radius, edge);
+        self.fill(r.inset(1.), radius - 1., rgb);
+    }
+
+    pub fn text(&self, r: Rect, s: &str, font: Font, rgb: u32) {
+        if s.is_empty() || r.w <= 0. || r.h <= 0. {
+            return;
+        }
+        unsafe {
+            self.brush.SetColor(&color(rgb));
+            self.target.DrawText(
+                &s.encode_utf16().collect::<Vec<_>>(),
+                &self.fonts[font as usize],
+                &r.native(),
+                &self.brush,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                DWRITE_MEASURING_MODE_NATURAL,
+            );
+        }
+    }
+}

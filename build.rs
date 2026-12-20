@@ -5,6 +5,8 @@ fn main() -> std::io::Result<()> {
         .set_icon("assets/VoiceDrop.ico")
         .set_manifest_file("assets/app.manifest")
         .set("ProductName", "VoiceDrop")
+        .set("FileDescription", "VoiceDrop")
+        .set("LegalCopyright", "Copyright (c) 2026 yk4464")
         .set("OriginalFilename", "VoiceDrop.exe")
         .compile()
 }

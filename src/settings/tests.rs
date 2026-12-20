@@ -1,0 +1,209 @@
+use std::{fs, path::Path, rc::Rc};
+
+use super::*;
+use crate::model::{AudioFormat, TalkMode};
+
+fn render(ui: &Ui, name: &str, dpi: u32, width: i32, height: i32) -> Result<()> {
+    ui.dpi(dpi);
+    let w = ui.px(width as f32);
+    let h = ui.px(height as f32);
+    ui.form.borrow_mut().motion = None;
+    let pixels = unsafe {
+        // 原生 EDIT 在父窗口隐藏时不响应 WM_PRINTCLIENT。移至屏幕外且禁止激活。
+        let active = GetForegroundWindow();
+        SetWindowLongPtrW(
+            ui.hwnd,
+            GWL_EXSTYLE,
+            (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) as isize,
+        );
+        assert_ne!(
+            SetWindowPos(
+                ui.hwnd,
+                null_mut(),
+                -14000,
+                -14000,
+                w,
+                h,
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW
+            ),
+            0
+        );
+        ui.update();
+        let dc = CreateCompatibleDC(null_mut());
+        assert!(!dc.is_null());
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits = null_mut();
+        let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+        assert!(!bitmap.is_null() && !bits.is_null());
+        let old = SelectObject(dc, bitmap);
+        ui.paint(dc, w, h)?;
+        for (edit, area) in ui.editors.iter().zip(ui.layout().editors) {
+            if let Some(r) = area {
+                let mut p = POINT::default();
+                ClientToScreen(*edit, &mut p);
+                ScreenToClient(ui.hwnd, &mut p);
+                assert_eq!((p.x, p.y), (ui.px(r.x + 10.), ui.px(r.y + 10.)));
+                SetViewportOrgEx(dc, p.x, p.y, null_mut());
+                SendMessageW(*edit, WM_PRINTCLIENT, dc as usize, PRF_CLIENT as isize);
+                SetViewportOrgEx(dc, 0, 0, null_mut());
+            }
+        }
+        GdiFlush();
+        ShowWindow(ui.hwnd, SW_HIDE);
+        assert!(active != ui.hwnd && GetForegroundWindow() != ui.hwnd);
+        let pix = std::slice::from_raw_parts(bits.cast::<u8>(), (w * h * 4) as usize).to_vec();
+        SelectObject(dc, old);
+        DeleteObject(bitmap);
+        DeleteDC(dc);
+        pix
+    };
+    assert_eq!(&pixels[..3], &[0x15, 0x13, 0x13]);
+    for area in ui.layout().editors.into_iter().flatten() {
+        let x = ui.px(area.x + 10.);
+        let y = ui.px(area.y + 10.);
+        assert!(
+            (y..y + ui.px(18.)).any(|row| {
+                (x..x + ui.px(60.)).any(|column| pixels[((row * w + column) * 4) as usize] > 160)
+            }),
+            "编辑框未绘制文字"
+        );
+    }
+    let (bgra, tail) = pixels.as_chunks::<4>();
+    assert!(tail.is_empty());
+    assert!(bgra.iter().any(|p| p[0..3] == [0x67, 0x80, 0xff]));
+    if let Some(dir) = std::env::var_os("VOICEDROP_PREVIEW") {
+        fs::create_dir_all(&dir)?;
+        let file = fs::File::create(Path::new(&dir).join(format!("{name}.png")))?;
+        let mut png = png::Encoder::new(file, w as _, h as _);
+        png.set_color(png::ColorType::Rgb);
+        let rgb: Vec<u8> = bgra.iter().flat_map(|p| [p[2], p[1], p[0]]).collect();
+        png.write_header()?.write_image_data(&rgb)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn settings_pages_and_save() -> Result<()> {
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let sink = events.clone();
+    let mut win = SettingsWindow::new(move |a| sink.borrow_mut().push(a))?;
+    let s = Settings::default();
+    win.ui.populate(&s, false, Vec::new());
+    assert!(!win.is_visible());
+    win.set_devices(vec![Device {
+        id: "id".to_string(),
+        name: "麦克风 (USB Audio Device)".to_string(),
+        is_default: true,
+    }]);
+    let ui = &win.ui;
+    assert_eq!(ui.form.borrow().settings.format, AudioFormat::M4a);
+    ui.click(Control::Format(AudioFormat::Ogg));
+    render(ui, "RecordTab", 96, 736, 536)?;
+    assert_eq!(ui.layout().limit, 0.);
+    assert_eq!(ui.hit(534., 399.), Some(Control::Format(AudioFormat::Ogg)));
+    ui.click(Control::Mode(TalkMode::Toggle));
+    ui.click(Control::Nav(Page::Delivery));
+    render(ui, "DeliveryTab", 96, 736, 536)?;
+    assert_eq!(ui.layout().limit, 0.);
+    ui.click(Control::Restricted(true));
+    render(ui, "Restricted", 144, 736, 536)?;
+    assert_eq!(native::text(ui.editors[0]), "Codex");
+    assert_eq!(native::text(ui.editors[1]), s.folder.to_string_lossy());
+    assert_eq!(ui.layout().limit, 0.);
+    assert_eq!(ui.hit(300., 229.), Some(Control::Edit(0)));
+    ui.click(Control::AutoSend);
+    ui.click(Control::Startup);
+    native::set_text(ui.editors[0], "Codex，notepad.exe，NOTEPAD.EXE");
+    assert!(events.borrow().is_empty());
+    ui.click(Control::Save);
+    let Some(Action::Save(settings, true)) = events.borrow_mut().pop() else {
+        panic!("没有收到保存操作")
+    };
+    assert_eq!(settings.format, AudioFormat::Ogg);
+    assert_eq!(settings.mode, TalkMode::Toggle);
+    assert!(settings.restricted && settings.auto_send);
+    assert_eq!(settings.allowed_apps, ["Codex", "notepad.exe"]);
+    assert_eq!(settings.folder, s.folder);
+    win.set_history(
+        (0..12)
+            .map(|n| HistoryRow {
+                id: n.to_string(),
+                label: format!("12-19  05:37:{:02}", 16 + n),
+                pending: n < 2,
+                path: PathBuf::from(["1.wav", "2.m4a", "3.ogg", "4.mp3"][n % 4]),
+            })
+            .collect(),
+    );
+    let ui = &win.ui;
+    ui.click(Control::Nav(Page::History));
+    render(ui, "HistoryTab", 96, 736, 536)?;
+    assert_eq!(ui.hit(640., 110.), Some(Control::Copy(0)));
+    assert!(ui.layout().limit > 0.);
+    unsafe {
+        SetWindowPos(
+            ui.hwnd,
+            null_mut(),
+            0,
+            0,
+            662,
+            422,
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE,
+        );
+    }
+    ui.key(VK_END);
+    render(ui, "SmallHistory", 96, 662, 422)?;
+    assert_eq!(ui.hit(552., 304.), Some(Control::Copy(11)));
+    ui.click(Control::Copy(11));
+    assert!(matches!(events.borrow_mut().pop(), Some(Action::Copy(id)) if id == "11"));
+    assert!(!win.is_visible());
+    Ok(())
+}
+
+#[test]
+fn settings_binding_and_missing_device() -> Result<()> {
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let sink = events.clone();
+    let mut win = SettingsWindow::new(move |a| sink.borrow_mut().push(a))?;
+    let s = Settings {
+        device_id: Some("offline".to_string()),
+        ..Default::default()
+    };
+    win.ui.populate(&s, false, Vec::new());
+    win.set_devices(Vec::new());
+    win.ui.click(Control::Save);
+    assert!(events.borrow().is_empty());
+    assert!(win.ui.form.borrow().message.contains("未连接"));
+    win.ui.click(Control::Bind);
+    let key = Shortcut {
+        key: 5,
+        modifiers: 1,
+    };
+    win.bound(Some(key));
+    assert_eq!(win.ui.form.borrow().settings.hotkey, key);
+    win.ui.click(Control::Bind);
+    unsafe {
+        SendMessageW(win.ui.hwnd, WM_TIMER, BIND_TIMER, 0);
+    }
+    assert!(!win.ui.form.borrow().binding);
+    assert!(win.ui.form.borrow().message.contains("未检测到按键"));
+    assert!(matches!(
+        events.borrow().as_slice(),
+        [
+            Action::Binding(true),
+            Action::Binding(false),
+            Action::Binding(true),
+            Action::Binding(false)
+        ]
+    ));
+    Ok(())
+}

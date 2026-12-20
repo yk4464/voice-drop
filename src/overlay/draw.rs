@@ -230,12 +230,11 @@ impl Canvas {
             GdiFlush().ok().unwrap();
             std::slice::from_raw_parts(self.surface.bits, (size.cx * size.cy * 4) as usize).to_vec()
         };
-        for pixel in pixels.chunks_exact_mut(4) {
+        for pixel in pixels.as_chunks_mut::<4>().0 {
             pixel.swap(0, 2);
-            let alpha = pixel[3] as u16;
-            if alpha != 0 {
+            if let Some(alpha) = std::num::NonZeroU16::new(pixel[3] as u16) {
                 for color in &mut pixel[..3] {
-                    *color = ((*color as u16 * 255 + alpha / 2) / alpha).min(255) as u8;
+                    *color = ((*color as u16 * 255 + alpha.get() / 2) / alpha).min(255) as u8;
                 }
             }
         }
