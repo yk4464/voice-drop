@@ -572,6 +572,24 @@ fn library_search_and_filters_keep_the_selected_id() -> Result<()> {
         },
     );
     render(ui, "Library", 96, 864, 624)?;
+    let drag = |slot: usize| {
+        let y = ui.layout().row_y(slot) as i32 + 20;
+        let at = |x: i32| ((y << 16) | x) as isize;
+        // 消息只送给测试窗口，实际系统鼠标和剪贴板保持原状。
+        ui.pressed.set(Some(Control::Details(slot)));
+        ui.file_press.set((300., y as f32));
+        unsafe {
+            SendMessageW(ui.hwnd, WM_MOUSEMOVE, 0, at(350));
+            SendMessageW(ui.hwnd, WM_LBUTTONUP, 0, at(350));
+        }
+        assert!(ui.pressed.get().is_none());
+    };
+    drag(1);
+    assert!(matches!(events.borrow_mut().pop(), Some(Action::Drag(id)) if id == "1"));
+    let count = events.borrow().len();
+    drag(0);
+    assert_eq!(events.borrow().len(), count);
+    assert!(ui.form.borrow().message.contains("先恢复"));
     ui.pressed.set(Some(Control::Copy(1)));
     native::set_text(ui.editors[SEARCH], "  发布  Mp3  ");
     assert_eq!(ui.pressed.get(), None);

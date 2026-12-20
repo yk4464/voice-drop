@@ -81,6 +81,7 @@ pub enum Action {
     Seek(String, f32),
     Stop,
     Reveal(String),
+    Drag(String),
     SaveCopy(String, PathBuf),
     Export(Selection, PathBuf),
     CopySelection(Selection),
@@ -214,6 +215,7 @@ struct Ui {
     pressed: Cell<Option<Control>>,
     focus: Cell<Option<Control>>,
     drag: Cell<f32>,
+    file_press: Cell<(f32, f32)>,
 }
 
 pub struct SettingsWindow {

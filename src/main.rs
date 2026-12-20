@@ -650,6 +650,18 @@ impl Desktop {
                 let file = library.preview_path(history::find(library, &id)?)?;
                 system::reveal(&file)?;
             }
+            Action::Drag(id) if self.window.viewing_history() && !self.window.in_studio() => {
+                ensure!(self.job.is_none(), "请先结束录音，再拖出文件。");
+                let library = self.library.as_ref().context("录音列表无法加载。")?;
+                let file = library.open_recording(history::find(library, &id)?)?;
+                ensure!(!file.original, "请先恢复原始录音。");
+                self.history.stop(&mut self.window);
+                self.keys.set_enabled(false);
+                let result = system::drag(&file.path);
+                self.sync_input();
+                result.context("拖出录音失败。")?;
+            }
+            Action::Drag(_) => {}
             Action::SaveCopy(id, destination) => {
                 ensure!(self.job.is_none(), "请先结束当前录音或处理。");
                 let library = self.library.as_ref().context("录音列表无法加载。")?;

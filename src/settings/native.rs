@@ -261,6 +261,7 @@ pub(super) fn create(callback: Box<dyn Fn(Action)>) -> Result<SettingsWindow> {
             focus: Cell::new(None),
             pressed: Cell::new(None),
             drag: Cell::new(0.),
+            file_press: Cell::new((0., 0.)),
         });
         // Ui 由 Box 固定地址，先销毁窗口再释放，WM_NCDESTROY 解除关联。
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, addr_of!(*ui) as isize);
@@ -546,6 +547,29 @@ impl Ui {
         unsafe {
             match msg {
                 WM_MOUSEMOVE => {
+                    if let Some(Control::Details(slot)) = self.pressed.get() {
+                        let (sx, sy) = self.file_press.get();
+                        let dpi = GetDpiForWindow(self.hwnd);
+                        if self.px((x - sx).abs()) >= GetSystemMetricsForDpi(SM_CXDRAG, dpi)
+                            || self.px((y - sy).abs()) >= GetSystemMetricsForDpi(SM_CYDRAG, dpi)
+                        {
+                            let file = self
+                                .form
+                                .borrow()
+                                .row(slot)
+                                .map(|r| (r.id.clone(), r.original));
+                            self.pressed.set(None);
+                            ReleaseCapture();
+                            match file {
+                                Some((_, true)) => {
+                                    self.notice("请先恢复原始 WAV 或另存一份，再拖出文件。", true)
+                                }
+                                Some((id, false)) => (self.callback)(Action::Drag(id)),
+                                None => {}
+                            }
+                            return;
+                        }
+                    }
                     if let Some(target @ (Control::Handle(_) | Control::Wave | Control::Pan)) =
                         self.pressed.get()
                     {
@@ -590,6 +614,8 @@ impl Ui {
                     }
                     if hit == Some(Control::Scroll) {
                         self.drag.set(y - self.layout().thumb().y);
+                    } else if matches!(hit, Some(Control::Details(_))) {
+                        self.file_press.set((x, y));
                     } else if let Some(Control::Seek(index)) = hit {
                         self.seek(index, x, false);
                     } else if let Some(

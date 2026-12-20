@@ -302,7 +302,11 @@ impl View<'_> {
         self.item(
             Details(i),
             rect(x, y + 7., w, if seek.is_some() { 26. } else { 52. }),
-            "剪辑与导出 · F2 编辑标题",
+            if row.original {
+                "点击剪辑或恢复原始录音"
+            } else {
+                "点击剪辑，按住标题可拖出文件"
+            },
         );
         self.c.text(
             rect(x, y + 10., w - space, 23.),
