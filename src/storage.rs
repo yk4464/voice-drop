@@ -2,7 +2,7 @@ use std::{
     collections::HashSet,
     fs::{self, Metadata},
     io::{ErrorKind, Write},
-    os::windows::fs::MetadataExt,
+    os::windows::fs::{MetadataExt, OpenOptionsExt},
     path::{Component, Path, PathBuf, Prefix},
 };
 
@@ -174,6 +174,28 @@ pub struct Clip {
     size: u64,
     #[serde(default)]
     modified_ticks: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_stamp: Option<SourceStamp>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct SourceStamp {
+    size: u64,
+    modified_ticks: u64,
+}
+
+impl SourceStamp {
+    fn read(info: &Metadata) -> Result<Self> {
+        ensure!(
+            regular(info) && info.len() > 44,
+            "原始录音不是有效的普通文件。"
+        );
+        Ok(Self {
+            size: info.len(),
+            modified_ticks: ticks(info),
+        })
+    }
 }
 
 fn pending() -> bool {
@@ -220,6 +242,7 @@ impl Clip {
             pending: true,
             size: 0,
             modified_ticks: 0,
+            source_stamp: None,
         }
     }
 
@@ -240,7 +263,10 @@ impl Clip {
     }
 
     fn matches(&self, info: &Metadata) -> bool {
-        self.size == info.len() && self.modified_ticks == ticks(info)
+        self.size != 0
+            && regular(info)
+            && self.size == info.len()
+            && self.modified_ticks == ticks(info)
     }
 }
 
@@ -265,14 +291,31 @@ impl Library {
             items: Vec::new(),
         };
         let mut ids = HashSet::new();
-        for entry in entries {
+        for mut entry in entries {
             ensure!(
                 entry.valid() && ids.insert(entry.id.clone()),
                 "录音列表包含无效或重复的条目，已停止自动清理。"
             );
-            if entry.file().try_exists()? || library.source(&entry).try_exists()? {
-                library.items.push(entry);
+            // 目录离线或无权访问时保留索引，不能把一次读取失败当成文件已删除。
+            let file_missing = missing(&entry.file());
+            if entry.size == 0 || file_missing {
+                let source = library.source(&entry);
+                match fs::symlink_metadata(&source) {
+                    Ok(info) if entry.pending && entry.source_stamp.is_none() => {
+                        // 旧版索引只登记成品的大小和时间，首次找到原件时补齐。
+                        entry.source_stamp = SourceStamp::read(&info).ok();
+                    }
+                    Err(e)
+                        if e.kind() == ErrorKind::NotFound
+                            && file_missing
+                            && fs::read_dir(&entry.directory).is_ok() =>
+                    {
+                        continue;
+                    }
+                    _ => {}
+                }
             }
+            library.items.push(entry);
         }
         // 上次进程可能在写完 WAV、登记到录音列表之前退出。
         for item in fs::read_dir(staging)? {
@@ -301,6 +344,7 @@ impl Library {
                 pending: true,
                 size: 0,
                 modified_ticks: 0,
+                source_stamp: Some(SourceStamp::read(&info)?),
             });
         }
         library
@@ -313,29 +357,67 @@ impl Library {
         &self.items
     }
 
+    pub fn latest(&self) -> Option<&Clip> {
+        self.items
+            .iter()
+            .find(|clip| self.available_path(clip).is_some())
+    }
+
     pub fn source(&self, clip: &Clip) -> PathBuf {
         self.root.join("Pending").join(format!("{}.wav", clip.id))
     }
 
     pub fn available_path(&self, clip: &Clip) -> Option<PathBuf> {
-        let source = self.source(clip);
+        self.preview_path(clip).ok()
+    }
+
+    pub fn preview_path(&self, clip: &Clip) -> Result<PathBuf> {
+        ensure!(clip.valid(), "无效录音路径。");
         let file = clip.file();
-        let paths = if clip.size == 0 {
-            [source, file]
-        } else {
-            [file, source]
-        };
-        paths.into_iter().find(|path| path.is_file())
+        if clip.size == 0 || (clip.pending && clip.source_stamp.is_some() && missing(&file)) {
+            self.check_source(clip)?;
+            return Ok(self.source(clip));
+        }
+        let info = readable_metadata(&file)
+            .with_context(|| format!("无法读取录音。\n{}", file.display()))?;
+        ensure!(clip.matches(&info), "原文件已变更，请在文件夹中检查。");
+        Ok(file)
+    }
+
+    fn check_source(&self, clip: &Clip) -> Result<SourceStamp> {
+        let source = self.source(clip);
+        let info = readable_metadata(&source)
+            .with_context(|| format!("无法读取原始录音。\n{}", source.display()))?;
+        let actual = SourceStamp::read(&info)?;
+        let expected = clip.source_stamp.or_else(|| {
+            self.items
+                .iter()
+                .find(|item| item.id == clip.id)?
+                .source_stamp
+        });
+        ensure!(
+            expected.is_none_or(|stamp| stamp == actual),
+            "原始录音已变更，请在文件夹中检查。"
+        );
+        Ok(actual)
     }
 
     fn save(&self) -> Result<()> {
         save(&self.root.join("recordings.json"), &self.items)
     }
 
-    pub fn track(&mut self, clip: Clip) -> Result<()> {
+    pub fn track(&mut self, mut clip: Clip) -> Result<()> {
         ensure!(clip.valid(), "无效录音路径。");
-        self.items.retain(|c| c.id != clip.id);
-        self.items.insert(0, clip);
+        if clip.size == 0 {
+            clip.source_stamp = Some(self.check_source(&clip)?);
+        }
+        if let Some(item) = self.items.iter_mut().find(|item| item.id == clip.id) {
+            *item = clip;
+        } else {
+            self.items.push(clip);
+        }
+        self.items
+            .sort_by_key(|item| std::cmp::Reverse(item.created_utc));
         self.save()
     }
 
@@ -343,36 +425,48 @@ impl Library {
         ensure!(clip.valid(), "无效录音路径。");
         let source = self.source(&clip);
         let file = clip.file();
-        let exists = file.try_exists()?;
-        if exists && source.try_exists()? {
+        if file.try_exists()? {
             if clip.format == AudioFormat::Wav
+                && source.try_exists()?
                 && fs::canonicalize(&source)?
                     .as_os_str()
                     .eq_ignore_ascii_case(fs::canonicalize(&file)?.as_os_str())
             {
                 bail!("请选择与临时目录不同的录音文件夹。");
             }
+            if clip.size == 0 {
+                self.check_source(&clip)
+                    .context("无法核实同名文件，已停止复制。")?;
+                bail!(
+                    "原始录音已保留。请移走下列同名文件，再到「最近录音」重试复制。\n{}",
+                    file.display()
+                );
+            }
             ensure!(
-                clip.size != 0,
-                "原始录音已保留。请移走下列同名文件，再到「最近录音」重试复制。\n{}",
-                file.display()
+                clip.matches(&readable_metadata(&file)?),
+                "原文件已变更，请在文件夹中检查。"
             );
-        }
-        if !exists {
+            if clip.source_stamp.is_none() || !source.try_exists()? {
+                return Ok(clip);
+            }
+        } else {
+            ensure!(
+                clip.size == 0 || (clip.pending && clip.source_stamp.is_some()),
+                "找不到已保存的录音。"
+            );
+            clip.source_stamp = Some(self.check_source(&clip)?);
             fs::create_dir_all(&clip.directory)?;
-            ensure!(
-                regular(&fs::symlink_metadata(&source)?),
-                "原始录音不是普通文件。"
-            );
             audio::encode_pending(&source, &file, clip.format)?;
+            let info = fs::symlink_metadata(&file)?;
+            ensure!(
+                regular(&info) && info.len() != 0,
+                "编码后未找到有效的录音文件。"
+            );
+            clip.size = info.len();
+            clip.modified_ticks = ticks(&info);
         }
-        let info = fs::symlink_metadata(&file)?;
-        ensure!(
-            regular(&info) && info.len() != 0 && (clip.size == 0 || clip.matches(&info)),
-            "原文件已变更，请在文件夹中检查。"
-        );
-        clip.size = info.len();
-        clip.modified_ticks = ticks(&info);
+        // 只删除本次编码使用的原件，保留编码期间被替换的同名文件。
+        self.check_source(&clip)?;
         self.track(clip.clone())?;
         remove_if_present(&source)?;
         Ok(clip)
@@ -385,8 +479,10 @@ impl Library {
             .position(|c| c.id == clip.id)
             .context("找不到录音条目。")?;
         let old = std::mem::replace(&mut self.items[index].pending, false);
+        let stamp = self.items[index].source_stamp.take();
         if let Err(error) = self.save() {
             self.items[index].pending = old;
+            self.items[index].source_stamp = stamp;
             return Err(error);
         }
         Ok(())
@@ -412,10 +508,14 @@ impl Library {
             let clean = || -> Result<bool> {
                 let info = match fs::symlink_metadata(&file) {
                     Ok(info) => info,
-                    Err(e) if e.kind() == ErrorKind::NotFound => return Ok(true),
+                    Err(e) if e.kind() == ErrorKind::NotFound => {
+                        return Ok(
+                            fs::read_dir(&clip.directory).is_ok() && missing(&self.source(clip))
+                        );
+                    }
                     Err(e) => return Err(e.into()),
                 };
-                if !regular(&info) || !clip.matches(&info) || contains(&file)? {
+                if !clip.matches(&info) || contains(&file)? {
                     return Ok(false);
                 }
                 fs::remove_file(&file)?;
@@ -436,6 +536,20 @@ impl Library {
         ensure!(errors.is_empty(), "部分录音未清理。\n{}", errors.join("\n"));
         Ok(())
     }
+}
+
+fn missing(path: &Path) -> bool {
+    matches!(fs::symlink_metadata(path), Err(e) if e.kind() == ErrorKind::NotFound)
+}
+
+fn readable_metadata(path: &Path) -> std::io::Result<Metadata> {
+    // 打开文件本身检查可读性，不跟随同名的符号链接。
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    fs::File::options()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?
+        .metadata()
 }
 
 fn regular(info: &Metadata) -> bool {

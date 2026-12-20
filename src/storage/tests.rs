@@ -142,6 +142,7 @@ fn unverified_destination_never_replaces_pending_audio() -> Result<()> {
     sample(&source)?;
     let original = fs::read(&source)?;
     lib.track(clip.clone())?;
+    let clip = lib.items()[0].clone();
     fs::create_dir_all(&clip.directory)?;
     let mut other = original.clone();
     other[44] = 1;
@@ -157,6 +158,162 @@ fn unverified_destination_never_replaces_pending_audio() -> Result<()> {
     fs::rename(clip.file(), root.join("同名文件.wav"))?;
     let ready = lib.prepare(clip)?;
     assert_eq!(fs::read(ready.file())?, original);
+    assert!(!source.exists());
+    Ok(())
+}
+
+#[test]
+fn retries_preserve_creation_order_and_skip_unreadable_recordings() -> Result<()> {
+    let dir = tempdir()?;
+    let root = dir.path();
+    let mut lib = Library::load(root)?;
+    let mut settings = Settings::load(root)?;
+    settings.format = AudioFormat::Wav;
+    let now = Utc::now();
+    let mut clips = Vec::new();
+    for age in [3, 0, 0] {
+        let mut clip = Clip::new(&settings);
+        clip.created_utc = now - TimeDelta::seconds(age);
+        sample(&lib.source(&clip))?;
+        lib.track(clip.clone())?;
+        clips.push(clip);
+    }
+    let first = lib.prepare(clips[1].clone())?;
+    let second = lib.prepare(clips[2].clone())?;
+    let old = lib.prepare(clips[0].clone())?;
+    lib.prepare(old.clone())?;
+    assert_eq!(lib.items(), &[first.clone(), second.clone(), old]);
+    let lib = Library::load(root)?;
+    assert_eq!(lib.latest(), Some(&first));
+
+    let lock = fs::File::options()
+        .read(true)
+        .share_mode(0)
+        .open(first.file())?;
+    let lib = Library::load(root)?;
+    assert!(lib.preview_path(&first).is_err());
+    assert_eq!(lib.latest(), Some(&second));
+    drop(lock);
+    assert_eq!(lib.latest(), Some(&first));
+    Ok(())
+}
+
+#[test]
+fn an_unverified_file_is_never_adopted_when_the_source_disappears() -> Result<()> {
+    let dir = tempdir()?;
+    let root = dir.path();
+    let mut lib = Library::load(root)?;
+    let mut settings = Settings::load(root)?;
+    settings.format = AudioFormat::Wav;
+    let mut clip = Clip::new(&settings);
+    clip.created_utc -= TimeDelta::days(8);
+    let source = lib.source(&clip);
+    sample(&source)?;
+    lib.track(clip.clone())?;
+    fs::create_dir_all(&clip.directory)?;
+    fs::rename(source, root.join("移走的原件.wav"))?;
+    sample(&clip.file())?;
+    let original = fs::read(clip.file())?;
+
+    let mut lib = Library::load(root)?;
+    let clip = lib.items()[0].clone();
+    assert!(lib.latest().is_none());
+    assert!(lib.preview_path(&clip).is_err());
+    assert!(lib.prepare(clip.clone()).is_err());
+    lib.cleanup(7, Utc::now(), |_| panic!("不能清理未经核实的文件"))?;
+    assert_eq!(fs::read(clip.file())?, original);
+    assert_eq!(Library::load(root)?.items(), &[clip]);
+    Ok(())
+}
+
+#[test]
+fn modified_sources_and_outputs_are_not_used_after_restart() -> Result<()> {
+    let dir = tempdir()?;
+    let root = dir.path();
+    let mut lib = Library::load(root)?;
+    let mut settings = Settings::load(root)?;
+    settings.format = AudioFormat::Wav;
+    let pending = Clip::new(&settings);
+    sample(&lib.source(&pending))?;
+    lib.track(pending.clone())?;
+    let ready = Clip::new(&settings);
+    sample(&lib.source(&ready))?;
+    let ready = lib.prepare(ready)?;
+    lib.complete(&ready)?;
+    for path in [lib.source(&pending), ready.file()] {
+        let file = fs::File::options().write(true).open(path)?;
+        file.set_modified(std::time::UNIX_EPOCH)?;
+    }
+
+    let mut lib = Library::load(root)?;
+    assert_eq!(lib.items().len(), 2);
+    assert!(lib.latest().is_none());
+    for clip in lib.items().to_vec() {
+        assert!(lib.preview_path(&clip).is_err());
+        assert!(lib.prepare(clip).is_err());
+    }
+    assert!(lib.source(&pending).is_file() && !pending.file().exists() && ready.file().is_file());
+    Ok(())
+}
+
+#[test]
+fn offline_directory_survives_cleanup_and_new_recordings() -> Result<()> {
+    let dir = tempdir()?;
+    let root = dir.path();
+    let mut lib = Library::load(root)?;
+    let mut settings = Settings::load(root)?;
+    settings.format = AudioFormat::Wav;
+    let now = Utc::now();
+    let mut clip = Clip::new(&settings);
+    clip.created_utc = now - TimeDelta::days(8);
+    sample(&lib.source(&clip))?;
+    let ready = lib.prepare(clip)?;
+    lib.complete(&ready)?;
+    let offline = root.join("暂时离线");
+    fs::rename(&ready.directory, &offline)?;
+
+    let mut lib = Library::load(root)?;
+    assert!(lib.latest().is_none());
+    lib.cleanup(7, now, |_| panic!("离线目录不应访问剪贴板"))?;
+    settings.folder = root.join("其他录音");
+    let other = Clip::new(&settings);
+    sample(&lib.source(&other))?;
+    let other = lib.prepare(other)?;
+    let lib = Library::load(root)?;
+    assert_eq!(lib.items().len(), 2);
+    assert_eq!(lib.latest(), Some(&other));
+    fs::rename(offline, &ready.directory)?;
+    assert_eq!(lib.preview_path(&lib.items()[1])?, ready.file());
+    assert_eq!(Library::load(root)?.items().len(), 2);
+
+    // 目录可用时，确实已移走的录音不再占用历史列表。
+    fs::rename(ready.file(), root.join("移走的成品.wav"))?;
+    assert_eq!(Library::load(root)?.items(), &[other]);
+    Ok(())
+}
+
+#[test]
+fn a_preserved_source_can_restore_a_missing_pending_output() -> Result<()> {
+    let dir = tempdir()?;
+    let root = dir.path();
+    let mut lib = Library::load(root)?;
+    let mut settings = Settings::load(root)?;
+    settings.format = AudioFormat::Wav;
+    let clip = Clip::new(&settings);
+    let source = lib.source(&clip);
+    sample(&source)?;
+    let preserved = root.join("原始录音.wav");
+    fs::hard_link(&source, &preserved)?;
+    let ready = lib.prepare(clip)?;
+    fs::rename(&preserved, &source)?;
+    fs::rename(ready.file(), root.join("移走的成品.wav"))?;
+
+    let mut lib = Library::load(root)?;
+    let clip = lib.latest().unwrap().clone();
+    assert_eq!(lib.preview_path(&clip)?, source);
+    let original = fs::read(&source)?;
+    let restored = lib.prepare(clip)?;
+    assert_eq!(fs::read(lib.preview_path(&restored)?)?, original);
     assert!(!source.exists());
     Ok(())
 }

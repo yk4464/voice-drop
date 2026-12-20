@@ -100,6 +100,7 @@ fn failed_index_update_keeps_the_unmodified_capture() -> Result<()> {
     drop(writer);
     let original = fs::read(&source)?;
     lib.track(clip.clone())?;
+    let clip = lib.items()[0].clone();
 
     // 允许重读旧索引，但在成品落盘后阻止替换索引。
     let _lock = File::options()

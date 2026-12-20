@@ -456,7 +456,7 @@ impl Desktop {
                 idle && self.available(),
             ));
         }
-        let last = self.library.as_ref().and_then(|lib| lib.items().first());
+        let last = self.library.as_ref().and_then(Library::latest);
         items.push((
             if last.is_some_and(|c| c.pending) {
                 Retry
@@ -519,12 +519,12 @@ impl Desktop {
     fn retry(&mut self, id: Option<&str>) -> Result<()> {
         ensure!(self.job.is_none(), "请先结束当前录音或处理。");
         let library = self.library.as_ref().context("录音列表无法加载。")?;
-        let clip = library
-            .items()
-            .iter()
-            .find(|clip| id.is_none_or(|id| id == clip.id))
-            .context("未找到录音。")?
-            .clone();
+        let clip = match id {
+            Some(id) => library.items().iter().find(|clip| id == clip.id),
+            None => library.latest(),
+        }
+        .context("未找到可用录音。")?
+        .clone();
         self.begin(unsafe { GetForegroundWindow() } as isize, Some(clip))
     }
 
