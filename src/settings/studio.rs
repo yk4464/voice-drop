@@ -21,6 +21,7 @@ pub(super) struct Studio {
     pub undo: VecDeque<Range<f32>>,
     pub redo: Vec<Range<f32>>,
     drag_from: Option<Range<f32>>,
+    selection_anchor: Option<f32>,
 }
 
 impl Studio {
@@ -43,6 +44,7 @@ impl Studio {
             undo: VecDeque::new(),
             redo: Vec::new(),
             drag_from: None,
+            selection_anchor: None,
         }
     }
 
@@ -92,6 +94,7 @@ impl Studio {
     }
 
     pub fn end_drag(&mut self) {
+        self.selection_anchor = None;
         if let Some(before) = self.drag_from.take() {
             self.changed(before);
         }
@@ -342,6 +345,14 @@ impl Ui {
         }
     }
 
+    pub fn begin_selection(&self, x: f32) {
+        let track = self.layout().wave();
+        if let Some(s) = self.form.borrow_mut().studio.as_mut() {
+            s.drag_from = Some(s.range.clone());
+            s.selection_anchor = Some(s.fraction(((x - track.x) / track.w).clamp(0., 1.)));
+        }
+    }
+
     pub fn wheel_wave(&self, x: f32, y: f32, delta: f32, zoom: bool, pan: bool) -> bool {
         let r = self.layout().wave();
         if !r.contains(x, y) || (!zoom && !pan) {
@@ -492,6 +503,7 @@ impl Ui {
             0.
         };
         let value = s.fraction(((x - offset - track.x) / track.w).clamp(0., 1.));
+        let mut selecting = false;
         if let Control::Handle(boundary) = target {
             let previous = s.range.clone();
             s.set_boundary(boundary, value);
@@ -501,6 +513,15 @@ impl Ui {
             }
         } else if target == Control::Pan {
             s.pan((x - track.x) / (track.w - 110.));
+        } else if let Some(anchor) = s.selection_anchor {
+            selecting = true;
+            let span = s.min_span();
+            let start = value.min(anchor).min(1. - span);
+            s.range = start..value.max(anchor).max(start + span).min(1.);
+            s.cursor = s.range.start;
+            if commit {
+                s.end_drag();
+            }
         } else {
             s.cursor = value.clamp(s.range.start, s.range.end);
             if commit && active {
@@ -508,7 +529,7 @@ impl Ui {
             }
         }
         drop(f);
-        if matches!(target, Control::Handle(_) | Control::Pan) {
+        if selecting || matches!(target, Control::Handle(_) | Control::Pan) {
             self.invalidate();
         } else {
             self.invalidate_progress();
@@ -538,6 +559,15 @@ impl Ui {
         }
         if unsafe { GetKeyState(VK_CONTROL as i32) } < 0 {
             let control = match key {
+                VK_C | VK_S if s.ready() => {
+                    drop(f);
+                    self.click(if key == VK_C {
+                        Control::CopySelection
+                    } else {
+                        Control::Export
+                    });
+                    return true;
+                }
                 VK_Z if unsafe { GetKeyState(VK_SHIFT as i32) } < 0 => Control::Redo,
                 VK_Z => Control::Undo,
                 VK_Y => Control::Redo,

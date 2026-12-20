@@ -13,6 +13,7 @@ pub(super) struct Listing {
     pub query: String,
     pub filter: Filter,
     pub rows: Vec<usize>,
+    pub bytes: u64,
 }
 
 impl HistoryRow {
@@ -61,6 +62,7 @@ impl Form {
                 .enumerate()
                 .filter_map(|(i, row)| row.matches(self.list.filter, &terms).then_some(i)),
         );
+        self.list.bytes = self.list.rows.iter().map(|&i| self.history[i].bytes).sum();
         self.seeking = None;
     }
 }
@@ -100,6 +102,7 @@ impl Ui {
                 return;
             }
             f.list.query = query;
+            f.review = None;
             f.list.filter = filter;
             f.scroll = 0.;
             f.rebuild();

@@ -534,6 +534,19 @@ fn local_recording_and_meter_are_explicit_and_cancel_on_leave() -> Result<()> {
         Some(Action::Test(None))
     ));
     win.set_activity(Activity::Testing, false);
+    render(ui, "InputTest", 96, 864, 624)?;
+    let hits = ui.hits.borrow();
+    assert_eq!(
+        hits.iter().filter(|h| h.control == Control::Test).count(),
+        1
+    );
+    assert_eq!(
+        hits.iter()
+            .filter(|h| h.control == Control::StopTest)
+            .count(),
+        1
+    );
+    drop(hits);
     win.level(Duration::from_secs(2), 0.);
     assert!(ui.form.borrow().meter.summary().contains("未检测"));
     win.level(Duration::from_secs(3), 0.5);
@@ -551,6 +564,55 @@ fn local_recording_and_meter_are_explicit_and_cancel_on_leave() -> Result<()> {
         panic!("设置未保存")
     };
     assert!(saved.local_only && !saved.auto_send && saved.copy_only);
+    Ok(())
+}
+
+#[test]
+fn manual_review_opens_only_the_recorded_id_and_device_events_are_debounced() -> Result<()> {
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let sink = events.clone();
+    let mut win = SettingsWindow::new(move |e| sink.borrow_mut().push(e))?;
+    win.ui.populate(&Settings::default(), false, Vec::new());
+    win.set_devices(vec![test_input()]);
+    win.set_shortcut_state(true, true);
+    let hwnd = win.ui.hwnd;
+    unsafe {
+        SetWindowLongPtrW(
+            hwnd,
+            GWL_EXSTYLE,
+            (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) as isize,
+        );
+        assert_ne!(
+            SetWindowPos(
+                hwnd,
+                null_mut(),
+                -14000,
+                -14000,
+                864,
+                624,
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW
+            ),
+            0
+        );
+        for _ in 0..3 {
+            SendMessageW(hwnd, WM_DEVICECHANGE, DBT_DEVNODES_CHANGED as usize, 0);
+        }
+        assert!(events.borrow().is_empty());
+        SendMessageW(hwnd, WM_TIMER, DEVICE_TIMER, 0);
+    }
+    assert!(matches!(events.borrow_mut().pop(), Some(Action::Refresh)));
+    win.show_new_recording("4".to_owned());
+    win.set_history(example_history(), false);
+    assert!(win.editing_clip("4"));
+    assert!(matches!(events.borrow_mut().pop(), Some(Action::Waveform(Some(id))) if id == "4"));
+    win.ui.click(Control::Nav(Page::Record));
+    win.show_new_recording("3".to_owned());
+    win.ui.click(Control::Show(Filter::Favorites));
+    win.set_history(example_history(), false);
+    assert!(!win.in_studio());
+    assert_eq!(win.ui.form.borrow().list.rows, [1, 4]);
+    assert!(win.ui.form.borrow().paused);
+    win.hide();
     Ok(())
 }
 
@@ -759,6 +821,11 @@ fn trim_is_non_destructive_and_drag_keeps_the_pointer_offset() -> Result<()> {
     let range = ui.form.borrow().studio.as_ref().unwrap().range.clone();
     assert!((range.start - 0.185).abs() < 0.00001 && (range.end - 0.815).abs() < 0.00001);
     let track = ui.layout().wave();
+    ui.begin_selection(track.x + track.w * 0.75);
+    ui.drag_wave(Control::Wave, track.x + track.w * 0.25, true);
+    assert_eq!(ui.form.borrow().studio.as_ref().unwrap().range, 0.25..0.75);
+    ui.click(Control::Undo);
+    assert_eq!(ui.form.borrow().studio.as_ref().unwrap().range, range);
     let pos = track.x + track.w * range.start - 7.;
     ui.begin_handle(Boundary::Start, pos);
     let handle = Control::Handle(Boundary::Start);

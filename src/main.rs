@@ -362,12 +362,12 @@ impl Desktop {
             }
             Event::Done(library, outcome) => {
                 self.library = Some(library);
-                let review = self.job.as_ref().is_some_and(|j| j.local)
-                    && outcome
-                        .as_ref()
-                        .is_ok_and(|r| matches!(r.phase, Phase::Success | Phase::Warning));
+                let mut review = None;
                 match outcome {
                     Ok(feedback) => {
+                        if self.job.as_ref().is_some_and(|j| j.local) {
+                            review = feedback.review;
+                        }
                         self.present(feedback.phase, &feedback.message);
                         if self.window.is_visible() && feedback.phase != Phase::Attached {
                             self.window
@@ -390,8 +390,11 @@ impl Desktop {
                     }
                 }
                 self.job = None;
-                if review && !self.exiting && self.window.showing_record() {
-                    self.window.show_new_recording();
+                if let Some(id) = review
+                    && !self.exiting
+                    && self.window.showing_record()
+                {
+                    self.window.show_new_recording(id);
                 } else {
                     self.refresh_history();
                 }

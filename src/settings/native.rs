@@ -626,6 +626,9 @@ impl Ui {
                             self.begin_handle(boundary, x);
                             self.focus.set(hit);
                             (self.callback)(Action::Stop);
+                        } else if target == Control::Wave && GetKeyState(VK_SHIFT as i32) < 0 {
+                            self.begin_selection(x);
+                            (self.callback)(Action::Stop);
                         }
                         self.drag_wave(target, x, false);
                     }
@@ -737,6 +740,18 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 ui.request_visible();
             }
             WM_CLOSE => ui.hide(),
+            WM_DEVICECHANGE
+                if matches!(
+                    wp as u32,
+                    DBT_DEVICEARRIVAL | DBT_DEVICEREMOVECOMPLETE | DBT_DEVNODES_CHANGED
+                ) =>
+            {
+                // USB 设备枚举期间可能连续发出多次拓扑变化，待设备就绪后再读取。
+                if IsWindowVisible(hwnd) != 0 && SetTimer(hwnd, DEVICE_TIMER, 650, None) == 0 {
+                    (ui.callback)(Action::Refresh);
+                }
+                return 1;
+            }
             WM_ACTIVATE if wp as u16 as u32 == WA_INACTIVE => {
                 ui.bind(false);
                 ui.end_test();
@@ -791,7 +806,12 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             WM_KEYDOWN => {
                 // 长按激活键不应重复复制或在停止试听后继续关闭窗口。
                 let key = wp as u16;
-                if lp & (1 << 30) == 0 || !matches!(key, VK_ESCAPE | VK_RETURN | VK_SPACE) {
+                if lp & (1 << 30) == 0
+                    || !matches!(
+                        key,
+                        VK_ESCAPE | VK_RETURN | VK_SPACE | VK_C | VK_S | VK_F2 | VK_I | VK_O
+                    )
+                {
                     ui.key(key);
                 }
             }
@@ -833,6 +853,12 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             WM_TIMER if wp == BIND_TIMER && ui.form.borrow().binding => {
                 ui.bind(false);
                 ui.notice("未检测到按键，请试试菜单键或鼠标侧键。", true);
+            }
+            WM_TIMER if wp == DEVICE_TIMER => {
+                KillTimer(hwnd, DEVICE_TIMER);
+                if IsWindowVisible(hwnd) != 0 {
+                    (ui.callback)(Action::Refresh);
+                }
             }
             FRAME if ui.frames.take() => {
                 if ui

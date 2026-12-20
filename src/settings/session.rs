@@ -2,6 +2,17 @@ use std::{collections::VecDeque, time::Duration};
 
 use super::{Page, SettingsWindow};
 
+impl super::Form {
+    pub fn input_ready(&self) -> bool {
+        self.devices.iter().any(|device| {
+            self.settings
+                .device_id
+                .as_ref()
+                .map_or(device.is_default, |id| &device.id == id)
+        })
+    }
+}
+
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub enum Activity {
     #[default]

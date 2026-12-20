@@ -305,7 +305,7 @@ impl View<'_> {
             self.c
                 .fill(rect(grip.x + 5., middle - 6., 2., 12.), 1., 0x5c3129);
         }
-        self.item(Wave, track, "点击或拖动定位，I 设为起点，O 设为终点");
+        self.item(Wave, track, "点击定位，Shift 拖动选取片段，Ctrl + 滚轮缩放");
         let playhead = x(s.cursor);
         if (track.x..=track.x + track.w).contains(&playhead) {
             self.c

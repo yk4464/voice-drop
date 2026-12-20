@@ -112,6 +112,7 @@ struct Form {
     history: Vec<HistoryRow>,
     list: Listing,
     studio: Option<Studio>,
+    review: Option<String>,
     meter: Meter,
     available: bool,
     paused: bool,
@@ -171,7 +172,7 @@ impl Form {
 
     fn default_device(&self) -> String {
         self.devices.iter().find(|d| d.is_default).map_or_else(
-            || "跟随系统默认".to_string(),
+            || "系统未设置默认麦克风".to_string(),
             |d| format!("系统默认 · {}", d.name),
         )
     }
@@ -287,15 +288,20 @@ impl SettingsWindow {
         self.ui.click(Control::Nav(Page::History));
     }
 
-    pub fn show_new_recording(&self) {
+    pub fn show_new_recording(&self, id: String) {
         if self.showing_record() {
-            {
+            let previous = {
                 let mut f = self.ui.form.borrow_mut();
                 f.list = Listing::default();
                 f.rebuild();
-            }
+                (std::mem::take(&mut f.message), f.warning)
+            };
             native::set_text(self.ui.editors[SEARCH], "");
             self.show_history();
+            self.ui.form.borrow_mut().review = Some(id);
+            if previous.1 {
+                self.ui.notice(&previous.0, true);
+            }
         }
     }
 
@@ -333,6 +339,13 @@ impl SettingsWindow {
         } else {
             self.ui.update();
             self.ui.request_visible();
+        }
+        let review = self.ui.form.borrow_mut().review.take();
+        if let Some(id) = review
+            && self.viewing_history()
+            && self.ui.form.borrow().studio.is_none()
+        {
+            self.ui.open_studio(id);
         }
     }
 
@@ -407,17 +420,17 @@ impl SettingsWindow {
     }
 
     pub fn set_devices(&mut self, devices: Vec<Device>) {
-        let empty = devices.is_empty();
+        let mut f = self.ui.form.borrow_mut();
+        if f.settings.device_id.is_none()
+            && f.devices.iter().find(|d| d.is_default).map(|d| &d.id)
+                != devices.iter().find(|d| d.is_default).map(|d| &d.id)
         {
-            let mut f = self.ui.form.borrow_mut();
-            f.devices = devices;
-            f.loading = false;
+            f.meter.tested = false;
         }
-        if empty {
-            self.notice("未检测到可用的输入设备，请连接麦克风后刷新。");
-        } else {
-            self.ui.invalidate();
-        }
+        f.devices = devices;
+        f.loading = false;
+        drop(f);
+        self.ui.invalidate();
     }
 
     pub fn bound(&mut self, key: Option<Shortcut>) {
@@ -448,6 +461,7 @@ impl Drop for SettingsWindow {
 }
 
 const BIND_TIMER: usize = 1;
+const DEVICE_TIMER: usize = 2;
 
 impl Ui {
     fn populate(&self, settings: &Settings, startup: bool, history: Vec<HistoryRow>) {
@@ -477,6 +491,7 @@ impl Ui {
     }
 
     fn hide(&self) {
+        self.form.borrow_mut().review = None;
         self.bind(false);
         self.end_test();
         if self.form.borrow().page == Page::History {
@@ -485,6 +500,7 @@ impl Ui {
         (self.callback)(Action::Editing(false));
         self.finish_motion();
         unsafe {
+            KillTimer(self.hwnd, DEVICE_TIMER);
             ShowWindow(self.hwnd, SW_HIDE);
         }
         self.canvas.borrow_mut().take();
@@ -654,6 +670,7 @@ impl Ui {
 
     fn click(&self, control: Control) {
         use Control::*;
+        self.form.borrow_mut().review = None;
         let binding = self.form.borrow().binding;
         self.bind(false);
         self.notice("", false);
@@ -721,6 +738,7 @@ impl Ui {
             TogglePause => (self.callback)(Action::PauseHotkey(!self.form.borrow().paused)),
             StopTest => self.end_test(),
             ReturnToRecorder => return self.click(Nav(Page::Record)),
+            HotkeyPolicy => return self.click(Nav(Page::Delivery)),
             Test | StartRecording => {
                 let f = self.form.borrow();
                 if control == Test && f.meter.state == Activity::Testing {
@@ -730,12 +748,7 @@ impl Ui {
                 } else if f.loading {
                     drop(f);
                     self.notice("正在读取输入设备，请稍候。", true);
-                } else if !f.devices.iter().any(|d| {
-                    f.settings
-                        .device_id
-                        .as_ref()
-                        .map_or(d.is_default, |id| d.id == *id)
-                }) {
+                } else if !f.input_ready() {
                     drop(f);
                     self.notice("麦克风不可用，请检查连接后刷新。", true);
                 } else if control == Test {

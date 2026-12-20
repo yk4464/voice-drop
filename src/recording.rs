@@ -156,6 +156,7 @@ pub struct Feedback {
     pub phase: Phase,
     pub message: String,
     pub detail: Option<String>,
+    pub review: Option<String>,
 }
 
 impl Feedback {
@@ -164,6 +165,7 @@ impl Feedback {
             phase,
             message: message.into(),
             detail: None,
+            review: None,
         }
     }
 }
@@ -245,11 +247,13 @@ fn local_feedback(library: &mut Library, clip: &Clip, max: f32) -> Result<Feedba
     library
         .complete(clip)
         .context("录音已保存，但无法更新录音列表。")?;
-    Ok(if max < 0.0001 {
+    let mut feedback = if max < 0.0001 {
         Feedback::new(Phase::Warning, "已保存，未检测到声音")
     } else {
         Feedback::new(Phase::Success, "已保存到录音库")
-    })
+    };
+    feedback.review = Some(clip.id.clone());
+    Ok(feedback)
 }
 
 pub fn retry(library: &mut Library, clip: Clip, control: &Control) -> Result<Feedback> {
@@ -330,6 +334,7 @@ fn delivery_feedback(
             phase: Phase::Warning,
             message: label.into(),
             detail: Some(format!("{label}。录音列表状态未更新。\n{error:#}")),
+            review: None,
         };
     }
     let phase = match outcome.status {
@@ -341,6 +346,7 @@ fn delivery_feedback(
     };
     Feedback {
         phase,
+        review: None,
         detail: outcome
             .restore_error
             .map(|error| format!("{}。\n{error}", outcome.message)),

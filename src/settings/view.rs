@@ -53,6 +53,7 @@ pub(super) enum Control {
     StopTest,
     StartRecording,
     ReturnToRecorder,
+    HotkeyPolicy,
     CancelRecording,
     PauseRecording,
     CancelExport,
@@ -118,6 +119,7 @@ impl Control {
             self,
             StartRecording
                 | ReturnToRecorder
+                | HotkeyPolicy
                 | Test
                 | StopTest
                 | CancelRecording
@@ -450,7 +452,7 @@ impl View<'_> {
 
     fn button(&mut self, id: Control, r: Rect, label: &str, hint: impl Into<String>, warn: bool) {
         self.item(id, r, hint);
-        let primary = id == Export || (id == Save && self.form.dirty());
+        let primary = matches!(id, Export | ApplyValue) || (id == Save && self.form.dirty());
         let (bg, fg, font) = if primary {
             (
                 if self.pressed == Some(id) {
@@ -607,7 +609,7 @@ impl View<'_> {
         let gap = if compact { 12. } else { 16. };
         let card = if compact { 152. } else { 184. };
         self.c.panel(rect(LEFT, y, w, card + extra), 15., BG, EDGE);
-        self.label(y + 31., "\u{e724}", "录音完成后");
+        self.label(y + 31., "\u{e724}", "快捷键录音后");
         self.codex();
         let (hint, color) = match s.codex_mode() {
             CodexMode::Local => ("只存到录音库，不改变剪贴板。", SUB),
@@ -836,6 +838,35 @@ impl View<'_> {
                     SUB,
                 );
                 self.library_tools();
+            } else if f.page == Page::Record {
+                let active = f.saved.as_ref().map_or(&f.settings, |s| &s.0);
+                let (mode, color) = match active.codex_mode() {
+                    CodexMode::Local => ("快捷键 · 仅保存", SUB),
+                    CodexMode::CopyOnly => ("快捷键 · 仅复制", SUB),
+                    CodexMode::Attach => ("快捷键 · 仅附加", SUB),
+                    CodexMode::Send => ("快捷键 · 自动发送", WARN),
+                };
+                let area = rect(LEFT + 88., 26., 144., 32.);
+                self.item(
+                    HotkeyPolicy,
+                    area,
+                    "当前生效的快捷键行为，点击更改发送与存储",
+                );
+                if self.focus == Some(HotkeyPolicy) || self.hover == Some(HotkeyPolicy) {
+                    c.fill(area, 8., HOVER);
+                }
+                c.text(
+                    rect(area.x + 8., area.y, 115., area.h),
+                    mode,
+                    Font::Detail,
+                    color,
+                );
+                c.text(
+                    rect(area.x + 115., area.y, 22., area.h),
+                    "\u{e76c}",
+                    Font::Tool,
+                    color,
+                );
             }
         }
         self.tool(Minimize, rect(w - 81., 12., 35., 35.), "\u{e921}", "最小化");
@@ -938,7 +969,7 @@ impl View<'_> {
                     } else {
                         "复制选区"
                     },
-                    "复制到剪贴板，剪辑副本保存在录音库，不自动发送",
+                    "Ctrl + C 复制文件，剪辑副本保存在录音库，不自动发送",
                     false,
                 );
                 self.button(
@@ -949,7 +980,7 @@ impl View<'_> {
                     } else {
                         "导出选区…"
                     },
-                    "另存为新文件，不改动原录音",
+                    "Ctrl + S 另存为新文件，不改动原录音",
                     false,
                 );
                 end -= 232.;
@@ -974,41 +1005,58 @@ impl View<'_> {
                 if f.unavailable {
                     help = "部分文件已改动或无法读取，记录已保留。".into();
                     tint = WARN;
-                } else if !f.history.is_empty() {
-                    let bytes = f.list.rows.iter().map(|&i| f.history[i].bytes).sum::<u64>();
+                } else if !f.list.rows.is_empty() {
                     help = format!(
-                        "共 {} 条  ·  {}",
-                        f.list.rows.len(),
-                        history::file_size(bytes)
+                        "{}  ·  拖动标题可直接使用文件",
+                        history::file_size(f.list.bytes)
                     );
                 }
             }
             if f.page != Page::History || f.dirty() {
-                self.button(
-                    Cancel,
-                    rect(right - 179., h - 57., 70., 38.),
-                    "取消",
-                    "放弃设置更改并关闭窗口",
-                    false,
-                );
-                self.button(
-                    Save,
-                    rect(right - 99., h - 57., 99., 38.),
-                    "保存设置",
-                    "保存后应用设置并返回托盘",
-                    false,
-                );
-                end -= 192.;
                 if f.dirty() {
+                    self.button(
+                        Cancel,
+                        rect(right - 179., h - 57., 70., 38.),
+                        "取消",
+                        "放弃设置更改并关闭窗口",
+                        false,
+                    );
+                    self.button(
+                        Save,
+                        rect(right - 99., h - 57., 99., 38.),
+                        "保存设置",
+                        "保存后应用设置并返回托盘",
+                        false,
+                    );
+                    end -= 192.;
                     help = "设置尚未保存".into();
                     tint = WARN;
-                } else if f.page == Page::Record {
-                    let mode = if f.settings.mode == TalkMode::Hold {
-                        "按住"
-                    } else {
-                        "轻按"
-                    };
-                    help = format!("{mode} {} 录音，Esc 取消", f.settings.hotkey.display_name());
+                } else {
+                    self.button(
+                        Cancel,
+                        rect(right - 106., h - 57., 106., 38.),
+                        "收起到托盘",
+                        "后台运行，点击托盘图标可重新打开",
+                        false,
+                    );
+                    end -= 120.;
+                    if f.page == Page::Record {
+                        if f.meter.state == Activity::Testing {
+                            help = "对着麦克风说话，10 秒后自动停止，不保存音频".into();
+                        } else if f.paused {
+                            help = "快捷键已暂停，仍可手动录音".into();
+                        } else if f.available {
+                            let mode = if f.settings.mode == TalkMode::Hold {
+                                "按住"
+                            } else {
+                                "轻按"
+                            };
+                            help = format!(
+                                "{mode} {} 录音，Esc 取消",
+                                f.settings.hotkey.display_name()
+                            );
+                        }
+                    }
                 }
             }
         }
@@ -1020,6 +1068,12 @@ impl View<'_> {
             .filter(|text| !text.is_empty());
         let (text, color) = if !f.message.is_empty() {
             (f.message.as_str(), if f.warning { WARN } else { GREEN })
+        } else if f.page == Page::Record
+            && !f.loading
+            && !f.input_ready()
+            && !f.meter.state.capturing()
+        {
+            ("未找到所选麦克风，请连接设备或重新选择。", WARN)
         } else if f.meter.tested && f.page == Page::Record {
             (
                 f.meter.summary(),
