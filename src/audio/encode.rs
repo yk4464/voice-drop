@@ -14,8 +14,20 @@ use windows::Media::Transcoding::MediaTranscoder;
 use windows::Storage::StorageFile;
 use windows::core::HSTRING;
 
-use super::{Apartment, RATE, wave::Wave};
+use super::{Apartment, RATE, wave::Wave, wave::recover_capture};
 use crate::model::AudioFormat;
+
+pub(crate) fn encode_pending(source: &Path, dest: &Path, format: AudioFormat) -> Result<()> {
+    let dir = dest.parent().context("缺少录音保存目录。")?;
+    let Some(recovered) = recover_capture(source, dir)? else {
+        return encode(source, dest, format);
+    };
+    if format == AudioFormat::Wav {
+        recovered.persist_noclobber(dest)?;
+        return Ok(());
+    }
+    encode(&recovered, dest, format)
+}
 
 pub fn encode(source: &Path, dest: &Path, format: AudioFormat) -> Result<()> {
     let mut input = File::open(source)?;

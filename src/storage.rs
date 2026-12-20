@@ -318,9 +318,14 @@ impl Library {
     }
 
     pub fn available_path(&self, clip: &Clip) -> Option<PathBuf> {
-        [clip.file(), self.source(clip)]
-            .into_iter()
-            .find(|path| path.is_file())
+        let source = self.source(clip);
+        let file = clip.file();
+        let paths = if clip.size == 0 {
+            [source, file]
+        } else {
+            [file, source]
+        };
+        paths.into_iter().find(|path| path.is_file())
     }
 
     fn save(&self) -> Result<()> {
@@ -338,22 +343,28 @@ impl Library {
         ensure!(clip.valid(), "无效录音路径。");
         let source = self.source(&clip);
         let file = clip.file();
-        if clip.format == AudioFormat::Wav
-            && source.try_exists()?
-            && file.try_exists()?
-            && fs::canonicalize(&source)?
-                .as_os_str()
-                .eq_ignore_ascii_case(fs::canonicalize(&file)?.as_os_str())
-        {
-            bail!("请选择与临时目录不同的录音文件夹。");
+        let exists = file.try_exists()?;
+        if exists && source.try_exists()? {
+            if clip.format == AudioFormat::Wav
+                && fs::canonicalize(&source)?
+                    .as_os_str()
+                    .eq_ignore_ascii_case(fs::canonicalize(&file)?.as_os_str())
+            {
+                bail!("请选择与临时目录不同的录音文件夹。");
+            }
+            ensure!(
+                clip.size != 0,
+                "原始录音已保留。请移走下列同名文件，再到「最近录音」重试复制。\n{}",
+                file.display()
+            );
         }
-        if !file.try_exists()? {
+        if !exists {
             fs::create_dir_all(&clip.directory)?;
             ensure!(
                 regular(&fs::symlink_metadata(&source)?),
                 "原始录音不是普通文件。"
             );
-            audio::encode(&source, &file, clip.format)?;
+            audio::encode_pending(&source, &file, clip.format)?;
         }
         let info = fs::symlink_metadata(&file)?;
         ensure!(

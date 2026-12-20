@@ -15,8 +15,9 @@ use windows::Media::Transcoding::MediaTranscoder;
 use windows::Storage::StorageFile;
 use windows::core::HSTRING;
 
-use super::{Apartment, RATE, devices, encode, record, wave};
+use super::{Apartment, RATE, devices, encode, encode_pending, record, wave};
 use crate::model::AudioFormat;
+use crate::storage::{Clip, Library, Settings};
 
 const SECOND: usize = RATE as usize;
 const SAMPLES: usize = SECOND * 2 + 7_333;
@@ -46,6 +47,118 @@ fn enumerate_only_and_cancel_before_start() -> Result<()> {
         Duration::ZERO
     );
     assert!(!path.exists());
+    Ok(())
+}
+
+#[test]
+fn retry_recovers_audio_before_first_header_update() -> Result<()> {
+    check_interrupted_capture(0)
+}
+
+#[test]
+fn retry_recovers_audio_after_last_header_update() -> Result<()> {
+    check_interrupted_capture(SECOND)
+}
+
+fn check_interrupted_capture(saved: usize) -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let lib = Library::load(root)?;
+    let clip = Clip::new(&Settings::load(root)?);
+    let source = lib.source(&clip);
+    let pcm = tone(saved + SECOND / 2);
+    let mut writer = wave::Writer::create(&source)?;
+    writer.append(&pcm[..saved * 2])?;
+    writer.append(&pcm[saved * 2..])?;
+    // 模拟进程在回填时长和登记录音前退出。
+    drop(writer);
+
+    let mut lib = Library::load(root)?;
+    let recovered = lib.items()[0].clone();
+    assert!(recovered.pending && recovered.id == clip.id);
+    let ready = lib.prepare(recovered)?;
+    assert_eq!(ready.format, AudioFormat::Wav);
+    let wave = wave::Wave::read(&mut File::open(ready.file())?)?;
+    assert_eq!(wave.bytes as usize, pcm.len());
+    assert_eq!(&fs::read(ready.file())?[wave.offset as usize..], pcm);
+    assert_eq!(Library::load(root)?.items(), &[ready]);
+    assert!(!source.exists());
+    Ok(())
+}
+
+#[test]
+fn failed_index_update_keeps_the_unmodified_capture() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let mut lib = Library::load(root)?;
+    let mut settings = Settings::load(root)?;
+    settings.format = AudioFormat::Wav;
+    let clip = Clip::new(&settings);
+    let source = lib.source(&clip);
+    let mut writer = wave::Writer::create(&source)?;
+    writer.append(&tone(SECOND / 2))?;
+    drop(writer);
+    let original = fs::read(&source)?;
+    lib.track(clip.clone())?;
+
+    // 允许重读旧索引，但在成品落盘后阻止替换索引。
+    let _lock = File::options()
+        .read(true)
+        .share_mode(1)
+        .open(root.join("recordings.json"))?;
+    assert!(lib.prepare(clip.clone()).is_err());
+    assert!(clip.file().is_file());
+    assert_eq!(fs::read(source)?, original);
+    assert_eq!(Library::load(root)?.items(), &[clip]);
+    Ok(())
+}
+
+#[test]
+fn pending_audio_keeps_the_tail_when_transcoded() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("中断.wav");
+    let pcm = tone(SAMPLES);
+    let mut writer = wave::Writer::create(&source)?;
+    for packet in pcm.chunks(960) {
+        writer.append(packet)?;
+    }
+    drop(writer);
+    let original = fs::read(&source)?;
+    for format in [AudioFormat::M4a, AudioFormat::Mp3, AudioFormat::Ogg] {
+        let dest = source.with_extension(format.extension());
+        encode_pending(&source, &dest, format)?;
+        if format == AudioFormat::Ogg {
+            inspect_tone(&decode_opus(&dest, SAMPLES)?);
+        } else {
+            inspect_tone(&decode_windows(&dest, format)?);
+        }
+    }
+    assert_eq!(fs::read(source)?, original);
+    Ok(())
+}
+
+#[test]
+fn recovery_rejects_partial_samples_and_preserves_riff_chunks() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("原始.wav");
+    let dest = dir.path().join("重试.wav");
+    let mut writer = wave::Writer::create(&source)?;
+    writer.append(&tone(SECOND))?;
+    drop(writer);
+    let mut data = fs::read(&source)?;
+    data.push(1);
+    fs::write(&source, &data)?;
+    assert!(encode_pending(&source, &dest, AudioFormat::Wav).is_err());
+    assert!(!dest.exists());
+    assert_eq!(fs::read(&source)?, data);
+
+    data.pop();
+    data.extend_from_slice(b"JUNK\x04\0\0\0info");
+    let riff = data.len() as u32 - 8;
+    data[4..8].copy_from_slice(&riff.to_le_bytes());
+    fs::write(&source, &data)?;
+    encode_pending(&source, &dest, AudioFormat::Wav)?;
+    assert_eq!(fs::read(dest)?, data);
     Ok(())
 }
 

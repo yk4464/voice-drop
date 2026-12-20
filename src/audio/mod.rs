@@ -7,6 +7,7 @@ mod tests;
 
 pub use capture::{Device, devices, record};
 pub use encode::encode;
+pub(crate) use encode::encode_pending;
 
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
 

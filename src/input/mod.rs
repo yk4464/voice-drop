@@ -48,6 +48,21 @@ impl Handler {
             (self.callback)(signal);
         }
     }
+
+    fn tick(&mut self, now: Instant, is_down: impl Fn(u32) -> bool) {
+        if self
+            .recovery
+            .is_some_and(|start| now.duration_since(start) >= Duration::from_secs(300))
+        {
+            self.recovery = Some(now);
+            let signal = self.state.recover(is_down);
+            self.publish(signal);
+        }
+    }
+}
+
+fn key_down(key: u32) -> bool {
+    unsafe { GetAsyncKeyState(key as i32) < 0 }
 }
 
 // 低级钩子在安装线程的消息循环回调。线程本地仅保留弱引用，退出后不再接收事件。
@@ -173,9 +188,7 @@ impl Listener {
         }
         let mut handler = self.handler.borrow_mut();
         handler.applies = Box::new(applies);
-        let signal = handler
-            .state
-            .configure(shortcut, |key| unsafe { GetAsyncKeyState(key as i32) < 0 });
+        let signal = handler.state.configure(shortcut, key_down);
         handler.publish(signal);
         if !handler.state.needs_mouse() {
             self.mouse = None;
@@ -223,16 +236,10 @@ impl Listener {
     }
 
     pub fn tick(&mut self) {
-        if self
-            .handler
-            .borrow()
-            .recovery
-            .is_some_and(|start| start.elapsed() >= Duration::from_secs(300))
-        {
-            self.reset();
-        }
+        let mut handler = self.handler.borrow_mut();
+        handler.tick(Instant::now(), key_down);
         // 录入或切换快捷键后，等旧侧键抬起再移除监听。
-        if !self.handler.borrow().state.needs_mouse() {
+        if !handler.state.needs_mouse() {
             self.mouse = None;
         }
     }
