@@ -261,6 +261,23 @@ fn settings_pages_and_save() -> Result<()> {
 }
 
 #[test]
+fn native_pickers_wait_for_the_recording_controller() -> Result<()> {
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let sink = events.clone();
+    let win = SettingsWindow::new(move |a| sink.borrow_mut().push(a))?;
+    win.ui.populate(&Settings::default(), false, Vec::new());
+    for control in [Control::Device, Control::Days, Control::Browse] {
+        win.ui.click(control);
+        let Some(Action::Choose(Picker(request))) = events.borrow_mut().pop() else {
+            panic!("选择窗口没有交给主消息循环调度");
+        };
+        assert_eq!(request, control);
+        assert!(events.borrow().is_empty());
+    }
+    Ok(())
+}
+
+#[test]
 fn settings_binding_and_missing_device() -> Result<()> {
     let events = Rc::new(RefCell::new(Vec::new()));
     let sink = events.clone();

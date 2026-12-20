@@ -406,6 +406,14 @@ impl Desktop {
                 self.binding = active;
             }
             Action::Editing(active) => self.editing = active,
+            Action::Choose(picker) => {
+                // 系统菜单和目录对话框会接管消息循环，期间主线程无法响应松键和取消。
+                ensure!(self.job.is_none(), "请先结束录音，再打开选择窗口。");
+                self.keys.set_enabled(false);
+                let result = self.window.choose(picker);
+                self.sync_input();
+                result?;
+            }
             Action::Refresh => {
                 self.devices_request += 1;
                 let id = self.devices_request;
@@ -433,9 +441,11 @@ impl Desktop {
             Command::Cancel => self.cancel(),
             Command::Copy | Command::Retry => self.retry(None)?,
             Command::Folder => system::open_folder(&self.settings.folder)?,
-            Command::Error => {
+            Command::Error if self.job.is_none() => {
                 if let Some(text) = &self.last_error {
+                    self.keys.set_enabled(false);
                     system::alert(text);
+                    self.sync_input();
                 }
             }
             Command::Exit => self.exit(),
@@ -467,7 +477,7 @@ impl Desktop {
         ));
         items.push((Folder, true));
         if self.last_error.is_some() {
-            items.push((Error, true));
+            items.push((Error, idle));
         }
         items.push((Exit, true));
         self.tray.menu(&items)

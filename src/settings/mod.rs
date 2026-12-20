@@ -34,11 +34,14 @@ pub struct HistoryRow {
     pub pending: bool,
 }
 
+pub struct Picker(Control);
+
 pub enum Action {
     Save(Settings, bool),
     Binding(bool),
     Editing(bool),
     Refresh,
+    Choose(Picker),
     Copy(String),
     OpenFolder,
 }
@@ -158,6 +161,22 @@ impl SettingsWindow {
 
     pub fn notice(&mut self, text: &str) {
         self.ui.notice(text, true);
+    }
+
+    pub fn choose(&mut self, Picker(control): Picker) -> Result<()> {
+        if !self.is_visible() {
+            return Ok(());
+        }
+        if control == Control::Browse {
+            let current = native::text(self.ui.editors[1]);
+            if let Some(path) = native::choose_folder(self.ui.hwnd, &current)? {
+                native::set_text(self.ui.editors[1], &path);
+            }
+        } else {
+            self.ui.popup(control)?;
+        }
+        self.ui.update();
+        Ok(())
     }
 
     pub fn set_history(&mut self, rows: Vec<HistoryRow>) {
@@ -322,10 +341,7 @@ impl Ui {
                 )
             }
         };
-        (self.callback)(Action::Editing(true));
-        let result = native::menu(self, anchor, &items, selected);
-        (self.callback)(Action::Editing(false));
-        if let Some(index) = result? {
+        if let Some(index) = native::menu(self, anchor, &items, selected)? {
             let mut f = self.form.borrow_mut();
             if control == Control::Device {
                 f.settings.device_id = index
@@ -392,22 +408,7 @@ impl Ui {
                     (self.callback)(Action::Refresh);
                 }
             }
-            Device | Days => {
-                if let Err(err) = self.popup(control) {
-                    self.notice(&err.to_string(), true);
-                }
-            }
-            Browse => {
-                let current = native::text(self.editors[1]);
-                (self.callback)(Action::Editing(true));
-                let result = native::choose_folder(self.hwnd, &current);
-                (self.callback)(Action::Editing(false));
-                match result {
-                    Ok(Some(path)) => native::set_text(self.editors[1], &path),
-                    Ok(None) => {}
-                    Err(err) => self.notice(&format!("选择文件夹失败。{err}"), true),
-                }
-            }
+            Device | Days | Browse => (self.callback)(Action::Choose(Picker(control))),
             Edit(index) => unsafe {
                 SetFocus(self.editors[index]);
             },
