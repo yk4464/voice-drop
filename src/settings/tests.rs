@@ -674,6 +674,25 @@ fn library_search_and_filters_keep_the_selected_id() -> Result<()> {
     ui.click(Control::Show(Filter::All));
     native::set_text(ui.editors[SEARCH], "12-19 15:45");
     assert_eq!(ui.form.borrow().list.rows, [1]);
+    ui.focus.set(Some(Control::Edit(SEARCH)));
+    ui.key(VK_DOWN);
+    assert_eq!(ui.focus.get(), Some(Control::Play(0)));
+    ui.key(VK_RETURN);
+    assert!(matches!(events.borrow_mut().pop(), Some(Action::Play(id)) if id == "1"));
+    ui.focus.set(Some(Control::Edit(SEARCH)));
+    ui.key(VK_RETURN);
+    assert!(matches!(events.borrow_mut().pop(), Some(Action::Waveform(Some(id))) if id == "1"));
+    ui.close_studio();
+    ui.clear_search();
+    ui.key(VK_DOWN);
+    ui.key(VK_END);
+    assert_eq!(ui.focus.get(), Some(Control::Play(11)));
+    assert!(ui.layout().visible(11));
+    ui.key(VK_UP);
+    ui.key(VK_SPACE);
+    assert!(matches!(events.borrow_mut().pop(), Some(Action::Play(id)) if id == "10"));
+    ui.key(VK_HOME);
+    assert_eq!(ui.layout().offset, 0.);
     Ok(())
 }
 

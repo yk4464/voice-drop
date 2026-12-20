@@ -95,6 +95,66 @@ impl SettingsWindow {
 }
 
 impl Ui {
+    pub fn list_key(&self, key: u16) -> bool {
+        let focus = self.focus.get();
+        let slot = focus.and_then(Control::row_index);
+        let searching = focus == Some(Control::Edit(SEARCH));
+        let ctrl = unsafe { GetKeyState(VK_CONTROL as i32) } < 0;
+        let f = self.form.borrow();
+        let count = f.list.rows.len();
+        if count == 0 {
+            return false;
+        }
+        let layout = self.layout();
+        let first = layout.row_slots(count).start.min(count - 1);
+        let next = match key {
+            VK_RETURN if searching => {
+                drop(f);
+                self.catalog_action(Control::Trim(0), 0);
+                return true;
+            }
+            VK_DOWN if searching || slot.is_some() || focus.is_none() => {
+                slot.map_or(first, |i| (i + 1).min(count - 1))
+            }
+            VK_UP if searching || slot.is_some() || focus.is_none() => {
+                slot.map_or(first, |i| i.saturating_sub(1))
+            }
+            VK_HOME if slot.is_some() => 0,
+            VK_END if slot.is_some() => count - 1,
+            VK_C if ctrl && slot.is_some() => {
+                let i = slot.unwrap();
+                drop(f);
+                self.catalog_action(Control::Copy(i), i);
+                return true;
+            }
+            VK_RETURN if matches!(focus, Some(Control::Play(_))) && ctrl => {
+                let i = slot.unwrap();
+                drop(f);
+                self.catalog_action(Control::Trim(i), i);
+                return true;
+            }
+            _ => return false,
+        };
+        drop(f);
+        let top = layout.row_y(next);
+        let delta = if top < layout.page.y {
+            top - layout.page.y
+        } else {
+            (top + 66. - (layout.page.y + layout.page.h)).max(0.)
+        };
+        if delta != 0. {
+            self.scroll(layout.offset + delta);
+        }
+        if searching {
+            unsafe {
+                SetFocus(self.hwnd);
+            }
+        }
+        self.focus.set(Some(Control::Play(next)));
+        self.invalidate();
+        true
+    }
+
     pub(super) fn refilter(&self, filter: Filter, query: String) {
         {
             let mut f = self.form.borrow_mut();

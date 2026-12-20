@@ -171,7 +171,7 @@ impl View<'_> {
             } else if active.is_some() {
                 "继续试听"
             } else {
-                "试听录音"
+                "试听录音，Ctrl + C 复制文件，Ctrl + Enter 剪辑"
             };
             self.item(Play(i), play, hint);
             let hot = self.hover == Some(Play(i));

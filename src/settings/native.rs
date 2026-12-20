@@ -682,13 +682,20 @@ unsafe extern "system" fn edit_proc(
 ) -> LRESULT {
     unsafe {
         match msg {
+            WM_KEYDOWN
+                if GetDlgCtrlID(hwnd) == 100 + SEARCH as i32
+                    && (matches!(wp as u16, VK_UP | VK_DOWN)
+                        || (wp as u16 == VK_F && GetKeyState(VK_CONTROL as i32) < 0)) =>
+            {
+                SendMessageW(owner as HWND, msg, wp, lp)
+            }
             WM_KEYDOWN if matches!(wp as u16, VK_ESCAPE | VK_TAB | VK_RETURN) => {
                 SendMessageW(owner as HWND, msg, wp, lp)
             }
             WM_KEYDOWN if wp as u16 == VK_A && GetKeyState(VK_CONTROL as i32) < 0 => {
                 SendMessageW(hwnd, EM_SETSEL, 0, -1)
             }
-            WM_CHAR if matches!(wp, 1 | 9 | 13 | 27) => 0,
+            WM_CHAR if matches!(wp, 1 | 6 | 9 | 13 | 27) => 0,
             _ => DefSubclassProc(hwnd, msg, wp, lp),
         }
     }

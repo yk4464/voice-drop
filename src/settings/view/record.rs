@@ -205,9 +205,9 @@ impl View<'_> {
             Font::Counter,
             INK,
         );
-        let offset = 97. + 21. * (time.len() - 5) as f32;
+        let offset = 91. + 21. * (time.len() - 5) as f32;
         self.c.text(
-            rect(x + offset, mid - 4., 34., 44.),
+            rect(x + offset, mid - 5., 34., 44.),
             &format!(".{}", elapsed / 100 % 10),
             Font::Decimal,
             0xc79e96,
@@ -220,7 +220,7 @@ impl View<'_> {
             button_width,
             44.,
         );
-        let tx = x + if small { 137. } else { 150. };
+        let tx = x + if small { 137. } else { 150. } + if time.len() > 5 { 16. } else { 0. };
         let pausable = matches!(m.state, Activity::Recording | Activity::Paused);
         let width = btn.x - tx - if small { 12. } else { 24. } - if pausable { 52. } else { 0. };
         if width > 44. {

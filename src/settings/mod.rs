@@ -907,6 +907,9 @@ impl Ui {
         }
         let page = self.form.borrow().page;
         if page == Page::History && self.form.borrow().studio.is_none() {
+            if self.list_key(vk) {
+                return;
+            }
             if vk == VK_F && unsafe { GetKeyState(VK_CONTROL as i32) } < 0 {
                 self.focus_editor(SEARCH);
                 unsafe {
@@ -919,7 +922,10 @@ impl Ui {
                 };
                 return;
             }
-            if vk == VK_ESCAPE && !self.form.borrow().list.query.is_empty() {
+            if vk == VK_ESCAPE
+                && self.form.borrow().preview.is_none()
+                && !self.form.borrow().list.query.is_empty()
+            {
                 self.clear_search();
                 return;
             }
@@ -982,7 +988,9 @@ impl Ui {
                     .focus
                     .get()
                     .filter(|id| self.hits.borrow().iter().any(|hit| hit.control == *id));
-                if let Some(id) = focused {
+                if let Some(Control::Play(i)) = self.focus.get() {
+                    self.catalog_action(Control::Play(i), i);
+                } else if let Some(id) = focused {
                     self.click(id);
                 } else if vk == VK_SPACE
                     && let Some((id, _)) = &self.form.borrow().preview
