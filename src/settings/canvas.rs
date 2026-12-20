@@ -64,11 +64,18 @@ pub(super) enum Font {
     Status,
     Detail,
     Time,
+    Counter,
+    Decimal,
+    Mono,
+    Tiny,
+    Glyph,
+    Value,
 }
 
 pub(super) struct Canvas {
     target: ID2D1DCRenderTarget,
     brush: ID2D1SolidColorBrush,
+    backdrop: ID2D1LinearGradientBrush,
     fonts: Vec<IDWriteTextFormat>,
 }
 
@@ -84,6 +91,29 @@ impl Canvas {
                 ..Default::default()
             })?;
             let brush = target.CreateSolidColorBrush(&color(0), None)?;
+            let stops = target.CreateGradientStopCollection(
+                &[
+                    D2D1_GRADIENT_STOP {
+                        position: 0.,
+                        color: color(0x392726),
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 0.55,
+                        color: color(0x262124),
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 1.,
+                        color: color(0x222225),
+                    },
+                ],
+                D2D1_GAMMA_2_2,
+                D2D1_EXTEND_MODE_CLAMP,
+            )?;
+            let backdrop = target.CreateLinearGradientBrush(
+                &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES::default(),
+                None,
+                &stops,
+            )?;
             let writer: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             let mut fonts = Vec::new();
             for (size, bold, centered, icon, wrap) in [
@@ -99,11 +129,19 @@ impl Canvas {
                 (13., false, false, false, true),
                 (13., false, false, false, false),
                 (13., false, false, false, false),
+                (37., true, false, false, false),
+                (23., false, false, false, false),
+                (14., false, true, false, false),
+                (12., false, true, false, false),
+                (20., false, true, true, false),
+                (17., true, false, false, false),
             ] {
                 let font = writer.CreateTextFormat(
                     if icon {
                         w!("Segoe MDL2 Assets")
-                    } else if size == 19. {
+                    } else if fonts.len() == Font::Mono as usize {
+                        w!("Consolas")
+                    } else if matches!(size, 19. | 37. | 23.) {
                         w!("Segoe UI")
                     } else {
                         w!("Microsoft YaHei UI")
@@ -143,6 +181,7 @@ impl Canvas {
             Ok(Self {
                 target,
                 brush,
+                backdrop,
                 fonts,
             })
         }
@@ -182,6 +221,9 @@ impl Canvas {
     }
 
     pub fn fill(&self, r: Rect, radius: f32, rgb: u32) {
+        if r.w <= 0. || r.h <= 0. {
+            return;
+        }
         unsafe {
             self.brush.SetColor(&color(rgb));
             self.target.FillRoundedRectangle(
@@ -191,6 +233,23 @@ impl Canvas {
                     radiusY: radius,
                 },
                 &self.brush,
+            );
+        }
+    }
+
+    pub fn backdrop(&self, r: Rect) {
+        unsafe {
+            self.backdrop
+                .SetStartPoint(windows_numerics::Vector2::new(r.x, r.y));
+            self.backdrop
+                .SetEndPoint(windows_numerics::Vector2::new(r.x + r.w, r.y + r.h));
+            self.target.FillRoundedRectangle(
+                &D2D1_ROUNDED_RECT {
+                    rect: r.native(),
+                    radiusX: 15.,
+                    radiusY: 15.,
+                },
+                &self.backdrop,
             );
         }
     }

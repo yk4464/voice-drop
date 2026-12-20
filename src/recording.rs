@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::path::Path;
 use std::sync::{
     Arc, OnceLock,
     atomic::{AtomicBool, AtomicU32, Ordering},
@@ -12,6 +13,7 @@ use voice_drop::{
     input::Signal,
     model::{CodexMode, TalkMode},
     overlay::Phase,
+    settings::Selection,
     storage::{Clip, Library, Settings, remove_if_present},
 };
 
@@ -26,6 +28,8 @@ pub struct Control {
     cancelled: AtomicBool,
     short: AtomicBool,
     pub interrupted: Arc<AtomicBool>,
+    pub level: AtomicU32,
+    pub started: OnceLock<Instant>,
     expected_clipboard: AtomicU32,
 }
 
@@ -167,9 +171,11 @@ pub fn record(
         |level| {
             if first {
                 first = false;
+                control.started.get_or_init(Instant::now);
                 notify(Phase::Recording);
             }
             peak.fetch_max(level.to_bits(), Ordering::Relaxed);
+            control.level.fetch_max(level.to_bits(), Ordering::Relaxed);
             max = max.max(level);
         },
     );
@@ -199,21 +205,74 @@ pub fn record(
     notify(Phase::Processing);
     library.track(clip.clone())?;
     let ready = library.prepare(clip)?;
+    if settings.codex_mode() == CodexMode::Local {
+        return local_feedback(library, &ready, max);
+    }
     if control.interrupted.load(Ordering::Acquire) {
         return Ok(Feedback::new(Phase::Warning, "录音已保留，可从托盘复制"));
     }
     if max < 0.0001 {
         return Ok(Feedback::new(Phase::Warning, "没有检测到声音，已保留录音"));
     }
-    match settings.codex_mode() {
-        CodexMode::CopyOnly => deliver(library, ready, None, false, control),
-        mode => deliver(library, ready, session, mode == CodexMode::Send, control),
-    }
+    let mode = settings.codex_mode();
+    deliver(
+        library,
+        ready,
+        session.filter(|_| mode != CodexMode::CopyOnly),
+        mode == CodexMode::Send,
+        control,
+    )
+}
+
+fn local_feedback(library: &mut Library, clip: &Clip, max: f32) -> Result<Feedback> {
+    library
+        .complete(clip)
+        .context("录音已保存，但无法更新录音列表。")?;
+    Ok(if max < 0.0001 {
+        Feedback::new(Phase::Warning, "已保存，未检测到声音")
+    } else {
+        Feedback::new(Phase::Success, "已保存到录音库")
+    })
 }
 
 pub fn retry(library: &mut Library, clip: Clip, control: &Control) -> Result<Feedback> {
     let ready = library.prepare(clip)?;
     deliver(library, ready, None, false, control)
+}
+
+pub fn export(
+    library: &mut Library,
+    settings: &Settings,
+    clip: &Clip,
+    selection: Selection,
+    destination: Option<&Path>,
+    control: &Control,
+) -> Result<Feedback> {
+    let cancelled = || control.interrupted.load(Ordering::Acquire);
+    let whole = selection.range == (0.0..1.0);
+    let format = selection.format;
+    let unchanged = whole && !clip.pending && clip.format == format;
+    let save = || -> Result<Feedback> {
+        if cancelled() {
+            return Ok(Feedback::new(Phase::Cancel, "导出已取消"));
+        }
+        if let Some(destination) = destination {
+            library.export_range(clip, destination, format, selection.range, cancelled)?;
+            return Ok(Feedback::new(Phase::Success, "录音副本已保存"));
+        }
+        let ready = if unchanged {
+            library.prepare(clip.clone())?
+        } else {
+            library.create_fragment(clip, settings, format, selection.range, cancelled)?
+        };
+        deliver(library, ready, None, false, control)
+    };
+    match save() {
+        Err(e) if e.is::<audio::ExportCancelled>() => {
+            Ok(Feedback::new(Phase::Cancel, "导出已取消"))
+        }
+        other => other,
+    }
 }
 
 fn deliver(
