@@ -7,6 +7,7 @@ mod tests;
 use std::{
     fs::File,
     io::{Read, Seek, SeekFrom},
+    ops::Range,
     path::Path,
 };
 
@@ -23,6 +24,7 @@ enum Source {
 pub(super) struct Decoder {
     source: Source,
     frames: u64,
+    selection: Range<u64>,
     position: u64,
     packet: Vec<i16>,
     cursor: usize,
@@ -65,19 +67,42 @@ impl Decoder {
         Ok(Self {
             source,
             frames,
+            selection: 0..frames,
             position: 0,
             packet: Vec::new(),
             cursor: 0,
         })
     }
 
+    pub(super) fn open_range(path: &Path, pending_wav: bool, range: Range<f32>) -> Result<Self> {
+        ensure!(
+            range.start >= 0. && range.end <= 1. && range.start < range.end,
+            "请选择录音中的有效片段。"
+        );
+        let mut decoder = Self::open(path, pending_wav)?;
+        let frame = |fraction| (f64::from(fraction) * decoder.frames as f64).round() as u64;
+        let start = frame(range.start);
+        let end = frame(range.end).min(decoder.frames);
+        ensure!(start < end, "所选片段不足一个采样帧。");
+        // 在解码层限制读和跳转，试听和导出使用相同的起止帧，结束帧不计入选区。
+        decoder.selection = start..end;
+        if start != 0 {
+            decoder.seek(start)?;
+        }
+        Ok(decoder)
+    }
+
     pub(super) fn frames(&self) -> u64 {
         self.frames
     }
 
+    pub(super) fn position(&self) -> u64 {
+        self.position
+    }
+
     pub(super) fn seek(&mut self, frame: u64) -> Result<()> {
-        let frame = frame.min(self.frames);
-        if frame < self.frames {
+        let frame = frame.clamp(self.selection.start, self.selection.end);
+        if frame < self.selection.end {
             match &mut self.source {
                 Source::Wave(file, start) => {
                     file.seek(SeekFrom::Start(*start + frame * 2))?;
@@ -93,7 +118,9 @@ impl Decoder {
     }
 
     pub(super) fn read(&mut self, output: &mut [i16]) -> Result<usize> {
-        let len = output.len().min((self.frames - self.position) as usize);
+        let len = output
+            .len()
+            .min((self.selection.end - self.position) as usize);
         let mut written = 0;
         while written < len {
             if self.cursor == self.packet.len() {

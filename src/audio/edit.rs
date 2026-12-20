@@ -1,0 +1,120 @@
+use std::{ops::Range, path::Path};
+
+use anyhow::{Context, Result, ensure};
+
+use super::{Apartment, decode::Decoder, encode::encode_checked, wave::Writer};
+use crate::model::AudioFormat;
+
+#[cfg(test)]
+mod tests;
+
+const BLOCK: usize = 8192;
+
+/// 每个等宽时间段的最大绝对振幅，以 16 位 PCM 满刻度为 1。取消时不返回残缺波形。
+pub fn waveform(
+    path: &Path,
+    pending_wav: bool,
+    bins: usize,
+    cancelled: impl Fn() -> bool,
+) -> Result<Vec<f32>> {
+    ensure!((1..=65_536).contains(&bins), "波形分段数无效。");
+    if cancelled() {
+        return Ok(Vec::new());
+    }
+    let _apartment = Apartment::enter()?;
+    let mut decoder = Decoder::open(path, pending_wav)?;
+    let count = bins.min(decoder.frames() as usize);
+    let mut peaks = vec![0f32; count];
+    let mut pcm = [0i16; BLOCK];
+    let mut remaining: &[i16] = &[];
+    let mut consumed = 0u64;
+    'bins: for (index, peak) in peaks.iter_mut().enumerate() {
+        let end = (u128::from(decoder.frames()) * (index + 1) as u128 / count as u128) as u64;
+        while consumed < end {
+            // 按块读取，避免短录音按每个像素发起一次文件读取。
+            if remaining.is_empty() {
+                if cancelled() {
+                    return Ok(Vec::new());
+                }
+                let read = decoder.read(&mut pcm)?;
+                if read == 0 {
+                    break 'bins;
+                }
+                remaining = &pcm[..read];
+            }
+            let len = remaining.len().min((end - consumed) as usize);
+            let (samples, tail) = remaining.split_at(len);
+            let max = samples.iter().map(|s| s.unsigned_abs()).max().unwrap();
+            *peak = peak.max(f32::from(max) / 32768.);
+            remaining = tail;
+            consumed += len as u64;
+        }
+    }
+    if cancelled() {
+        return Ok(Vec::new());
+    }
+    ensure!(decoder.position() > 0, "没有读到可绘制的音频。");
+    if count < bins {
+        // 单个采样跨过多个像素时重复该采样，不在波形中插入静音。
+        return Ok((0..bins).map(|i| peaks[i * count / bins]).collect());
+    }
+    Ok(peaks)
+}
+
+/// 解码所选片段到同目录临时 WAV。全部完成且未取消后才创建目标文件。
+pub fn export_range(
+    path: &Path,
+    pending_wav: bool,
+    destination: &Path,
+    format: AudioFormat,
+    range: Range<f32>,
+    cancelled: impl Fn() -> bool,
+) -> Result<()> {
+    ensure!(!cancelled(), "导出已取消。");
+    let folder = destination.parent().context("没有选择保存文件夹。")?;
+    ensure!(
+        destination
+            .extension()
+            .is_some_and(|s| s.eq_ignore_ascii_case(format.extension())),
+        "文件扩展名与导出格式不符。"
+    );
+    ensure!(
+        !destination.try_exists()?,
+        "同名文件已存在，请换一个文件名。"
+    );
+    let _apartment = Apartment::enter()?;
+    let mut decoder = Decoder::open_range(path, pending_wav, range)?;
+    let start = decoder.position();
+    let (file, wav) = tempfile::Builder::new()
+        .suffix(".wav")
+        .tempfile_in(folder)?
+        .into_parts();
+    let mut writer = Writer::from_file(file)?;
+    let mut pcm = [0i16; BLOCK];
+    loop {
+        ensure!(!cancelled(), "导出已取消。");
+        let count = decoder.read(&mut pcm)?;
+        if count == 0 {
+            break;
+        }
+        // Windows x64 的 i16 内存布局与 WAV 的小端 PCM 一致，切片只借用已解码的采样。
+        let bytes = unsafe { std::slice::from_raw_parts(pcm.as_ptr().cast(), count * 2) };
+        writer.append(bytes)?;
+    }
+    let frames = decoder.position() - start;
+    ensure!(frames > 0, "所选片段没有可导出的音频。");
+    // Windows AAC 编码器处理不足或恰好一帧的 PCM 时可能报告成功，却只生成空容器。
+    ensure!(
+        format != AudioFormat::M4a || frames > 1024,
+        "片段太短，请选取至少 22 毫秒，或导出为 WAV、Opus。"
+    );
+    writer.finish()?;
+    drop(decoder);
+    ensure!(!cancelled(), "导出已取消。");
+    if format == AudioFormat::Wav {
+        wav.persist_noclobber(destination)?;
+    } else {
+        encode_checked(&wav, destination, format, Some(&cancelled))?;
+    }
+    Ok(())
+}

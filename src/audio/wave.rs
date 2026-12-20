@@ -44,6 +44,10 @@ impl Writer {
             .create_new(true)
             .share_mode(1)
             .open(path)?;
+        Self::from_file(file)
+    }
+
+    pub(super) fn from_file(file: File) -> Result<Self> {
         let mut writer = Self {
             file,
             bytes: 0,
