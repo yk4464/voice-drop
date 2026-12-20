@@ -91,6 +91,7 @@ fn run(hwnd: HWND, state: &AtomicU8) {
             })
         }
     };
+    let mut early_return = false;
     loop {
         match state.load(Ordering::Acquire) {
             CLOSED => break,
@@ -107,10 +108,12 @@ fn run(hwnd: HWND, state: &AtomicU8) {
                 None => DwmFlush() >= 0,
             }
         };
-        // 熄屏时等待可能直接返回，限速以免空转，也让超时提示能正常结束。
-        if !ok || since.elapsed() < Duration::from_micros(200) {
-            thread::sleep(Duration::from_millis(if ok { 1 } else { 16 }));
+        // 单次恰赶上刷新无需延迟。熄屏或远程会话下连续立即返回时，避免空转。
+        let early = since.elapsed() < Duration::from_micros(200);
+        if !ok || (early && early_return) {
+            thread::sleep(Duration::from_millis(16));
         }
+        early_return = early;
         if state
             .compare_exchange(ACTIVE, PENDING, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()

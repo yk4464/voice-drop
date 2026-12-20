@@ -28,6 +28,8 @@ use windows::Win32::{
 };
 use windows::core::{Error, w};
 
+const DISMISS_TIMER: usize = 2;
+
 #[derive(Default, Debug, Copy, Clone, Eq, PartialEq)]
 pub enum Phase {
     #[default]
@@ -48,6 +50,7 @@ pub struct Overlay {
 
 struct Window {
     frames: FrameClock,
+    waiting: bool,
     pill: Pill,
     canvas: Canvas,
     started: Instant,
@@ -67,6 +70,7 @@ impl Overlay {
     ) -> Result<Self> {
         let window = Rc::new(RefCell::new(Window {
             frames: FrameClock::default(),
+            waiting: false,
             pill: Pill::default(),
             canvas: Canvas::new(1.0).context("录音条绘图初始化失败")?,
             started: Instant::now(),
@@ -186,6 +190,7 @@ impl Window {
     }
 
     fn set_phase(&mut self, hwnd: HWND, phase: Phase, message: &str) -> Result<()> {
+        self.cancel_wait(hwnd);
         let mut width = 0.0;
         match phase {
             Phase::Recording => self.canvas.clock(0)?,
@@ -251,13 +256,30 @@ impl Window {
         }
         self.canvas.render(&self.pill)?;
         self.canvas.display(hwnd, self.origin, self.pill.alpha)?;
-        if !self.pill.in_motion() {
+        if let Some(delay) = self.pill.idle_delay_ms() {
+            // 提示内容稳定后只唤醒一次，真正的收起动画仍跟随屏幕合成。
+            ensure!(
+                unsafe { SetTimer(Some(hwnd), DISMISS_TIMER, delay, None) } != 0,
+                "无法安排录音提示收起。"
+            );
+            self.waiting = true;
+            self.frames.stop();
+        } else if !self.pill.in_motion() {
             self.frames.stop();
         }
         Ok(())
     }
 
+    fn cancel_wait(&mut self, hwnd: HWND) {
+        if std::mem::take(&mut self.waiting) {
+            unsafe {
+                let _ = KillTimer(Some(hwnd), DISMISS_TIMER);
+            }
+        }
+    }
+
     fn hide(&mut self, hwnd: HWND) {
+        self.cancel_wait(hwnd);
         self.pill.visible = false;
         self.frames.stop();
         unsafe {
@@ -292,6 +314,14 @@ unsafe extern "system" fn window_proc(
             && let Ok(mut window) = cell.try_borrow_mut()
         {
             match msg {
+                WM_TIMER if wparam.0 == DISMISS_TIMER && window.waiting => {
+                    window.cancel_wait(hwnd);
+                    if let Err(e) = window.frames.start(hwnd.0) {
+                        window.hide(hwnd);
+                        window.error = Some(anyhow::Error::from(e).context("无法恢复录音条刷新。"));
+                    }
+                    return LRESULT(0);
+                }
                 FRAME if window.frames.take() => {
                     if let Err(e) = window.tick(hwnd) {
                         window.hide(hwnd);

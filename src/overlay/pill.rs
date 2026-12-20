@@ -5,6 +5,7 @@ pub(super) const HEIGHT: f32 = 76.0;
 const COLUMNS: usize = 19;
 const SAMPLE_PERIOD: f64 = 0.036;
 const METER_WIDTH: f32 = 154.0;
+const SETTLED: f64 = 0.65;
 const BUTTON_OFFSET: f32 = METER_WIDTH / 2.0 + 21.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,7 +81,12 @@ impl Pill {
             && (self.measuring()
                 || self.closing.is_some()
                 || self.hide_at.is_some()
-                || self.last - self.since < 0.65)
+                || self.last - self.since < SETTLED)
+    }
+
+    pub fn idle_delay_ms(&self) -> Option<u32> {
+        let deadline = self.hide_at?;
+        (self.last - self.since >= SETTLED).then(|| ((deadline - self.last) * 1000.).ceil() as u32)
     }
 
     pub fn open(&self) -> f32 {
@@ -211,10 +217,12 @@ impl Pill {
         if !self.visible {
             return;
         }
-        let dt = (now - self.last).clamp(0.0, 0.12) as f32;
+        let mut dt = (now - self.last).clamp(0.0, 0.12) as f32;
         self.last = now;
         if self.hide_at.is_some_and(|time| now >= time) {
             self.close();
+            // 静态提示期间没有逐帧绘制，停留时间不能计入收起动画的第一帧。
+            dt = 0.;
         }
         let age = (now - self.since) as f32;
         let duration = if animate { 0.19 } else { 0.1 };
