@@ -309,4 +309,17 @@ mod tests {
         assert_eq!(changed.status, Failed);
         assert!(!changed.message.contains("已复制") && !changed.message.contains("粘贴"));
     }
+
+    #[test]
+    fn interrupted_or_unknown_copy_does_not_start_a_clipboard_write() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let absent = dir.path().join("没有投递的录音.wav");
+        // 此路径不存在。如尝试创建剪贴板文件对象，检查会直接返回文件错误。
+        let interrupted = deliver(&absent, None, false, &AtomicBool::new(true), 1)?;
+        assert_eq!(interrupted.status, Failed);
+        let unknown = deliver(&absent, None, false, &AtomicBool::new(false), 0)?;
+        assert_eq!(unknown.status, Failed);
+        assert!(!unknown.clipboard_restored);
+        Ok(())
+    }
 }

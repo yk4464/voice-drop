@@ -97,7 +97,7 @@ impl Queue {
 
 enum Operation {
     Record,
-    Retry(Clip),
+    Retry(Clip, u32),
     SaveCopy(Clip, PathBuf),
 }
 
@@ -589,6 +589,7 @@ impl Desktop {
 
     fn retry(&mut self, id: Option<&str>) -> Result<()> {
         ensure!(self.job.is_none(), "请先结束当前录音或处理。");
+        let sequence = delivery::clipboard_sequence();
         let library = self.library.as_ref().context("录音列表无法加载。")?;
         let clip = match id {
             Some(id) => library.items().iter().find(|clip| id == clip.id),
@@ -598,7 +599,7 @@ impl Desktop {
         .clone();
         self.begin(
             unsafe { GetForegroundWindow() } as isize,
-            Operation::Retry(clip),
+            Operation::Retry(clip, sequence),
         )
     }
 
@@ -609,10 +610,10 @@ impl Desktop {
         if let Some(active) = &capture {
             *self.active_capture.borrow_mut() = Rc::downgrade(active);
         }
-        let control = match &capture {
-            Some(c) => c.control.clone(),
-            None if matches!(operation, Operation::Retry(_)) => Arc::new(Control::for_retry()),
-            None => Arc::default(),
+        let control = match (&capture, &operation) {
+            (Some(c), _) => c.control.clone(),
+            (_, Operation::Retry(_, sequence)) => Arc::new(Control::for_retry(*sequence)),
+            _ => Arc::default(),
         };
         let preview = self.history.before_job(&mut self.window);
         let guard = (capture.is_some() && !self.settings.copy_only).then(|| Guard::start(anchor));
@@ -628,7 +629,7 @@ impl Desktop {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     history::finish(preview)?;
                     match operation {
-                        Operation::Retry(clip) => recording::retry(&mut library, clip, &worker),
+                        Operation::Retry(clip, _) => recording::retry(&mut library, clip, &worker),
                         Operation::SaveCopy(clip, destination) => {
                             library
                                 .save_copy(&clip, &destination)

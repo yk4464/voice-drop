@@ -344,9 +344,7 @@ impl Ui {
             loading: true,
             ..Form::default()
         };
-        self.focus.set(None);
-        self.hover.set(None);
-        self.pressed.set(None);
+        self.clear_input(|_| true);
         native::set_text(self.editors[0], &settings.allowed_apps.join(", "));
         native::set_text(self.editors[1], &settings.folder.to_string_lossy());
         self.update();

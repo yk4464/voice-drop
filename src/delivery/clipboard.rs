@@ -247,6 +247,9 @@ impl Clipboard {
         preserve: bool,
         require_backup: bool,
     ) -> Result<Option<Self>> {
+        if !unchanged(expected, sequence()) {
+            return Ok(None);
+        }
         let file = absolute(file)?;
         ensure!(file.is_file(), "录音文件不存在。");
         let mut block = Block::file(&file)?;

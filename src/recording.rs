@@ -30,9 +30,9 @@ pub struct Control {
 }
 
 impl Control {
-    pub fn for_retry() -> Self {
+    pub fn for_retry(sequence: u32) -> Self {
         Self {
-            expected_clipboard: AtomicU32::new(delivery::clipboard_sequence()),
+            expected_clipboard: AtomicU32::new(sequence),
             ..Self::default()
         }
     }

@@ -407,6 +407,11 @@ fn history_seeking_and_keys_target_the_playing_recording() -> Result<()> {
     ));
     ui.key(VK_SPACE);
     assert!(matches!(events.borrow_mut().pop(), Some(Action::Play(id)) if id == "1"));
+    unsafe {
+        SendMessageW(ui.hwnd, WM_KEYDOWN, VK_SPACE as usize, 1 << 30);
+        SendMessageW(ui.hwnd, WM_KEYDOWN, VK_ESCAPE as usize, 1 << 30);
+    }
+    assert!(events.borrow().is_empty());
     playing.paused = true;
     playing.duration = Duration::from_secs(5400);
     win.set_progress("1", playing);

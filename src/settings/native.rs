@@ -651,7 +651,13 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 return GetStockObject(DC_BRUSH) as isize;
             }
             WM_NCHITTEST => return ui.non_client(lp),
-            WM_KEYDOWN => ui.key(wp as u16),
+            WM_KEYDOWN => {
+                // 长按激活键不应重复复制或在停止试听后继续关闭窗口。
+                let key = wp as u16;
+                if lp & (1 << 30) == 0 || !matches!(key, VK_ESCAPE | VK_RETURN | VK_SPACE) {
+                    ui.key(key);
+                }
+            }
             WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MOUSEMOVE => ui.mouse(msg, lp),
             WM_CAPTURECHANGED => {
                 ui.pressed.set(None);
