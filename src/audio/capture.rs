@@ -79,6 +79,24 @@ pub fn record(
     device_id: Option<&str>,
     source: &Path,
     stop: impl Fn() -> bool,
+    on_level: impl FnMut(f32),
+) -> Result<Duration> {
+    stream(device_id, Some(source), stop, on_level)
+}
+
+/// 直接从输入缓冲区取电平，测试麦克风时不创建临时文件。
+pub fn monitor(
+    device_id: Option<&str>,
+    stop: impl Fn() -> bool,
+    on_level: impl FnMut(f32),
+) -> Result<()> {
+    stream(device_id, None, stop, on_level).map(|_| ())
+}
+
+fn stream(
+    device_id: Option<&str>,
+    source: Option<&Path>,
+    stop: impl Fn() -> bool,
     mut on_level: impl FnMut(f32),
 ) -> Result<Duration> {
     if stop() {
@@ -109,7 +127,7 @@ pub fn record(
     if stop() {
         return Ok(Duration::ZERO);
     }
-    let mut writer = wave::Writer::create(source)?;
+    let mut writer = source.map(wave::Writer::create).transpose()?;
     unsafe { client.Start()? };
     let streaming = (|| -> Result<()> {
         let mut last = Instant::now();
@@ -133,7 +151,10 @@ pub fn record(
         drain(&capture, &mut pcm, &mut writer, &|| false)
     });
     // 即使采集被中断也回填实际长度，允许后续重试。
-    let duration = writer.finish()?;
+    let duration = writer
+        .map(wave::Writer::finish)
+        .transpose()?
+        .unwrap_or_default();
     if let Some(peak) = tail? {
         on_level(peak);
     }
@@ -143,7 +164,7 @@ pub fn record(
 fn drain(
     capture: &IAudioCaptureClient,
     pcm: &mut [u8],
-    writer: &mut wave::Writer,
+    writer: &mut Option<wave::Writer>,
     stop: &dyn Fn() -> bool,
 ) -> Result<Option<f32>> {
     let mut peak = None;
@@ -168,7 +189,29 @@ fn drain(
         }
         unsafe { capture.ReleaseBuffer(frames)? };
         ensure!(valid, "录音设备返回了无效的音频缓冲区。");
-        peak = Some(writer.append(&pcm[..len])?.max(peak.unwrap_or(0.0)));
+        let level = match writer {
+            Some(writer) => writer.append(&pcm[..len])?,
+            None => wave::peak(&pcm[..len]),
+        };
+        peak = Some(level.max(peak.unwrap_or(0.0)));
     }
     Ok(peak)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn monitor_can_cancel_before_opening_and_uses_pcm_full_scale() -> Result<()> {
+        monitor(
+            Some("无效设备"),
+            || true,
+            |_| panic!("取消后不应打开麦克风"),
+        )?;
+        assert_eq!(wave::peak(&[0; 16]), 0.);
+        assert_eq!(wave::peak(&[0, 0, 0, 64, 0, 32]), 0.5);
+        assert_eq!(wave::peak(&i16::MIN.to_le_bytes()), 1.);
+        Ok(())
+    }
 }
