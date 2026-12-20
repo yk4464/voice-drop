@@ -1,0 +1,163 @@
+use super::*;
+use tempfile::tempdir;
+
+fn sample(path: &Path) -> Result<()> {
+    let mut data = b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x80\xbb\0\0\0\x77\x01\0\x02\0\x10\0data\0\0\0\0".to_vec();
+    let bytes = 48_000u32;
+    data[4..8].copy_from_slice(&(bytes + 36).to_le_bytes());
+    data[40..44].copy_from_slice(&bytes.to_le_bytes());
+    data.resize(44 + bytes as usize, 0);
+    fs::write(path, data)?;
+    Ok(())
+}
+
+#[test]
+fn settings_roundtrip_and_legacy_json() -> Result<()> {
+    let dir = tempdir()?;
+    let root = dir.path();
+    let default = Settings::load(root)?;
+    assert_eq!(default.hotkey.key, 0x5d);
+    assert_eq!(default.mode, TalkMode::Hold);
+    assert!(!default.auto_send && !default.restricted);
+    assert_eq!(default.keep_days, 7);
+    let file = root.join("settings.json");
+    fs::write(
+        &file,
+        r#"{"Hotkey":{"Key":5,"Modifiers":"Alt, Control"},"Mode":"Toggle","DeviceId":"{0.0.1}","Format":"Ogg","AutoSend":false,"Restricted":true,"AllowedApps":["Codex","a.exe"],"Folder":"D:\\声音","KeepDays":30}"#,
+    )?;
+    let mut settings = Settings::load(root)?;
+    assert_eq!(
+        settings.hotkey,
+        Shortcut {
+            key: 5,
+            modifiers: 3
+        }
+    );
+    assert_eq!(settings.format, AudioFormat::Ogg);
+    assert_eq!(settings.folder, Path::new(r"D:\声音"));
+    settings.allowed_apps = Settings::parse_apps("codex, A.exe，a.EXE、b.exe；");
+    assert_eq!(settings.allowed_apps, ["Codex", "A.exe", "b.exe"]);
+    settings.save(root)?;
+    let json: serde_json::Value = load(&file)?;
+    assert_eq!(json["Hotkey"]["Modifiers"], "Alt, Control");
+    assert_eq!(json["DeviceId"], "{0.0.1}");
+    assert_eq!(Settings::load(root)?, settings);
+    for bad in [
+        r"\\host\share",
+        "D:relative",
+        "abc",
+        r"C:\abc:bad",
+        r"C:\bad?path",
+    ] {
+        settings.folder = bad.into();
+        assert!(settings.save(root).is_err());
+    }
+    assert_eq!(Settings::load(root)?.folder, Path::new(r"D:\声音"));
+    Ok(())
+}
+
+#[test]
+fn legacy_ledger_checks_windows_time_and_invalid_paths() -> Result<()> {
+    let dir = tempdir()?;
+    let root = dir.path();
+    let id = "VoiceDrop-20261218-091201-012345cdef";
+    let file = root.join(format!("{id}.wav"));
+    sample(&file)?;
+    let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000);
+    fs::File::options()
+        .write(true)
+        .open(&file)?
+        .set_modified(time)?;
+    let ledger = root.join("recordings.json");
+    let mut json = serde_json::json!([{"Id":id,"Directory":root,"Format":"Wav","CreatedUtc":"2026-12-18T09:12:01.1234567Z","Pending":false,"Size":48044,"ModifiedTicks":639355968000000000u64}]);
+    save(&ledger, &json)?;
+    let mut library = Library::load(root)?;
+    let clip = library.items()[0].clone();
+    assert_eq!(library.prepare(clip.clone())?, clip);
+    json[0]["Id"] = "../another-file".into();
+    save(&ledger, &json)?;
+    assert!(Library::load(root).is_err());
+    assert!(file.is_file());
+    Ok(())
+}
+
+#[test]
+fn pending_opus_recover_and_retry() -> Result<()> {
+    let dir = tempdir()?;
+    let root = dir.path();
+    let mut lib = Library::load(root)?;
+    let mut settings = Settings::load(root)?;
+    settings.format = AudioFormat::Ogg;
+    let clip = Clip::new(&settings);
+    sample(&lib.source(&clip))?;
+    lib.track(clip.clone())?;
+    let mut lib = Library::load(root)?;
+    let ready = lib.prepare(lib.items()[0].clone())?;
+    assert_eq!(ready.format, AudioFormat::Ogg);
+    assert!(fs::read(ready.file())?.starts_with(b"OggS"));
+    assert!(!lib.source(&ready).exists());
+    assert_eq!(lib.prepare(ready.clone())?, ready);
+    lib.complete(&ready)?;
+    assert!(!Library::load(root)?.items()[0].pending);
+    let abandoned = Clip::new(&settings);
+    sample(&lib.source(&abandoned))?;
+    let lib = Library::load(root)?;
+    assert!(
+        lib.items()
+            .iter()
+            .any(|c| c.id == abandoned.id && c.pending && c.format == AudioFormat::Wav)
+    );
+    Ok(())
+}
+
+#[test]
+fn failed_encoding_or_same_folder_preserves_source() -> Result<()> {
+    let dir = tempdir()?;
+    let root = dir.path();
+    let mut lib = Library::load(root)?;
+    let mut settings = Settings::load(root)?;
+    settings.format = AudioFormat::Wav;
+    settings.folder = root.join("Pending").join("..").join("Pending");
+    let mut clip = Clip::new(&settings);
+    let source = lib.source(&clip);
+    sample(&source)?;
+    assert!(lib.prepare(clip.clone()).is_err());
+    assert!(source.is_file());
+    clip.directory = root.join("Recordings");
+    fs::write(&source, b"broken")?;
+    assert!(lib.prepare(clip.clone()).is_err());
+    assert!(!clip.file().exists() && source.is_file());
+    Ok(())
+}
+
+#[test]
+fn cleanup_protects_pending_recent_edited_and_clipboard_files() -> Result<()> {
+    let dir = tempdir()?;
+    let root = dir.path();
+    let mut lib = Library::load(root)?;
+    let mut settings = Settings::load(root)?;
+    settings.format = AudioFormat::Wav;
+    let now = Utc::now();
+    let mut clips = vec![];
+    for days in [10, 8, 2, 9, 12] {
+        let mut clip = Clip::new(&settings);
+        clip.created_utc = now - TimeDelta::days(days);
+        sample(&lib.source(&clip))?;
+        let ready = lib.prepare(clip)?;
+        if days != 8 {
+            lib.complete(&ready)?;
+        }
+        clips.push(ready);
+    }
+    let external = settings.folder.join("外部录音.wav");
+    sample(&external)?;
+    fs::write(clips[3].file(), b"changed")?;
+    assert!(lib.prepare(clips[3].clone()).is_err());
+    lib.cleanup(0, now, |_| panic!("不应访问剪贴板"))?;
+    assert!(clips[0].file().exists());
+    lib.cleanup(7, now, |path| Ok(path == clips[4].file()))?;
+    assert!(!clips[0].file().exists());
+    assert!(external.is_file() && clips[1..].iter().all(|c| c.file().is_file()));
+    assert_eq!(Library::load(root)?.items().len(), 4);
+    Ok(())
+}

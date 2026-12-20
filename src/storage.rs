@@ -1,0 +1,444 @@
+use std::{
+    collections::HashSet,
+    fs::{self, Metadata},
+    io::{ErrorKind, Write},
+    os::windows::fs::MetadataExt,
+    path::{Component, Path, PathBuf, Prefix},
+};
+
+use anyhow::{Context, Result, bail, ensure};
+use chrono::{DateTime, Local, TimeDelta, Utc};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use uuid::Uuid;
+
+use crate::{
+    audio,
+    input::Shortcut,
+    model::{AudioFormat, TalkMode},
+};
+
+pub fn data_dir() -> Result<PathBuf> {
+    let root =
+        PathBuf::from(std::env::var_os("LOCALAPPDATA").context("无法确定本地应用数据目录。")?);
+    ensure!(root.is_absolute(), "本地应用数据目录无效。");
+    Ok(root.join("VoiceDrop"))
+}
+
+fn load<T: DeserializeOwned>(path: &Path) -> Result<T> {
+    let bytes = fs::read(path).with_context(|| format!("无法读取 {}", path.display()))?;
+    serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))
+        .with_context(|| format!("文件内容无效 {}", path.display()))
+}
+
+fn save(path: &Path, value: &impl Serialize) -> Result<()> {
+    let dir = path.parent().context("文件没有上级目录。")?;
+    fs::create_dir_all(dir)?;
+    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+    temp.write_all(&serde_json::to_vec_pretty(value)?)?;
+    temp.as_file().sync_all()?;
+    temp.persist(path)
+        .with_context(|| format!("无法保存 {}", path.display()))?;
+    Ok(())
+}
+
+fn local_folder(path: &Path) -> bool {
+    matches!(path.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)))
+        && path.is_absolute()
+        && path.to_str().is_some_and(|s| {
+            !s[2..].contains(['<', '>', '"', '|', '?', '*', ':'])
+                && !s.chars().any(char::is_control)
+        })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "PascalCase")]
+pub struct Settings {
+    pub hotkey: Shortcut,
+    pub mode: TalkMode,
+    pub device_id: Option<String>,
+    pub format: AudioFormat,
+    pub auto_send: bool,
+    pub restricted: bool,
+    pub allowed_apps: Vec<String>,
+    pub folder: PathBuf,
+    pub keep_days: u32,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            hotkey: Shortcut::default(),
+            mode: TalkMode::Hold,
+            device_id: None,
+            format: AudioFormat::M4a,
+            auto_send: false,
+            restricted: false,
+            allowed_apps: vec!["Codex".to_string()],
+            folder: data_dir().unwrap_or_default().join("Recordings"),
+            keep_days: 7,
+        }
+    }
+}
+
+impl Settings {
+    pub fn load(root: &Path) -> Result<Self> {
+        let path = root.join("settings.json");
+        let settings: Self = if path.try_exists()? {
+            load(&path)?
+        } else {
+            Self {
+                folder: root.join("Recordings"),
+                ..Self::default()
+            }
+        };
+        settings.validate()?;
+        Ok(settings)
+    }
+
+    pub fn save(&self, root: &Path) -> Result<()> {
+        self.validate()?;
+        save(&root.join("settings.json"), self)
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        self.hotkey.validate()?;
+        ensure!(
+            matches!(self.keep_days, 0 | 1 | 3 | 7 | 14 | 30 | 90),
+            "请选择保留时间。"
+        );
+        ensure!(local_folder(&self.folder), "请选择本机的录音文件夹。");
+        ensure!(
+            !self.restricted || !self.allowed_apps.is_empty(),
+            "请至少填写一个应用。"
+        );
+        for app in &self.allowed_apps {
+            ensure!(
+                app.eq_ignore_ascii_case("Codex")
+                    || (app.len() > 4
+                        && app.to_ascii_lowercase().ends_with(".exe")
+                        && !app.contains(['<', '>', '"', ':', '/', '\\', '|', '?', '*'])
+                        && !app.chars().any(char::is_control)),
+                "请用应用程序名，例如 Codex、notepad.exe。"
+            );
+        }
+        ensure!(
+            self.device_id
+                .as_deref()
+                .is_none_or(|id| !id.contains('\0')),
+            "麦克风设备标识无效。"
+        );
+        Ok(())
+    }
+
+    pub fn parse_apps(text: &str) -> Vec<String> {
+        let mut seen = HashSet::new();
+        text.split([',', '，', '、', ';', '；', '\n'])
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && seen.insert(s.to_lowercase()))
+            .map(|s| {
+                if s.eq_ignore_ascii_case("Codex") {
+                    "Codex"
+                } else {
+                    s
+                }
+                .to_owned()
+            })
+            .collect()
+    }
+
+    pub fn allows(&self, hwnd: isize) -> bool {
+        if !self.restricted {
+            return true;
+        }
+        let target = crate::delivery::Target::read(hwnd);
+        self.allowed_apps.iter().any(|app| {
+            if app.eq_ignore_ascii_case("Codex") {
+                target.is_codex
+            } else {
+                app.eq_ignore_ascii_case(&target.executable)
+            }
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct Clip {
+    pub id: String,
+    pub directory: PathBuf,
+    pub format: AudioFormat,
+    pub created_utc: DateTime<Utc>,
+    #[serde(default = "pending")]
+    pub pending: bool,
+    #[serde(default)]
+    size: u64,
+    #[serde(default)]
+    modified_ticks: u64,
+}
+
+fn pending() -> bool {
+    true
+}
+
+fn valid_id(id: &str) -> bool {
+    let Some(s) = id.strip_prefix("VoiceDrop-") else {
+        return false;
+    };
+    let mut parts = s.split('-');
+    parts
+        .next()
+        .is_some_and(|v| v.len() == 8 && v.bytes().all(|b| b.is_ascii_digit()))
+        && parts
+            .next()
+            .is_some_and(|v| v.len() == 6 && v.bytes().all(|b| b.is_ascii_digit()))
+        && parts.next().is_some_and(|v| {
+            v.len() == 10
+                && v.bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        })
+        && parts.next().is_none()
+}
+
+fn ticks(info: &Metadata) -> u64 {
+    // Windows FILETIME 从 1601 年起算，旧版 DateTime.Ticks 从公元 1 年起算，单位均为 100 ns。
+    info.last_write_time() + 504_911_232_000_000_000
+}
+
+impl Clip {
+    pub fn new(settings: &Settings) -> Self {
+        let now = Utc::now();
+        let suffix = Uuid::new_v4().simple().to_string();
+        Self {
+            id: format!(
+                "VoiceDrop-{}-{}",
+                now.with_timezone(&Local).format("%Y%m%d-%H%M%S"),
+                &suffix[..10]
+            ),
+            directory: settings.folder.clone(),
+            format: settings.format,
+            created_utc: now,
+            pending: true,
+            size: 0,
+            modified_ticks: 0,
+        }
+    }
+
+    pub fn file(&self) -> PathBuf {
+        self.directory
+            .join(format!("{}.{}", self.id, self.format.extension()))
+    }
+
+    pub fn label(&self) -> String {
+        self.created_utc
+            .with_timezone(&Local)
+            .format("%m-%d  %H:%M:%S")
+            .to_string()
+    }
+
+    fn valid(&self) -> bool {
+        valid_id(&self.id) && local_folder(&self.directory)
+    }
+
+    fn matches(&self, info: &Metadata) -> bool {
+        self.size == info.len() && self.modified_ticks == ticks(info)
+    }
+}
+
+#[derive(Clone)]
+pub struct Library {
+    root: PathBuf,
+    items: Vec<Clip>,
+}
+
+impl Library {
+    pub fn load(root: &Path) -> Result<Self> {
+        let staging = root.join("Pending");
+        fs::create_dir_all(&staging)?;
+        let ledger = root.join("recordings.json");
+        let entries: Vec<Clip> = if ledger.try_exists()? {
+            load(&ledger)?
+        } else {
+            Vec::new()
+        };
+        let mut library = Self {
+            root: root.into(),
+            items: Vec::new(),
+        };
+        let mut ids = HashSet::new();
+        for entry in entries {
+            ensure!(
+                entry.valid() && ids.insert(entry.id.clone()),
+                "录音列表包含无效或重复的条目，已停止自动清理。"
+            );
+            if entry.file().try_exists()? || library.source(&entry).try_exists()? {
+                library.items.push(entry);
+            }
+        }
+        // 上次进程可能在写完 WAV、登记到录音列表之前退出。
+        for item in fs::read_dir(staging)? {
+            let entry = item?;
+            let path = entry.path();
+            let Some(id) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if !valid_id(id)
+                || ids.contains(id)
+                || path
+                    .extension()
+                    .is_none_or(|s| !s.eq_ignore_ascii_case("wav"))
+            {
+                continue;
+            }
+            let info = entry.metadata()?;
+            if !regular(&info) || info.len() <= 44 {
+                continue;
+            }
+            library.items.push(Clip {
+                id: id.into(),
+                directory: root.join("Recordings"),
+                format: AudioFormat::Wav,
+                created_utc: info.created()?.into(),
+                pending: true,
+                size: 0,
+                modified_ticks: 0,
+            });
+        }
+        library
+            .items
+            .sort_by_key(|c| std::cmp::Reverse(c.created_utc));
+        Ok(library)
+    }
+
+    pub fn items(&self) -> &[Clip] {
+        &self.items
+    }
+
+    pub fn source(&self, clip: &Clip) -> PathBuf {
+        self.root.join("Pending").join(format!("{}.wav", clip.id))
+    }
+
+    pub fn available_path(&self, clip: &Clip) -> Option<PathBuf> {
+        [clip.file(), self.source(clip)]
+            .into_iter()
+            .find(|path| path.is_file())
+    }
+
+    fn save(&self) -> Result<()> {
+        save(&self.root.join("recordings.json"), &self.items)
+    }
+
+    pub fn track(&mut self, clip: Clip) -> Result<()> {
+        ensure!(clip.valid(), "无效录音路径。");
+        self.items.retain(|c| c.id != clip.id);
+        self.items.insert(0, clip);
+        self.save()
+    }
+
+    pub fn prepare(&mut self, mut clip: Clip) -> Result<Clip> {
+        ensure!(clip.valid(), "无效录音路径。");
+        let source = self.source(&clip);
+        let file = clip.file();
+        if clip.format == AudioFormat::Wav
+            && source.try_exists()?
+            && file.try_exists()?
+            && fs::canonicalize(&source)?
+                .as_os_str()
+                .eq_ignore_ascii_case(fs::canonicalize(&file)?.as_os_str())
+        {
+            bail!("请选择与临时目录不同的录音文件夹。");
+        }
+        if !file.try_exists()? {
+            fs::create_dir_all(&clip.directory)?;
+            ensure!(
+                regular(&fs::symlink_metadata(&source)?),
+                "原始录音不是普通文件。"
+            );
+            audio::encode(&source, &file, clip.format)?;
+        }
+        let info = fs::symlink_metadata(&file)?;
+        ensure!(
+            regular(&info) && info.len() != 0 && (clip.size == 0 || clip.matches(&info)),
+            "原文件已变更，请在文件夹中检查。"
+        );
+        clip.size = info.len();
+        clip.modified_ticks = ticks(&info);
+        self.track(clip.clone())?;
+        remove_if_present(&source)?;
+        Ok(clip)
+    }
+
+    pub fn complete(&mut self, clip: &Clip) -> Result<()> {
+        let index = self
+            .items
+            .iter()
+            .position(|c| c.id == clip.id)
+            .context("找不到录音条目。")?;
+        let old = std::mem::replace(&mut self.items[index].pending, false);
+        if let Err(error) = self.save() {
+            self.items[index].pending = old;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    pub fn cleanup(
+        &mut self,
+        keep_days: u32,
+        now: DateTime<Utc>,
+        contains: impl Fn(&Path) -> Result<bool>,
+    ) -> Result<()> {
+        if keep_days == 0 {
+            return Ok(());
+        }
+        let cutoff = now - TimeDelta::days(i64::from(keep_days));
+        let mut removed = HashSet::new();
+        let mut errors = Vec::new();
+        for clip in &self.items {
+            if clip.pending || clip.created_utc >= cutoff || clip.size == 0 || !clip.valid() {
+                continue;
+            }
+            let file = clip.file();
+            let clean = || -> Result<bool> {
+                let info = match fs::symlink_metadata(&file) {
+                    Ok(info) => info,
+                    Err(e) if e.kind() == ErrorKind::NotFound => return Ok(true),
+                    Err(e) => return Err(e.into()),
+                };
+                if !regular(&info) || !clip.matches(&info) || contains(&file)? {
+                    return Ok(false);
+                }
+                fs::remove_file(&file)?;
+                Ok(true)
+            };
+            match clean() {
+                Ok(true) => {
+                    removed.insert(clip.id.clone());
+                }
+                Ok(false) => {}
+                Err(e) => errors.push(format!("{}  {e:#}", file.display())),
+            }
+        }
+        if !removed.is_empty() {
+            self.items.retain(|c| !removed.contains(&c.id));
+            self.save()?;
+        }
+        ensure!(errors.is_empty(), "部分录音未清理。\n{}", errors.join("\n"));
+        Ok(())
+    }
+}
+
+fn regular(info: &Metadata) -> bool {
+    const REPARSE_POINT: u32 = 0x400;
+    info.is_file() && info.file_attributes() & REPARSE_POINT == 0
+}
+
+pub fn remove_if_present(path: &Path) -> Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests;
