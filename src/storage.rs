@@ -272,6 +272,14 @@ pub struct Library {
     items: Vec<Clip>,
 }
 
+// 试听和另存期间只允许其他读者打开同一个文件，避免核对后被替换。
+pub struct RecordingFile {
+    pub path: PathBuf,
+    pub original: bool,
+    pub bytes: u64,
+    file: fs::File,
+}
+
 impl Library {
     pub fn load(root: &Path) -> Result<Self> {
         let staging = root.join("Pending");
@@ -368,23 +376,90 @@ impl Library {
     }
 
     pub fn preview_path(&self, clip: &Clip) -> Result<PathBuf> {
+        Ok(self.open_recording(clip)?.path)
+    }
+
+    pub fn open_recording(&self, clip: &Clip) -> Result<RecordingFile> {
         ensure!(clip.valid(), "无效录音路径。");
-        let file = clip.file();
-        if clip.size == 0 || (clip.pending && clip.source_stamp.is_some() && missing(&file)) {
-            self.check_source(clip)?;
-            return Ok(self.source(clip));
+        let output = clip.file();
+        let original =
+            clip.size == 0 || (clip.pending && clip.source_stamp.is_some() && missing(&output));
+        let path = if original { self.source(clip) } else { output };
+        let file =
+            open_readonly(&path).with_context(|| format!("无法读取录音。\n{}", path.display()))?;
+        let info = file.metadata()?;
+        if original {
+            self.check_stamp(clip, &info)?;
+        } else {
+            ensure!(clip.matches(&info), "原文件已变更，请在文件夹中检查。");
         }
-        let info = readable_metadata(&file)
-            .with_context(|| format!("无法读取录音。\n{}", file.display()))?;
-        ensure!(clip.matches(&info), "原文件已变更，请在文件夹中检查。");
-        Ok(file)
+        Ok(RecordingFile {
+            path,
+            original,
+            bytes: info.len(),
+            file,
+        })
+    }
+
+    pub fn save_copy(&self, clip: &Clip, destination: &Path) -> Result<()> {
+        let mut recording = self.open_recording(clip)?;
+        let folder = destination.parent().context("没有选择保存文件夹。")?;
+        ensure!(local_folder(destination), "请选择本机的保存位置。");
+        if recording.original
+            && clip.format == AudioFormat::Wav
+            && destination
+                .file_stem()
+                .is_some_and(|s| s.eq_ignore_ascii_case(clip.id.as_str()))
+            && let Ok(output) = fs::canonicalize(&clip.directory)
+        {
+            ensure!(
+                !fs::canonicalize(folder)?
+                    .as_os_str()
+                    .eq_ignore_ascii_case(output.as_os_str()),
+                "此文件名留给重试使用，请为副本换一个名字。"
+            );
+        }
+        ensure!(
+            !fs::canonicalize(folder)?
+                .as_os_str()
+                .eq_ignore_ascii_case(fs::canonicalize(self.root.join("Pending"))?.as_os_str()),
+            "请将副本保存在临时目录以外。"
+        );
+        let extension = recording.path.extension().context("录音没有扩展名。")?;
+        ensure!(
+            destination
+                .extension()
+                .is_some_and(|s| s.eq_ignore_ascii_case(extension)),
+            "请保留原录音的扩展名。"
+        );
+        ensure!(
+            !destination.try_exists()?,
+            "同名文件已存在，请换一个文件名。"
+        );
+        if recording.original {
+            audio::encode_pending(&recording.path, destination, AudioFormat::Wav)?;
+        } else {
+            let mut temp = tempfile::NamedTempFile::new_in(folder)?;
+            ensure!(
+                std::io::copy(&mut recording.file, &mut temp)? == recording.bytes,
+                "录音复制不完整。"
+            );
+            temp.as_file().sync_all()?;
+            temp.persist_noclobber(destination)?;
+        }
+        Ok(())
     }
 
     fn check_source(&self, clip: &Clip) -> Result<SourceStamp> {
         let source = self.source(clip);
-        let info = readable_metadata(&source)
+        let info = open_readonly(&source)
+            .and_then(|file| file.metadata())
             .with_context(|| format!("无法读取原始录音。\n{}", source.display()))?;
-        let actual = SourceStamp::from_info(&info).context("原始录音不是有效的普通文件。")?;
+        self.check_stamp(clip, &info)
+    }
+
+    fn check_stamp(&self, clip: &Clip, info: &Metadata) -> Result<SourceStamp> {
+        let actual = SourceStamp::from_info(info).context("原始录音不是有效的普通文件。")?;
         // 首次登记允许读取新录音，后续操作必须匹配登记时的原件。
         let stamp = if let Some(stamp) = clip.source_stamp {
             stamp
@@ -438,7 +513,7 @@ impl Library {
                 );
             }
             ensure!(
-                clip.matches(&readable_metadata(&file)?),
+                clip.matches(&open_readonly(&file)?.metadata()?),
                 "原文件已变更，请在文件夹中检查。"
             );
             if clip.source_stamp.is_none() || !source.try_exists()? {
@@ -537,14 +612,14 @@ fn missing(path: &Path) -> bool {
     matches!(fs::symlink_metadata(path), Err(e) if e.kind() == ErrorKind::NotFound)
 }
 
-fn readable_metadata(path: &Path) -> std::io::Result<Metadata> {
+fn open_readonly(path: &Path) -> std::io::Result<fs::File> {
     // 打开文件本身检查可读性，不跟随同名的符号链接。
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     fs::File::options()
         .read(true)
+        .share_mode(1)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)?
-        .metadata()
+        .open(path)
 }
 
 fn regular(info: &Metadata) -> bool {

@@ -319,6 +319,72 @@ fn a_preserved_source_can_restore_a_missing_pending_output() -> Result<()> {
 }
 
 #[test]
+fn export_preserves_pending_audio_and_never_claims_a_copy() -> Result<()> {
+    let dir = tempdir()?;
+    let root = dir.path();
+    let mut library = Library::load(root)?;
+    let mut settings = Settings::load(root)?;
+    settings.format = AudioFormat::M4a;
+    let clip = Clip::new(&settings);
+    let source = library.source(&clip);
+    sample(&source)?;
+    let mut audio = fs::read(&source)?;
+    audio.extend([12, 34, 56, 78]);
+    fs::write(&source, &audio)?;
+    library.track(clip.clone())?;
+    let ledger = fs::read(root.join("recordings.json"))?;
+    // 默认编码目录不可用，仍然可以单独取出带完整尾音的 WAV。
+    fs::write(&settings.folder, b"occupied")?;
+    assert!(library.prepare(clip.clone()).is_err());
+    let copy = root.join("我的副本.wav");
+    library.save_copy(&clip, &copy)?;
+    let saved = fs::read(&copy)?;
+    assert_eq!(&saved[44..], &audio[44..]);
+    assert_eq!(u32::from_le_bytes(saved[40..44].try_into()?), 48004);
+    assert_eq!(fs::read(&source)?, audio);
+    assert_eq!(fs::read(root.join("recordings.json"))?, ledger);
+    assert!(library.save_copy(&clip, &copy).is_err());
+    assert!(
+        library
+            .save_copy(&clip, &copy.with_extension("mp3"))
+            .is_err()
+    );
+    assert!(
+        library
+            .save_copy(&clip, &root.join("Pending").join("副本.wav"))
+            .is_err()
+    );
+    assert_eq!(fs::read(&copy)?, saved);
+    assert_eq!(fs::read(&settings.folder)?, b"occupied");
+    Ok(())
+}
+
+#[test]
+fn completed_audio_is_read_locked_during_preview_and_copied_verbatim() -> Result<()> {
+    let dir = tempdir()?;
+    let root = dir.path();
+    let mut library = Library::load(root)?;
+    let mut settings = Settings::load(root)?;
+    settings.format = AudioFormat::Ogg;
+    let clip = Clip::new(&settings);
+    sample(&library.source(&clip))?;
+    let ready = library.prepare(clip)?;
+    library.complete(&ready)?;
+    let loaded = &library.items()[0];
+    let active = library.open_recording(loaded)?;
+    assert!(!active.original);
+    assert!(fs::File::options().write(true).open(&active.path).is_err());
+    let destination = root.join("保留一份.ogg");
+    library.save_copy(loaded, &destination)?;
+    assert_eq!(fs::read(&destination)?, fs::read(&active.path)?);
+    drop(active);
+    let later = Utc::now() + TimeDelta::days(10);
+    library.cleanup(7, later, |_| Ok(false))?;
+    assert!(!ready.file().exists() && destination.is_file());
+    Ok(())
+}
+
+#[test]
 fn cleanup_protects_pending_recent_edited_and_clipboard_files() -> Result<()> {
     let dir = tempdir()?;
     let root = dir.path();
