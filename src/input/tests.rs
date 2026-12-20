@@ -380,6 +380,44 @@ fn binding_modifier_escape_and_focus_loss() {
 }
 
 #[test]
+fn expired_modifier_does_not_interrupt_toggle_recording() {
+    let mut s = state(0x5d, 0);
+    assert_eq!(step(&mut s, 0x5d, true), PRESS);
+    s.recording = true;
+    assert_eq!(step(&mut s, 0x5d, false), RELEASE);
+    let mut handler = Handler {
+        state: s,
+        callback: Box::new(|signal| panic!("意外的快捷键信号 {signal:?}")),
+        applies: Box::new(|_| true),
+        recovery: None,
+    };
+    assert_eq!(step(&mut handler.state, 0xa0, true), PASS);
+    handler.publish(None);
+    let start = handler.recovery.unwrap();
+    let expiry = start + std::time::Duration::from_secs(300);
+    handler.tick(expiry, |key| key == 0xa0);
+    assert_eq!(handler.recovery, Some(expiry));
+    assert_eq!(step(&mut handler.state, 0x5d, true), PASS);
+    assert_eq!(step(&mut handler.state, 0x5d, false), PASS);
+    assert_eq!(step(&mut handler.state, 0xa0, false), PASS);
+    assert_eq!(step(&mut handler.state, 0x5d, true), PRESS);
+}
+
+#[test]
+fn timeout_keeps_active_shortcut_and_binding_protections() {
+    let mut s = state(5, 0);
+    assert_eq!(step(&mut s, 5, true), PRESS);
+    s.recording = true;
+    assert_eq!(s.recover(|_| false), Some(Interrupted));
+    assert!(!s.needs_recovery());
+    s.recording = false;
+    s.set_binding(Some(42));
+    assert_eq!(step(&mut s, 0xa0, true), BLOCK);
+    assert_eq!(s.recover(|_| false), Some(Bound(None)));
+    assert!(!s.needs_recovery());
+}
+
+#[test]
 fn recovery_timer_only_runs_while_keys_are_down() {
     let mut handler = Handler {
         state: state(5, 0),

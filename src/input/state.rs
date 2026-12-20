@@ -123,6 +123,12 @@ impl State {
         let cancelled = k.active;
         k.active = false;
         k.waiting = false;
+        self.sync_keys(shortcut, is_down);
+        cancelled.then_some(Signal::Cancelled)
+    }
+
+    fn sync_keys(&mut self, shortcut: Shortcut, is_down: impl Fn(u32) -> bool) {
+        let k = &mut self.keys;
         // 已拦下的按键不会出现在异步键态里，仍要拦下对应的松开事件。
         k.held_sides = k.bound_sides;
         for key in [0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0x5b, 0x5c] {
@@ -134,7 +140,18 @@ impl State {
             || k.suppressed_key == shortcut.key
             || k.bound_sides & side_of(shortcut.key) != 0;
         k.escape_down = k.escape_suppressed || is_down(0x1b);
-        cancelled.then_some(Signal::Cancelled)
+    }
+
+    pub fn recover(&mut self, is_down: impl Fn(u32) -> bool) -> Option<Signal> {
+        // 单击切换后快捷键已经松开，其他按键超时只需重新核对键态。
+        if self.keys.active || self.binding.is_some() {
+            return self.reset();
+        }
+        self.keys = Keys::default();
+        if let Some(shortcut) = self.shortcut {
+            self.sync_keys(shortcut, is_down);
+        }
+        None
     }
 
     pub fn set_binding(&mut self, window: Option<isize>) {
