@@ -1,6 +1,6 @@
 use super::composer::{Action, Apartment};
 use super::{Clipboard, DeliveryStatus, Mode, Session, Target, clipboard, contains, run};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use std::path::{Path, absolute};
 use std::sync::atomic::AtomicBool;
 use std::thread::sleep;
@@ -24,7 +24,8 @@ pub fn probe(args: &[String]) -> Result<i32> {
         }
         [command, file] if command == "clipboard" => {
             let path = absolute(file)?;
-            let mut copy = Clipboard::copy(&path, clipboard::sequence(), true, true)?;
+            let mut copy = Clipboard::copy(&path, clipboard::sequence(), true, true)?
+                .context("剪贴板已变化，测试已停止。")?;
             let matches = contains(&path).map(|found| found && copy.current());
             let restored = copy.restore()?;
             let matches = matches?;
@@ -252,7 +253,13 @@ fn paste(ui: &IUIAutomation2, file: &Path, name: &str) -> Result<i32> {
             continue;
         }
         sleep(Duration::from_millis(500));
-        let result = run(file, Some(&session), Mode::Probe, &AtomicBool::new(false))?;
+        let result = run(
+            file,
+            Some(&session),
+            Mode::Probe,
+            &AtomicBool::new(false),
+            clipboard::sequence(),
+        )?;
         println!(
             "测试结果={:?}，{}，已还原={}",
             result.status, result.message, result.clipboard_restored

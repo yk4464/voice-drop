@@ -149,7 +149,7 @@ pub struct Listener {
 }
 
 impl Listener {
-    /// 回调只投递消息。耗时操作由主线程收到消息后再调度。
+    /// 回调只更新录音控制状态并投递消息。耗时操作由主线程收到消息后再调度。
     pub fn new(callback: impl Fn(Signal) + 'static) -> Result<Self> {
         ensure!(
             HANDLER.with_borrow(|h| h.strong_count() == 0),

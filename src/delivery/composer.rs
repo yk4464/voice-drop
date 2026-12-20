@@ -30,6 +30,10 @@ impl Focus {
     pub fn clean(&self) -> bool {
         self.empty && !self.selected && !self.recovered
     }
+
+    fn same_clean_draft(&self, other: &Self) -> bool {
+        self.clean() && self.matches(other) && other.clean()
+    }
 }
 
 #[derive(Default)]
@@ -188,11 +192,10 @@ struct Buttons {
     remove: Vec<IUIAutomationElement>,
 }
 
-fn read_once(
+fn read_editor(
     ui: &IUIAutomation2,
     target: &Target,
-    file: Option<&str>,
-) -> Result<Option<(Observation, Buttons)>> {
+) -> Result<Option<(Focus, IUIAutomationElement, IUIAutomationElement)>> {
     unsafe {
         let editor = ui.GetFocusedElement()?;
         if editor.CurrentProcessId()? as u32 != target.pid
@@ -222,14 +225,28 @@ fn read_once(
         if value.CurrentIsReadOnly()?.as_bool() {
             return Ok(None);
         }
+        let focus = Focus {
+            editor: runtime_id(&editor)?,
+            body: runtime_id(&body)?,
+            selected: has_selection(&editor)?,
+            empty: value.CurrentValue()?.to_string().trim().is_empty(),
+            recovered: false,
+        };
+        Ok(Some((focus, editor, body)))
+    }
+}
+
+fn read_once(
+    ui: &IUIAutomation2,
+    target: &Target,
+    file: Option<&str>,
+) -> Result<Option<(Observation, Buttons)>> {
+    unsafe {
+        let Some((focus, editor, body)) = read_editor(ui, target)? else {
+            return Ok(None);
+        };
         let mut state = Observation {
-            focus: Focus {
-                editor: runtime_id(&editor)?,
-                body: runtime_id(&body)?,
-                empty: value.CurrentValue()?.to_string().trim().is_empty(),
-                selected: has_selection(&editor)?,
-                recovered: false,
-            },
+            focus,
             ..Default::default()
         };
         let mut buttons = Buttons::default();
@@ -380,6 +397,22 @@ impl Reader {
                                 if !item.CurrentIsEnabled().is_ok_and(|b| b.as_bool()) {
                                     continue;
                                 }
+                                // 枚举附件和按钮期间，用户可能在原输入框内打字，焦点不会变化。
+                                // 在申请最后一次授权前重读，超时或读取失败时不再尝试发送。
+                                if matches!(action, Action::Send) {
+                                    let Ok(Some((current, editor, _))) =
+                                        read_editor(&ui, &watch.target)
+                                    else {
+                                        continue;
+                                    };
+                                    if !original.same_clean_draft(&current)
+                                        || !editor
+                                            .CurrentHasKeyboardFocus()
+                                            .is_ok_and(|b| b.as_bool())
+                                    {
+                                        continue;
+                                    }
+                                }
                                 let (approve, permission) = mpsc::channel();
                                 if confirm.send(approve).is_ok()
                                     && permission.recv_timeout(TIMEOUT).is_ok()
@@ -465,6 +498,38 @@ mod tests {
         assert!(obs.can_submit());
         obs.consider("移除「ABC.ogg」", true, Some("abc.ogg"));
         assert!(obs.confirmed() && !obs.can_submit());
+    }
+
+    #[test]
+    fn final_send_check_rejects_edits_and_focus_changes_after_button_scan() {
+        let original = Focus {
+            editor: vec![1],
+            body: vec![2],
+            empty: true,
+            ..Default::default()
+        };
+        let mut ready = Observation {
+            focus: original.clone(),
+            can_send: true,
+            ..Default::default()
+        };
+        ready.consider("abc.ogg", false, Some("abc.ogg"));
+        ready.consider("Remove abc.ogg", true, Some("abc.ogg"));
+        assert!(ready.can_submit());
+        assert!(original.same_clean_draft(&ready.focus));
+
+        let mut current = ready.focus.clone();
+        current.empty = false;
+        assert!(!original.same_clean_draft(&current));
+        current.empty = true;
+        current.selected = true;
+        assert!(!original.same_clean_draft(&current));
+        current.selected = false;
+        current.editor[0] += 1;
+        assert!(!original.same_clean_draft(&current));
+        current.editor = original.editor.clone();
+        current.body[0] += 1;
+        assert!(!original.same_clean_draft(&current));
     }
 
     #[test]

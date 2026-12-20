@@ -2,7 +2,6 @@ use std::collections::HashSet;
 use std::fs::{self, File};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::Path;
-use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -42,10 +41,7 @@ fn enumerate_only_and_cancel_before_start() -> Result<()> {
     }
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("取消.wav");
-    assert_eq!(
-        record(None, &path, &AtomicBool::new(true), |_| panic!())?,
-        Duration::ZERO
-    );
+    assert_eq!(record(None, &path, || true, |_| panic!())?, Duration::ZERO);
     assert!(!path.exists());
     Ok(())
 }
@@ -100,6 +96,7 @@ fn failed_index_update_keeps_the_unmodified_capture() -> Result<()> {
     drop(writer);
     let original = fs::read(&source)?;
     lib.track(clip.clone())?;
+    let clip = lib.items()[0].clone();
 
     // 允许重读旧索引，但在成品落盘后阻止替换索引。
     let _lock = File::options()

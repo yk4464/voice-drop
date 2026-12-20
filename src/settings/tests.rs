@@ -1,7 +1,7 @@
 use std::{fs, path::Path, rc::Rc};
 
 use super::*;
-use crate::model::{AudioFormat, TalkMode};
+use crate::model::{AudioFormat, CodexMode, TalkMode};
 
 #[test]
 #[ignore = "在交互式桌面上测量设置页切换的实际绘制间隔"]
@@ -95,8 +95,13 @@ fn render(ui: &Ui, name: &str, dpi: u32, width: i32, height: i32) -> Result<()> 
         let pixels = || std::slice::from_raw_parts(bits.cast::<u8>(), (w * h * 4) as usize);
         let before = pixels().to_vec();
         let page = ui.form.borrow().page;
-        for target in [Control::Nav(page), Control::Startup, Control::AutoSend] {
-            if target == Control::AutoSend && page != Page::Delivery {
+        let policy = Control::Codex(ui.form.borrow().settings.codex_mode());
+        let preview = ui.form.borrow().preview_index().map(Control::Seek);
+        for target in [Control::Nav(page), Control::Startup, policy]
+            .into_iter()
+            .chain(preview)
+        {
+            if target == policy && page != Page::Delivery {
                 continue;
             }
             ui.form.borrow_mut().motion = Some(Motion {
@@ -105,6 +110,9 @@ fn render(ui: &Ui, name: &str, dpi: u32, width: i32, height: i32) -> Result<()> 
                 start: Instant::now() - std::time::Duration::from_secs(1),
             });
             let (_, area, _) = ui.motion_bounds(ui.layout()).unwrap();
+            if Some(target) == preview {
+                ui.form.borrow_mut().motion = None;
+            }
             FillRect(dc, &area, GetStockObject(WHITE_BRUSH));
             ui.paint(dc, w, h, area)?;
             GdiFlush();
@@ -175,11 +183,14 @@ fn motion_regions_at_fractional_and_double_scale() -> Result<()> {
     let win = SettingsWindow::new(|_| {})?;
     win.ui.populate(&Settings::default(), false, Vec::new());
     win.ui.click(Control::Nav(Page::Delivery));
-    win.ui.click(Control::AutoSend);
+    win.ui.click(Control::Codex(CodexMode::Send));
     win.ui.click(Control::Startup);
     for dpi in [120, 192] {
         render(&win.ui, &format!("Switches-{dpi}"), dpi, 736, 536)?;
     }
+    win.ui.form.borrow_mut().scroll = 3.5;
+    render(&win.ui, "NarrowDelivery", 168, 669, 422)?;
+    assert_eq!(win.ui.layout().offset, 3.5);
     Ok(())
 }
 
@@ -206,13 +217,22 @@ fn settings_pages_and_save() -> Result<()> {
     ui.click(Control::Nav(Page::Delivery));
     render(ui, "DeliveryTab", 96, 736, 536)?;
     assert_eq!(ui.layout().limit, 0.);
+    assert_eq!(
+        ui.hit(483., 112.),
+        Some(Control::Codex(CodexMode::CopyOnly))
+    );
+    assert_eq!(ui.hit(564., 112.), Some(Control::Codex(CodexMode::Attach)));
+    assert_eq!(ui.hit(651., 112.), Some(Control::Codex(CodexMode::Send)));
+    ui.click(Control::Codex(CodexMode::CopyOnly));
+    assert_eq!(ui.form.borrow().settings.codex_mode(), CodexMode::CopyOnly);
+    render(ui, "CopyOnly", 96, 662, 422)?;
     ui.click(Control::Restricted(true));
     render(ui, "Restricted", 144, 736, 536)?;
     assert_eq!(native::text(ui.editors[0]), "Codex");
     assert_eq!(native::text(ui.editors[1]), s.folder.to_string_lossy());
     assert_eq!(ui.layout().limit, 0.);
     assert_eq!(ui.hit(300., 229.), Some(Control::Edit(0)));
-    ui.click(Control::AutoSend);
+    ui.click(Control::Codex(CodexMode::Send));
     ui.click(Control::Startup);
     native::set_text(ui.editors[0], "Codex，notepad.exe，NOTEPAD.EXE");
     assert!(events.borrow().is_empty());
@@ -222,19 +242,10 @@ fn settings_pages_and_save() -> Result<()> {
     };
     assert_eq!(settings.format, AudioFormat::Ogg);
     assert_eq!(settings.mode, TalkMode::Toggle);
-    assert!(settings.restricted && settings.auto_send);
+    assert!(settings.restricted && settings.auto_send && !settings.copy_only);
     assert_eq!(settings.allowed_apps, ["Codex", "notepad.exe"]);
     assert_eq!(settings.folder, s.folder);
-    win.set_history(
-        (0..12)
-            .map(|n| HistoryRow {
-                id: n.to_string(),
-                label: format!("12-19  05:37:{:02}", 16 + n),
-                pending: n < 2,
-                path: PathBuf::from(["1.wav", "2.m4a", "3.ogg", "4.mp3"][n % 4]),
-            })
-            .collect(),
-    );
+    win.set_history(example_history(), false);
     let ui = &win.ui;
     ui.click(Control::Nav(Page::History));
     render(ui, "HistoryTab", 96, 736, 536)?;
@@ -257,6 +268,238 @@ fn settings_pages_and_save() -> Result<()> {
     ui.click(Control::Copy(11));
     assert!(matches!(events.borrow_mut().pop(), Some(Action::Copy(id)) if id == "11"));
     assert!(!win.is_visible());
+    Ok(())
+}
+
+fn example_history() -> Vec<HistoryRow> {
+    (0..12)
+        .map(|n| HistoryRow {
+            id: n.to_string(),
+            label: format!("12-19  15:{:02}:{:02}", 48 - n * 3, 53 - n * 3),
+            pending: n == 0,
+            original: n == 0,
+            bytes: [1_152_044, 473_408, 247_590, 443_962, 2_309_356][n % 5],
+            duration: Some(Ok(Duration::from_secs([12, 39, 82, 27, 24][n % 5]))),
+            path: PathBuf::from(["1.wav", "2.m4a", "3.ogg", "4.mp3", "5.wav"][n % 5]),
+        })
+        .collect()
+}
+
+#[test]
+#[ignore = "在交互式桌面离屏测量 200% 缩放下的试听进度绘制耗时"]
+fn measure_history_progress() -> Result<()> {
+    let win = SettingsWindow::new(|_| {})?;
+    let ui = &win.ui;
+    ui.populate(&Settings::default(), false, example_history());
+    win.show_history();
+    ui.finish_motion();
+    ui.dpi(192);
+    unsafe {
+        SetWindowLongPtrW(
+            ui.hwnd,
+            GWL_EXSTYLE,
+            (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) as isize,
+        );
+        assert_ne!(
+            SetWindowPos(
+                ui.hwnd,
+                null_mut(),
+                -14000,
+                -14000,
+                1472,
+                1072,
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW
+            ),
+            0
+        );
+    }
+    let mut samples = [Vec::new(), Vec::new()];
+    let mut client = RECT::default();
+    let dc = unsafe {
+        GetClientRect(ui.hwnd, &mut client);
+        GetDC(ui.hwnd)
+    };
+    assert!(!dc.is_null());
+    for frame in 0..110 {
+        win.set_progress(
+            "1",
+            Progress {
+                duration: Duration::from_secs(39),
+                position: Duration::from_millis(frame * 250),
+                paused: false,
+            },
+        );
+        // 屏幕外的窗口在 BeginPaint 时会被完全裁剪，先读取实际失效区域来测量两种绘制路径。
+        let mut dirty = RECT::default();
+        unsafe {
+            assert_ne!(GetUpdateRect(ui.hwnd, &mut dirty, 0), 0);
+            ValidateRect(ui.hwnd, null());
+        }
+        if frame != 0 {
+            assert!(dirty.bottom - dirty.top < client.bottom / 4);
+        }
+        for (times, area) in samples.iter_mut().zip([client, dirty]) {
+            let start = Instant::now();
+            ui.paint(dc, client.right, client.bottom, area)?;
+            unsafe { GdiFlush() };
+            if frame >= 10 {
+                times.push(start.elapsed().as_secs_f64() * 1000.);
+            }
+        }
+    }
+    unsafe {
+        ReleaseDC(ui.hwnd, dc);
+    }
+    for (label, times) in ["完整窗口", "试听进度"].into_iter().zip(&mut samples) {
+        times.sort_by(f64::total_cmp);
+        eprintln!(
+            "{label}绘制耗时中位数 {:.3} ms，P95 {:.3} ms",
+            times[50], times[95]
+        );
+    }
+    assert_ne!(unsafe { GetForegroundWindow() }, ui.hwnd);
+    Ok(())
+}
+
+#[test]
+fn history_seeking_and_keys_target_the_playing_recording() -> Result<()> {
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let sink = events.clone();
+    let win = SettingsWindow::new(move |a| sink.borrow_mut().push(a))?;
+    let ui = &win.ui;
+    ui.populate(&Settings::default(), false, example_history());
+    win.show_history();
+    assert!(matches!(
+        events.borrow_mut().pop(),
+        Some(Action::History(true))
+    ));
+    ui.click(Control::Play(1));
+    assert!(matches!(events.borrow_mut().pop(), Some(Action::Play(id)) if id == "1"));
+    let mut playing = Progress {
+        position: Duration::from_secs(16),
+        duration: Duration::from_secs(39),
+        paused: false,
+    };
+    win.set_progress("1", playing);
+    render(ui, "Playing", 96, 736, 536)?;
+    assert_eq!(ui.hit(240., 189.), Some(Control::Play(1)));
+    assert_eq!(ui.hit(678., 189.), Some(Control::More(1)));
+    assert_eq!(ui.hit(365., 202.), Some(Control::Seek(1)));
+    assert_eq!(ui.hit(365., 128.), None);
+    let area = ui
+        .hits
+        .borrow()
+        .iter()
+        .find(|h| h.control == Control::Seek(1))
+        .unwrap()
+        .area;
+    ui.seek(1, area.x + area.w * 0.75, false);
+    assert_eq!(ui.form.borrow().seeking, Some(0.75));
+    assert!(events.borrow().is_empty());
+    ui.seek(1, area.x + area.w * 0.75, true);
+    assert!(
+        matches!(events.borrow_mut().pop(), Some(Action::Seek(id, fraction)) if id == "1" && fraction == 0.75)
+    );
+    ui.seek(1, -50., true);
+    assert!(matches!(
+        events.borrow_mut().pop(),
+        Some(Action::Seek(_, 0.))
+    ));
+    ui.key(VK_SPACE);
+    assert!(matches!(events.borrow_mut().pop(), Some(Action::Play(id)) if id == "1"));
+    unsafe {
+        SendMessageW(ui.hwnd, WM_KEYDOWN, VK_SPACE as usize, 1 << 30);
+        SendMessageW(ui.hwnd, WM_KEYDOWN, VK_ESCAPE as usize, 1 << 30);
+    }
+    assert!(events.borrow().is_empty());
+    playing.paused = true;
+    playing.duration = Duration::from_secs(5400);
+    win.set_progress("1", playing);
+    for dpi in [120, 144, 192] {
+        render(ui, &format!("Paused-{dpi}"), dpi, 662, 422)?;
+        assert_eq!(ui.hit(240., 189.), Some(Control::Play(1)));
+        assert_eq!(ui.hit(365., 202.), Some(Control::Seek(1)));
+    }
+    ui.key(VK_RIGHT);
+    assert!(
+        matches!(events.borrow_mut().pop(), Some(Action::Seek(id, f)) if id == "1" && (f * 5400. - 21.).abs() < 0.001)
+    );
+    ui.key(VK_ESCAPE);
+    assert!(matches!(events.borrow_mut().pop(), Some(Action::Stop)));
+    win.stop_preview();
+    ui.click(Control::More(0));
+    assert!(
+        matches!(events.borrow_mut().pop(), Some(Action::Choose(Picker::Recording(id))) if id == "0")
+    );
+    ui.click(Control::Nav(Page::Record));
+    assert!(matches!(
+        events.borrow_mut().pop(),
+        Some(Action::History(false))
+    ));
+    Ok(())
+}
+
+#[test]
+fn tray_history_drops_keyboard_focus_from_the_delivery_page() -> Result<()> {
+    let win = SettingsWindow::new(|_| {})?;
+    win.ui
+        .populate(&Settings::default(), false, example_history());
+    win.ui.click(Control::Nav(Page::Delivery));
+    render(&win.ui, "DeliveryBeforeHistory", 96, 736, 536)?;
+    win.ui.focus.set(Some(Control::Codex(CodexMode::Send)));
+    win.show_history();
+    // 切页后，即使新一帧尚未送达也不能用键盘激活隐藏的发送选项。
+    win.ui.key(VK_RETURN);
+    assert_eq!(win.ui.focus.get(), None);
+    assert_eq!(win.ui.hit(651., 112.), None);
+    assert_eq!(
+        win.ui.form.borrow().settings.codex_mode(),
+        CodexMode::Attach
+    );
+    render(&win.ui, "TrayHistory", 96, 736, 536)?;
+    win.ui.focus.set(Some(Control::Nav(Page::Record)));
+    win.ui.key(VK_RETURN);
+    assert_eq!(win.ui.form.borrow().page, Page::Record);
+    assert_eq!(win.ui.hit(240., 189.), None);
+    Ok(())
+}
+
+#[test]
+fn reordering_history_cancels_the_pressed_action() -> Result<()> {
+    let mut win = SettingsWindow::new(|_| {})?;
+    win.ui
+        .populate(&Settings::default(), false, example_history());
+    win.show_history();
+    render(&win.ui, "HistoryOrder", 96, 736, 536)?;
+    win.ui.focus.set(Some(Control::Copy(0)));
+    win.ui.pressed.set(Some(Control::Play(1)));
+    let mut rows = example_history();
+    rows.swap(0, 1);
+    win.set_history(rows, false);
+    assert_eq!(win.ui.pressed.get(), None);
+    assert_eq!(win.ui.focus.get(), None);
+    assert_eq!(win.ui.hit(240., 189.), None);
+    Ok(())
+}
+
+#[test]
+fn native_pickers_wait_for_the_recording_controller() -> Result<()> {
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let sink = events.clone();
+    let win = SettingsWindow::new(move |a| sink.borrow_mut().push(a))?;
+    win.ui.populate(&Settings::default(), false, Vec::new());
+    for (control, picker) in [
+        (Control::Device, Picker::Device),
+        (Control::Days, Picker::Days),
+        (Control::Browse, Picker::Folder),
+    ] {
+        win.ui.click(control);
+        let Some(Action::Choose(request)) = events.borrow_mut().pop() else {
+            panic!("选择窗口没有交给主消息循环调度");
+        };
+        assert_eq!(request, picker);
+        assert!(events.borrow().is_empty());
+    }
     Ok(())
 }
 

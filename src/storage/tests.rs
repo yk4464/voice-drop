@@ -57,6 +57,30 @@ fn settings_roundtrip_and_legacy_json() -> Result<()> {
 }
 
 #[test]
+fn codex_delivery_preserves_legacy_choices_and_prefers_copy_on_conflict() -> Result<()> {
+    let dir = tempdir()?;
+    let root = dir.path();
+    let mut settings = Settings::load(root)?;
+    assert_eq!(settings.codex_mode(), CodexMode::Attach);
+    for mode in [CodexMode::Send, CodexMode::CopyOnly, CodexMode::Attach] {
+        settings.set_codex_mode(mode);
+        settings.save(root)?;
+        assert_eq!(Settings::load(root)?.codex_mode(), mode);
+        let json: serde_json::Value = load(&root.join("settings.json"))?;
+        assert_eq!(json["AutoSend"], mode == CodexMode::Send);
+    }
+    let path = root.join("settings.json");
+    save(&path, &serde_json::json!({"AutoSend":true, "Folder":root}))?;
+    assert_eq!(Settings::load(root)?.codex_mode(), CodexMode::Send);
+    save(
+        &path,
+        &serde_json::json!({"AutoSend":true, "CopyOnly":true, "Folder":root}),
+    )?;
+    assert_eq!(Settings::load(root)?.codex_mode(), CodexMode::CopyOnly);
+    Ok(())
+}
+
+#[test]
 fn legacy_ledger_checks_windows_time_and_invalid_paths() -> Result<()> {
     let dir = tempdir()?;
     let root = dir.path();
@@ -142,6 +166,7 @@ fn unverified_destination_never_replaces_pending_audio() -> Result<()> {
     sample(&source)?;
     let original = fs::read(&source)?;
     lib.track(clip.clone())?;
+    let clip = lib.items()[0].clone();
     fs::create_dir_all(&clip.directory)?;
     let mut other = original.clone();
     other[44] = 1;
@@ -158,6 +183,228 @@ fn unverified_destination_never_replaces_pending_audio() -> Result<()> {
     let ready = lib.prepare(clip)?;
     assert_eq!(fs::read(ready.file())?, original);
     assert!(!source.exists());
+    Ok(())
+}
+
+#[test]
+fn retries_preserve_creation_order_and_skip_unreadable_recordings() -> Result<()> {
+    let dir = tempdir()?;
+    let root = dir.path();
+    let mut lib = Library::load(root)?;
+    let mut settings = Settings::load(root)?;
+    settings.format = AudioFormat::Wav;
+    let now = Utc::now();
+    let mut clips = Vec::new();
+    for age in [3, 0, 0] {
+        let mut clip = Clip::new(&settings);
+        clip.created_utc = now - TimeDelta::seconds(age);
+        sample(&lib.source(&clip))?;
+        lib.track(clip.clone())?;
+        clips.push(clip);
+    }
+    let first = lib.prepare(clips[1].clone())?;
+    let second = lib.prepare(clips[2].clone())?;
+    let old = lib.prepare(clips[0].clone())?;
+    lib.prepare(old.clone())?;
+    assert_eq!(lib.items(), &[first.clone(), second.clone(), old]);
+    let lib = Library::load(root)?;
+    assert_eq!(lib.latest(), Some(&first));
+
+    let lock = fs::File::options()
+        .read(true)
+        .share_mode(0)
+        .open(first.file())?;
+    let lib = Library::load(root)?;
+    assert!(lib.preview_path(&first).is_err());
+    assert_eq!(lib.latest(), Some(&second));
+    drop(lock);
+    assert_eq!(lib.latest(), Some(&first));
+    Ok(())
+}
+
+#[test]
+fn an_unverified_file_is_never_adopted_when_the_source_disappears() -> Result<()> {
+    let dir = tempdir()?;
+    let root = dir.path();
+    let mut lib = Library::load(root)?;
+    let mut settings = Settings::load(root)?;
+    settings.format = AudioFormat::Wav;
+    let mut clip = Clip::new(&settings);
+    clip.created_utc -= TimeDelta::days(8);
+    let source = lib.source(&clip);
+    sample(&source)?;
+    lib.track(clip.clone())?;
+    fs::create_dir_all(&clip.directory)?;
+    fs::rename(source, root.join("移走的原件.wav"))?;
+    sample(&clip.file())?;
+    let original = fs::read(clip.file())?;
+
+    let mut lib = Library::load(root)?;
+    let clip = lib.items()[0].clone();
+    assert!(lib.latest().is_none());
+    assert!(lib.preview_path(&clip).is_err());
+    assert!(lib.prepare(clip.clone()).is_err());
+    lib.cleanup(7, Utc::now(), |_| panic!("不能清理未经核实的文件"))?;
+    assert_eq!(fs::read(clip.file())?, original);
+    assert_eq!(Library::load(root)?.items(), &[clip]);
+    Ok(())
+}
+
+#[test]
+fn modified_sources_and_outputs_are_not_used_after_restart() -> Result<()> {
+    let dir = tempdir()?;
+    let root = dir.path();
+    let mut lib = Library::load(root)?;
+    let mut settings = Settings::load(root)?;
+    settings.format = AudioFormat::Wav;
+    let pending = Clip::new(&settings);
+    sample(&lib.source(&pending))?;
+    lib.track(pending.clone())?;
+    let ready = Clip::new(&settings);
+    sample(&lib.source(&ready))?;
+    let ready = lib.prepare(ready)?;
+    lib.complete(&ready)?;
+    for path in [lib.source(&pending), ready.file()] {
+        let file = fs::File::options().write(true).open(path)?;
+        file.set_modified(std::time::UNIX_EPOCH)?;
+    }
+
+    let mut lib = Library::load(root)?;
+    assert_eq!(lib.items().len(), 2);
+    assert!(lib.latest().is_none());
+    for clip in lib.items().to_vec() {
+        assert!(lib.preview_path(&clip).is_err());
+        assert!(lib.prepare(clip).is_err());
+    }
+    assert!(lib.source(&pending).is_file() && !pending.file().exists() && ready.file().is_file());
+    Ok(())
+}
+
+#[test]
+fn offline_directory_survives_cleanup_and_new_recordings() -> Result<()> {
+    let dir = tempdir()?;
+    let root = dir.path();
+    let mut lib = Library::load(root)?;
+    let mut settings = Settings::load(root)?;
+    settings.format = AudioFormat::Wav;
+    let now = Utc::now();
+    let mut clip = Clip::new(&settings);
+    clip.created_utc = now - TimeDelta::days(8);
+    sample(&lib.source(&clip))?;
+    let ready = lib.prepare(clip)?;
+    lib.complete(&ready)?;
+    let offline = root.join("暂时离线");
+    fs::rename(&ready.directory, &offline)?;
+
+    let mut lib = Library::load(root)?;
+    assert!(lib.latest().is_none());
+    lib.cleanup(7, now, |_| panic!("离线目录不应访问剪贴板"))?;
+    settings.folder = root.join("其他录音");
+    let other = Clip::new(&settings);
+    sample(&lib.source(&other))?;
+    let other = lib.prepare(other)?;
+    let lib = Library::load(root)?;
+    assert_eq!(lib.items().len(), 2);
+    assert_eq!(lib.latest(), Some(&other));
+    fs::rename(offline, &ready.directory)?;
+    assert_eq!(lib.preview_path(&lib.items()[1])?, ready.file());
+    assert_eq!(Library::load(root)?.items().len(), 2);
+
+    // 目录可用时，确实已移走的录音不再占用历史列表。
+    fs::rename(ready.file(), root.join("移走的成品.wav"))?;
+    assert_eq!(Library::load(root)?.items(), &[other]);
+    Ok(())
+}
+
+#[test]
+fn a_preserved_source_can_restore_a_missing_pending_output() -> Result<()> {
+    let dir = tempdir()?;
+    let root = dir.path();
+    let mut lib = Library::load(root)?;
+    let mut settings = Settings::load(root)?;
+    settings.format = AudioFormat::Wav;
+    let clip = Clip::new(&settings);
+    let source = lib.source(&clip);
+    sample(&source)?;
+    let preserved = root.join("原始录音.wav");
+    fs::hard_link(&source, &preserved)?;
+    let ready = lib.prepare(clip)?;
+    fs::rename(&preserved, &source)?;
+    fs::rename(ready.file(), root.join("移走的成品.wav"))?;
+
+    let mut lib = Library::load(root)?;
+    let clip = lib.latest().unwrap().clone();
+    assert_eq!(lib.preview_path(&clip)?, source);
+    let original = fs::read(&source)?;
+    let restored = lib.prepare(clip)?;
+    assert_eq!(fs::read(lib.preview_path(&restored)?)?, original);
+    assert!(!source.exists());
+    Ok(())
+}
+
+#[test]
+fn export_preserves_pending_audio_and_never_claims_a_copy() -> Result<()> {
+    let dir = tempdir()?;
+    let root = dir.path();
+    let mut library = Library::load(root)?;
+    let mut settings = Settings::load(root)?;
+    settings.format = AudioFormat::M4a;
+    let clip = Clip::new(&settings);
+    let source = library.source(&clip);
+    sample(&source)?;
+    let mut audio = fs::read(&source)?;
+    audio.extend([12, 34, 56, 78]);
+    fs::write(&source, &audio)?;
+    library.track(clip.clone())?;
+    let ledger = fs::read(root.join("recordings.json"))?;
+    // 默认编码目录不可用，仍然可以单独取出带完整尾音的 WAV。
+    fs::write(&settings.folder, b"occupied")?;
+    assert!(library.prepare(clip.clone()).is_err());
+    let copy = root.join("我的副本.wav");
+    library.save_copy(&clip, &copy)?;
+    let saved = fs::read(&copy)?;
+    assert_eq!(&saved[44..], &audio[44..]);
+    assert_eq!(u32::from_le_bytes(saved[40..44].try_into()?), 48004);
+    assert_eq!(fs::read(&source)?, audio);
+    assert_eq!(fs::read(root.join("recordings.json"))?, ledger);
+    assert!(library.save_copy(&clip, &copy).is_err());
+    assert!(
+        library
+            .save_copy(&clip, &copy.with_extension("mp3"))
+            .is_err()
+    );
+    assert!(
+        library
+            .save_copy(&clip, &root.join("Pending").join("副本.wav"))
+            .is_err()
+    );
+    assert_eq!(fs::read(&copy)?, saved);
+    assert_eq!(fs::read(&settings.folder)?, b"occupied");
+    Ok(())
+}
+
+#[test]
+fn completed_audio_is_read_locked_during_preview_and_copied_verbatim() -> Result<()> {
+    let dir = tempdir()?;
+    let root = dir.path();
+    let mut library = Library::load(root)?;
+    let mut settings = Settings::load(root)?;
+    settings.format = AudioFormat::Ogg;
+    let clip = Clip::new(&settings);
+    sample(&library.source(&clip))?;
+    let ready = library.prepare(clip)?;
+    library.complete(&ready)?;
+    let loaded = &library.items()[0];
+    let active = library.open_recording(loaded)?;
+    assert!(!active.original);
+    assert!(fs::File::options().write(true).open(&active.path).is_err());
+    let destination = root.join("保留一份.ogg");
+    library.save_copy(loaded, &destination)?;
+    assert_eq!(fs::read(&destination)?, fs::read(&active.path)?);
+    drop(active);
+    let later = Utc::now() + TimeDelta::days(10);
+    library.cleanup(7, later, |_| Ok(false))?;
+    assert!(!ready.file().exists() && destination.is_file());
     Ok(())
 }
 

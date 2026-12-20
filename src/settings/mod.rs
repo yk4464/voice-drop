@@ -8,7 +8,7 @@ use std::{
     cell::{Cell, RefCell},
     path::PathBuf,
     ptr::{null, null_mut},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use anyhow::Result;
@@ -19,7 +19,7 @@ use windows_sys::Win32::{
 };
 
 use crate::{
-    audio::Device,
+    audio::{Device, Progress},
     frame::{FRAME, FrameClock},
     input::Shortcut,
     storage::Settings,
@@ -32,6 +32,17 @@ pub struct HistoryRow {
     pub label: String,
     pub path: PathBuf,
     pub pending: bool,
+    pub original: bool,
+    pub bytes: u64,
+    pub duration: Option<Result<Duration, String>>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Picker {
+    Device,
+    Days,
+    Folder,
+    Recording(String),
 }
 
 pub enum Action {
@@ -39,6 +50,13 @@ pub enum Action {
     Binding(bool),
     Editing(bool),
     Refresh,
+    Choose(Picker),
+    History(bool),
+    Play(String),
+    Seek(String, f32),
+    Stop,
+    Reveal(String),
+    SaveCopy(String, PathBuf),
     Copy(String),
     OpenFolder,
 }
@@ -54,6 +72,10 @@ struct Form {
     settings: Settings,
     startup: bool,
     history: Vec<HistoryRow>,
+    history_loading: bool,
+    unavailable: bool,
+    preview: Option<(String, Progress)>,
+    seeking: Option<f32>,
     devices: Vec<Device>,
     loading: bool,
     page: Page,
@@ -65,15 +87,28 @@ struct Form {
 }
 
 impl Form {
+    fn preview_index(&self) -> Option<usize> {
+        let (id, _) = self.preview.as_ref()?;
+        self.history.iter().position(|row| row.id == *id)
+    }
+
+    fn progress(&self, index: usize) -> Option<Progress> {
+        let (id, progress) = self.preview.as_ref()?;
+        (self.history.get(index)?.id == *id).then_some(*progress)
+    }
+
     fn value(&self, control: Control) -> f32 {
         let end = match control {
             Control::Startup => self.startup as u8 as f32,
-            Control::AutoSend => self.settings.auto_send as u8 as f32,
+            Control::Codex(_) => self.settings.codex_mode() as u8 as f32,
             _ => self.page as u8 as f32,
         };
         if let Some(m) = &self.motion
             && (m.target == control
-                || matches!((m.target, control), (Control::Nav(_), Control::Nav(_))))
+                || matches!(
+                    (m.target, control),
+                    (Control::Nav(_), Control::Nav(_)) | (Control::Codex(_), Control::Codex(_))
+                ))
         {
             let t = (m.start.elapsed().as_secs_f32() / 0.16).min(1.);
             return end + (m.from - end) * (1. - t).powi(3);
@@ -134,9 +169,9 @@ impl SettingsWindow {
         unsafe { IsWindowVisible(self.ui.hwnd) != 0 }
     }
 
-    pub fn show(&mut self, settings: &Settings, startup: bool, history: Vec<HistoryRow>) {
+    pub fn show(&mut self, settings: &Settings, startup: bool) {
         if !self.is_visible() {
-            self.ui.populate(settings, startup, history);
+            self.ui.populate(settings, startup, Vec::new());
             (self.ui.callback)(Action::Refresh);
         }
         unsafe {
@@ -160,9 +195,101 @@ impl SettingsWindow {
         self.ui.notice(text, true);
     }
 
-    pub fn set_history(&mut self, rows: Vec<HistoryRow>) {
-        self.ui.form.borrow_mut().history = rows;
+    pub fn choose(&mut self, picker: Picker) -> Result<()> {
+        if !self.is_visible() {
+            return Ok(());
+        }
+        match picker {
+            Picker::Device => self.ui.popup(Control::Device)?,
+            Picker::Days => self.ui.popup(Control::Days)?,
+            Picker::Folder => {
+                let current = native::text(self.ui.editors[1]);
+                if let Some(path) = native::choose_folder(self.ui.hwnd, &current)? {
+                    native::set_text(self.ui.editors[1], &path);
+                }
+            }
+            Picker::Recording(id) => self.ui.file_menu(id)?,
+        }
         self.ui.update();
+        Ok(())
+    }
+
+    pub fn show_history(&self) {
+        self.ui.clear_input(|_| true);
+        self.ui.click(Control::Nav(Page::History));
+    }
+
+    pub fn viewing_history(&self) -> bool {
+        self.is_visible() && self.ui.form.borrow().page == Page::History
+    }
+
+    pub fn set_history(&mut self, rows: Vec<HistoryRow>, unavailable: bool) {
+        let reordered = {
+            let mut form = self.ui.form.borrow_mut();
+            form.history_loading = false;
+            form.unavailable = unavailable;
+            // 录音在按下与松开按钮之间可能重新排序，不能把点击转给新占据这一行的文件。
+            let reordered = !form
+                .history
+                .iter()
+                .map(|r| &r.id)
+                .eq(rows.iter().map(|r| &r.id));
+            if reordered {
+                form.seeking = None;
+            }
+            form.history = rows;
+            reordered
+        };
+        if reordered {
+            self.ui.clear_input(Control::is_row);
+        }
+        self.ui.update();
+    }
+
+    pub fn set_duration(&self, index: usize, result: Result<Duration>) {
+        if let Some(row) = self.ui.form.borrow_mut().history.get_mut(index) {
+            row.duration = Some(result.map_err(|e| format!("{e:#}")));
+        }
+        if self.ui.layout().visible(index) {
+            self.ui.invalidate();
+        }
+    }
+
+    pub fn set_progress(&self, id: &str, progress: Progress) {
+        let mut form = self.ui.form.borrow_mut();
+        let position_only = match &mut form.preview {
+            Some((active, current)) if active == id => {
+                let same_controls = !current.duration.is_zero()
+                    && !progress.duration.is_zero()
+                    && current.paused == progress.paused;
+                *current = progress;
+                same_controls
+            }
+            _ => {
+                form.preview = Some((id.to_owned(), progress));
+                form.seeking = None;
+                false
+            }
+        };
+        if !position_only
+            && !progress.duration.is_zero()
+            && let Some(row) = form.history.iter_mut().find(|row| row.id == id)
+        {
+            row.duration = Some(Ok(progress.duration));
+        }
+        drop(form);
+        if position_only {
+            self.ui.invalidate_progress();
+        } else {
+            self.ui.invalidate();
+        }
+    }
+
+    pub fn stop_preview(&self) {
+        let mut form = self.ui.form.borrow_mut();
+        form.preview = None;
+        form.seeking = None;
+        self.ui.invalidate();
     }
 
     pub fn set_devices(&mut self, devices: Vec<Device>) {
@@ -217,9 +344,7 @@ impl Ui {
             loading: true,
             ..Form::default()
         };
-        self.focus.set(None);
-        self.hover.set(None);
-        self.pressed.set(None);
+        self.clear_input(|_| true);
         native::set_text(self.editors[0], &settings.allowed_apps.join(", "));
         native::set_text(self.editors[1], &settings.folder.to_string_lossy());
         self.update();
@@ -236,6 +361,9 @@ impl Ui {
 
     fn hide(&self) {
         self.bind(false);
+        if self.form.borrow().page == Page::History {
+            (self.callback)(Action::History(false));
+        }
         (self.callback)(Action::Editing(false));
         self.finish_motion();
         unsafe {
@@ -322,10 +450,7 @@ impl Ui {
                 )
             }
         };
-        (self.callback)(Action::Editing(true));
-        let result = native::menu(self, anchor, &items, selected);
-        (self.callback)(Action::Editing(false));
-        if let Some(index) = result? {
+        if let Some(index) = native::menu(self, anchor, &items, selected)? {
             let mut f = self.form.borrow_mut();
             if control == Control::Device {
                 f.settings.device_id = index
@@ -339,6 +464,60 @@ impl Ui {
         Ok(())
     }
 
+    fn file_menu(&self, id: String) -> Result<()> {
+        let (index, path, original) = {
+            let form = self.form.borrow();
+            let Some((index, row)) = form
+                .history
+                .iter()
+                .enumerate()
+                .find(|(_, row)| row.id == id)
+            else {
+                return Ok(());
+            };
+            (index, row.path.clone(), row.original)
+        };
+        let anchor = self
+            .hits
+            .borrow()
+            .iter()
+            .find(|hit| hit.control == Control::More(index))
+            .map(|hit| hit.area);
+        if let Some(anchor) = anchor {
+            let actions = [
+                "在文件夹中显示".to_owned(),
+                if original {
+                    "另存为 WAV…"
+                } else {
+                    "另存一份…"
+                }
+                .to_owned(),
+            ];
+            match native::menu(self, anchor, &actions, None)? {
+                Some(0) => (self.callback)(Action::Reveal(id)),
+                Some(1) => {
+                    if let Some(destination) = native::save_as(self.hwnd, &path)? {
+                        (self.callback)(Action::SaveCopy(id, destination));
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn clear_input(&self, remove: impl Fn(Control) -> bool) {
+        if self.pressed.get().is_some_and(&remove) && unsafe { GetCapture() } == self.hwnd {
+            unsafe { ReleaseCapture() };
+        }
+        for state in [&self.pressed, &self.focus, &self.hover] {
+            if state.get().is_some_and(&remove) {
+                state.set(None);
+            }
+        }
+        self.hits.borrow_mut().retain(|hit| !remove(hit.control));
+    }
+
     fn click(&self, control: Control) {
         use Control::*;
         let binding = self.form.borrow().binding;
@@ -346,7 +525,8 @@ impl Ui {
         self.notice("", false);
         let changed = match control {
             Nav(page) => page != self.form.borrow().page,
-            Startup | AutoSend => true,
+            Codex(mode) => mode != self.form.borrow().settings.codex_mode(),
+            Startup => true,
             _ => false,
         };
         if changed && native::animations_enabled() {
@@ -364,9 +544,19 @@ impl Ui {
         }
         match control {
             Nav(page) => {
+                if changed {
+                    self.clear_input(|control| !matches!(control, Nav(_)));
+                }
+                if self.form.borrow().page == Page::History && page != Page::History {
+                    (self.callback)(Action::History(false));
+                }
                 let mut f = self.form.borrow_mut();
                 f.page = page;
                 f.scroll = 0.;
+                if page == Page::History {
+                    f.history_loading = f.history.is_empty();
+                    (self.callback)(Action::History(true));
+                }
             }
             Minimize => unsafe {
                 ShowWindow(self.hwnd, SW_MINIMIZE);
@@ -380,10 +570,7 @@ impl Ui {
             Bind => self.bind(!binding),
             Mode(m) => self.form.borrow_mut().settings.mode = m,
             Format(format) => self.form.borrow_mut().settings.format = format,
-            AutoSend => {
-                let mut f = self.form.borrow_mut();
-                f.settings.auto_send = !f.settings.auto_send;
-            }
+            Codex(mode) => self.form.borrow_mut().settings.set_codex_mode(mode),
             Restricted(yes) => self.form.borrow_mut().settings.restricted = yes,
             Refresh => {
                 let mut f = self.form.borrow_mut();
@@ -392,32 +579,24 @@ impl Ui {
                     (self.callback)(Action::Refresh);
                 }
             }
-            Device | Days => {
-                if let Err(err) = self.popup(control) {
-                    self.notice(&err.to_string(), true);
-                }
-            }
-            Browse => {
-                let current = native::text(self.editors[1]);
-                (self.callback)(Action::Editing(true));
-                let result = native::choose_folder(self.hwnd, &current);
-                (self.callback)(Action::Editing(false));
-                match result {
-                    Ok(Some(path)) => native::set_text(self.editors[1], &path),
-                    Ok(None) => {}
-                    Err(err) => self.notice(&format!("选择文件夹失败。{err}"), true),
-                }
-            }
+            Device => (self.callback)(Action::Choose(Picker::Device)),
+            Days => (self.callback)(Action::Choose(Picker::Days)),
+            Browse => (self.callback)(Action::Choose(Picker::Folder)),
             Edit(index) => unsafe {
                 SetFocus(self.editors[index]);
             },
             OpenFolder => (self.callback)(Action::OpenFolder),
-            Copy(index) => {
+            Play(index) | Copy(index) | More(index) => {
                 if let Some(row) = self.form.borrow().history.get(index) {
-                    (self.callback)(Action::Copy(row.id.clone()));
+                    let id = row.id.clone();
+                    (self.callback)(match control {
+                        Play(_) => Action::Play(id),
+                        More(_) => Action::Choose(Picker::Recording(id)),
+                        _ => Action::Copy(id),
+                    });
                 }
             }
-            Scroll => {}
+            Scroll | Seek(_) => {}
         }
         self.update();
     }
@@ -459,7 +638,33 @@ impl Ui {
     fn scroll(&self, offset: f32) {
         self.form.borrow_mut().scroll = offset;
         self.hover.set(None);
+        if self.focus.get().is_some_and(Control::is_row) {
+            self.focus.set(None);
+        }
         self.update();
+    }
+
+    fn seek(&self, index: usize, x: f32, commit: bool) {
+        let bounds = self
+            .hits
+            .borrow()
+            .iter()
+            .find(|hit| hit.control == Control::Seek(index))
+            .map(|hit| hit.area);
+        let Some(bounds) = bounds else { return };
+        let mut form = self.form.borrow_mut();
+        if form.progress(index).is_none() {
+            return;
+        }
+        let fraction = ((x - bounds.x) / bounds.w).clamp(0., 1.);
+        if commit {
+            form.seeking = None;
+            (self.callback)(Action::Seek(form.history[index].id.clone(), fraction));
+        } else {
+            form.seeking = Some(fraction);
+        }
+        drop(form);
+        self.invalidate_progress();
     }
 
     fn key(&self, vk: u16) {
@@ -471,6 +676,7 @@ impl Ui {
         }
         let layout = self.layout();
         match vk {
+            VK_ESCAPE if self.form.borrow().preview.is_some() => (self.callback)(Action::Stop),
             VK_ESCAPE => self.hide(),
             VK_TAB => {
                 let order: Vec<_> = self
@@ -478,7 +684,9 @@ impl Ui {
                     .borrow()
                     .iter()
                     .map(|h| h.control)
-                    .filter(|id| !matches!(id, Control::Scroll | Control::Minimize))
+                    .filter(|id| {
+                        !matches!(id, Control::Scroll | Control::Minimize | Control::Seek(_))
+                    })
                     .collect();
                 if order.is_empty() {
                     return;
@@ -502,8 +710,25 @@ impl Ui {
                 self.invalidate();
             }
             VK_SPACE | VK_RETURN => {
-                if let Some(id) = self.focus.get() {
+                let focused = self
+                    .focus
+                    .get()
+                    .filter(|id| self.hits.borrow().iter().any(|hit| hit.control == *id));
+                if let Some(id) = focused {
                     self.click(id);
+                } else if vk == VK_SPACE
+                    && let Some((id, _)) = &self.form.borrow().preview
+                {
+                    (self.callback)(Action::Play(id.clone()));
+                }
+            }
+            VK_LEFT | VK_RIGHT => {
+                if let Some((id, p)) = &self.form.borrow().preview
+                    && !p.duration.is_zero()
+                {
+                    let offset = if vk == VK_LEFT { -5. } else { 5. };
+                    let target = (p.position.as_secs_f32() + offset) / p.duration.as_secs_f32();
+                    (self.callback)(Action::Seek(id.clone(), target.clamp(0., 1.)));
                 }
             }
             VK_UP | VK_DOWN | VK_PRIOR | VK_NEXT | VK_HOME | VK_END => {

@@ -16,8 +16,12 @@ use windows_sys::Win32::{
 };
 use windows_sys::core::w;
 
-pub(super) fn sequence() -> u32 {
+pub fn sequence() -> u32 {
     unsafe { GetClipboardSequenceNumber() }
+}
+
+fn unchanged(expected: u32, actual: u32) -> bool {
+    expected != 0 && expected == actual
 }
 
 struct Access(HWND);
@@ -234,15 +238,26 @@ pub(super) struct Clipboard {
 
 impl Clipboard {
     pub fn current(&self) -> bool {
-        self.sequence != 0 && self.sequence == sequence()
+        unchanged(self.sequence, sequence())
     }
 
-    pub fn copy(file: &Path, expected: u32, preserve: bool, require_backup: bool) -> Result<Self> {
+    pub fn copy(
+        file: &Path,
+        expected: u32,
+        preserve: bool,
+        require_backup: bool,
+    ) -> Result<Option<Self>> {
+        if !unchanged(expected, sequence()) {
+            return Ok(None);
+        }
         let file = absolute(file)?;
         ensure!(file.is_file(), "录音文件不存在。");
         let mut block = Block::file(&file)?;
         let access = Access::open(true)?;
-        ensure!(sequence() == expected, "剪贴板已有新内容，录音已保留。");
+        // 等待打开剪贴板时仍可能有新复制，必须在独占访问期间确认。
+        if !unchanged(expected, sequence()) {
+            return Ok(None);
+        }
         let mut backup = if preserve { access.snapshot() } else { None };
         ensure!(
             !require_backup || backup.is_some(),
@@ -261,11 +276,11 @@ impl Clipboard {
             }
             return Err(err);
         }
-        Ok(Self {
+        Ok(Some(Self {
             file,
             sequence: sequence(),
             backup,
-        })
+        }))
     }
 
     pub fn restore(&mut self) -> Result<bool> {
@@ -298,5 +313,14 @@ mod tests {
             assert!(contains_file(block.handle, Path::new(r"c:\录音 文件夹\音频🎵.OGG")).unwrap());
             assert!(!contains_file(block.handle, Path::new(r"c:\录音 文件夹\音频🎵.mp3")).unwrap());
         }
+    }
+
+    #[test]
+    fn clipboard_write_requires_the_same_known_sequence() {
+        assert!(unchanged(42, 42));
+        assert!(!unchanged(42, 43));
+        assert!(!unchanged(u32::MAX, 1));
+        assert!(!unchanged(0, 0));
+        assert!(!unchanged(42, 0));
     }
 }
