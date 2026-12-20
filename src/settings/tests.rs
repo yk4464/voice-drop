@@ -96,7 +96,11 @@ fn render(ui: &Ui, name: &str, dpi: u32, width: i32, height: i32) -> Result<()> 
         let before = pixels().to_vec();
         let page = ui.form.borrow().page;
         let policy = Control::Codex(ui.form.borrow().settings.codex_mode());
-        for target in [Control::Nav(page), Control::Startup, policy] {
+        let preview = ui.form.borrow().preview_index().map(Control::Seek);
+        for target in [Control::Nav(page), Control::Startup, policy]
+            .into_iter()
+            .chain(preview)
+        {
             if target == policy && page != Page::Delivery {
                 continue;
             }
@@ -106,6 +110,9 @@ fn render(ui: &Ui, name: &str, dpi: u32, width: i32, height: i32) -> Result<()> 
                 start: Instant::now() - std::time::Duration::from_secs(1),
             });
             let (_, area, _) = ui.motion_bounds(ui.layout()).unwrap();
+            if Some(target) == preview {
+                ui.form.borrow_mut().motion = None;
+            }
             FillRect(dc, &area, GetStockObject(WHITE_BRUSH));
             ui.paint(dc, w, h, area)?;
             GdiFlush();
@@ -276,6 +283,82 @@ fn example_history() -> Vec<HistoryRow> {
             path: PathBuf::from(["1.wav", "2.m4a", "3.ogg", "4.mp3", "5.wav"][n % 5]),
         })
         .collect()
+}
+
+#[test]
+#[ignore = "在交互式桌面离屏测量 200% 缩放下的试听进度绘制耗时"]
+fn measure_history_progress() -> Result<()> {
+    let win = SettingsWindow::new(|_| {})?;
+    let ui = &win.ui;
+    ui.populate(&Settings::default(), false, example_history());
+    win.show_history();
+    ui.finish_motion();
+    ui.dpi(192);
+    unsafe {
+        SetWindowLongPtrW(
+            ui.hwnd,
+            GWL_EXSTYLE,
+            (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) as isize,
+        );
+        assert_ne!(
+            SetWindowPos(
+                ui.hwnd,
+                null_mut(),
+                -14000,
+                -14000,
+                1472,
+                1072,
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW
+            ),
+            0
+        );
+    }
+    let mut samples = [Vec::new(), Vec::new()];
+    let mut client = RECT::default();
+    let dc = unsafe {
+        GetClientRect(ui.hwnd, &mut client);
+        GetDC(ui.hwnd)
+    };
+    assert!(!dc.is_null());
+    for frame in 0..110 {
+        win.set_progress(
+            "1",
+            Progress {
+                duration: Duration::from_secs(39),
+                position: Duration::from_millis(frame * 250),
+                paused: false,
+            },
+        );
+        // 屏幕外的窗口在 BeginPaint 时会被完全裁剪，先读取实际失效区域来测量两种绘制路径。
+        let mut dirty = RECT::default();
+        unsafe {
+            assert_ne!(GetUpdateRect(ui.hwnd, &mut dirty, 0), 0);
+            ValidateRect(ui.hwnd, null());
+        }
+        if frame != 0 {
+            assert!(dirty.bottom - dirty.top < client.bottom / 4);
+        }
+        for (times, area) in samples.iter_mut().zip([client, dirty]) {
+            let start = Instant::now();
+            ui.paint(dc, client.right, client.bottom, area)?;
+            unsafe { GdiFlush() };
+            if frame >= 10 {
+                times.push(start.elapsed().as_secs_f64() * 1000.);
+            }
+        }
+    }
+    unsafe {
+        ReleaseDC(ui.hwnd, dc);
+    }
+    for (label, times) in ["完整窗口", "试听进度"].into_iter().zip(&mut samples) {
+        times.sort_by(f64::total_cmp);
+        eprintln!(
+            "{label}绘制耗时中位数 {:.3} ms，P95 {:.3} ms",
+            times[50], times[95]
+        );
+    }
+    assert_ne!(unsafe { GetForegroundWindow() }, ui.hwnd);
+    Ok(())
 }
 
 #[test]

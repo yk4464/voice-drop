@@ -346,6 +346,10 @@ impl Ui {
 
     pub(super) fn motion_bounds(&self, layout: Layout) -> Option<(Control, RECT, u32)> {
         let target = self.form.borrow().motion.as_ref()?.target;
+        self.bounds(layout, target)
+    }
+
+    fn bounds(&self, layout: Layout, target: Control) -> Option<(Control, RECT, u32)> {
         let (r, color) = layout.motion_area(target)?;
         Some((
             target,
@@ -357,6 +361,21 @@ impl Ui {
             },
             color,
         ))
+    }
+
+    pub(super) fn invalidate_progress(&self) {
+        let Some(index) = self.form.borrow().preview_index() else {
+            return;
+        };
+        let layout = self.layout();
+        if !layout.visible(index) {
+            return;
+        }
+        if let Some((_, bounds, _)) = self.bounds(layout, Control::Seek(index)) {
+            unsafe { InvalidateRect(self.hwnd, &bounds, 0) };
+        } else {
+            self.invalidate();
+        }
     }
 
     pub(super) fn paint(
@@ -386,7 +405,13 @@ impl Ui {
             hits: Vec::new(),
         };
         // 只有动画单独造成的重绘才复用静态区域和命中表。切页、滚动或缩放仍走完整绘制。
-        if let Some((control, bounds, color)) = self.motion_bounds(view.layout)
+        let region = self.motion_bounds(view.layout).or_else(|| {
+            if f.page != Page::History {
+                return None;
+            }
+            self.bounds(view.layout, Control::Seek(f.preview_index()?))
+        });
+        if let Some((control, bounds, color)) = region
             && bounds.left == damage.left
             && bounds.top == damage.top
             && bounds.right == damage.right

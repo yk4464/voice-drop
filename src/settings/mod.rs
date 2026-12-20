@@ -87,6 +87,11 @@ struct Form {
 }
 
 impl Form {
+    fn preview_index(&self) -> Option<usize> {
+        let (id, _) = self.preview.as_ref()?;
+        self.history.iter().position(|row| row.id == *id)
+    }
+
     fn progress(&self, index: usize) -> Option<Progress> {
         let (id, progress) = self.preview.as_ref()?;
         (self.history.get(index)?.id == *id).then_some(*progress)
@@ -245,25 +250,39 @@ impl SettingsWindow {
         if let Some(row) = self.ui.form.borrow_mut().history.get_mut(index) {
             row.duration = Some(result.map_err(|e| format!("{e:#}")));
         }
-        self.ui.invalidate();
+        if self.ui.layout().visible(index) {
+            self.ui.invalidate();
+        }
     }
 
     pub fn set_progress(&self, id: &str, progress: Progress) {
         let mut form = self.ui.form.borrow_mut();
-        match &mut form.preview {
-            Some((active, current)) if active == id => *current = progress,
+        let position_only = match &mut form.preview {
+            Some((active, current)) if active == id => {
+                let same_controls = !current.duration.is_zero()
+                    && !progress.duration.is_zero()
+                    && current.paused == progress.paused;
+                *current = progress;
+                same_controls
+            }
             _ => {
                 form.preview = Some((id.to_owned(), progress));
                 form.seeking = None;
+                false
             }
-        }
-        if !progress.duration.is_zero()
+        };
+        if !position_only
+            && !progress.duration.is_zero()
             && let Some(row) = form.history.iter_mut().find(|row| row.id == id)
         {
             row.duration = Some(Ok(progress.duration));
         }
         drop(form);
-        self.ui.invalidate();
+        if position_only {
+            self.ui.invalidate_progress();
+        } else {
+            self.ui.invalidate();
+        }
     }
 
     pub fn stop_preview(&self) {
@@ -646,7 +665,8 @@ impl Ui {
         } else {
             form.seeking = Some(fraction);
         }
-        self.invalidate();
+        drop(form);
+        self.invalidate_progress();
     }
 
     fn key(&self, vk: u16) {
