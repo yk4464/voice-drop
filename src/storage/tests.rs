@@ -131,6 +131,37 @@ fn failed_encoding_or_same_folder_preserves_source() -> Result<()> {
 }
 
 #[test]
+fn unverified_destination_never_replaces_pending_audio() -> Result<()> {
+    let dir = tempdir()?;
+    let root = dir.path();
+    let mut lib = Library::load(root)?;
+    let mut settings = Settings::load(root)?;
+    settings.format = AudioFormat::Wav;
+    let clip = Clip::new(&settings);
+    let source = lib.source(&clip);
+    sample(&source)?;
+    let original = fs::read(&source)?;
+    lib.track(clip.clone())?;
+    fs::create_dir_all(&clip.directory)?;
+    let mut other = original.clone();
+    other[44] = 1;
+    fs::write(clip.file(), &other)?;
+
+    let mut lib = Library::load(root)?;
+    assert!(lib.prepare(clip.clone()).is_err());
+    assert_eq!(fs::read(&source)?, original);
+    assert_eq!(fs::read(clip.file())?, other);
+    assert_eq!(lib.available_path(&clip).as_ref(), Some(&source));
+    assert_eq!(Library::load(root)?.items(), std::slice::from_ref(&clip));
+
+    fs::rename(clip.file(), root.join("同名文件.wav"))?;
+    let ready = lib.prepare(clip)?;
+    assert_eq!(fs::read(ready.file())?, original);
+    assert!(!source.exists());
+    Ok(())
+}
+
+#[test]
 fn cleanup_protects_pending_recent_edited_and_clipboard_files() -> Result<()> {
     let dir = tempdir()?;
     let root = dir.path();
