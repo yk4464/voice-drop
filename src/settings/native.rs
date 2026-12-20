@@ -309,7 +309,28 @@ impl Ui {
         }
     }
 
-    pub(super) fn paint(&self, dc: HDC, width: i32, height: i32) -> windows::core::Result<()> {
+    pub(super) fn motion_bounds(&self, layout: Layout) -> Option<(Control, RECT, u32)> {
+        let target = self.form.borrow().motion.as_ref()?.target;
+        let (r, color) = layout.motion_area(target)?;
+        Some((
+            target,
+            RECT {
+                left: self.px(r.x),
+                top: self.px(r.y),
+                right: self.px(r.x + r.w),
+                bottom: self.px(r.y + r.h),
+            },
+            color,
+        ))
+    }
+
+    pub(super) fn paint(
+        &self,
+        dc: HDC,
+        width: i32,
+        height: i32,
+        damage: RECT,
+    ) -> windows::core::Result<()> {
         if width <= 0 || height <= 0 {
             return Ok(());
         }
@@ -319,9 +340,8 @@ impl Ui {
             *resources = Some(Canvas::new()?);
         }
         let c = resources.as_ref().unwrap();
-        c.begin(WinHdc(dc), width, height, scale * 96.)?;
         let f = self.form.borrow();
-        let view = View {
+        let mut view = View {
             c,
             form: &f,
             layout: Layout::new(width as f32 / scale, height as f32 / scale, &f),
@@ -330,6 +350,37 @@ impl Ui {
             focus: self.focus.get(),
             hits: Vec::new(),
         };
+        // 只有动画单独造成的重绘才复用静态区域和命中表。切页、滚动或缩放仍走完整绘制。
+        if let Some((control, bounds, color)) = self.motion_bounds(view.layout)
+            && bounds.left == damage.left
+            && bounds.top == damage.top
+            && bounds.right == damage.right
+            && bounds.bottom == damage.bottom
+        {
+            c.begin(
+                WinHdc(dc),
+                windows::Win32::Foundation::RECT {
+                    left: bounds.left,
+                    top: bounds.top,
+                    right: bounds.right,
+                    bottom: bounds.bottom,
+                },
+                scale,
+                color,
+            )?;
+            view.draw_motion(control);
+            return c.end();
+        }
+        c.begin(
+            WinHdc(dc),
+            windows::Win32::Foundation::RECT {
+                right: width,
+                bottom: height,
+                ..Default::default()
+            },
+            scale,
+            0x1b1b1d,
+        )?;
         *self.hits.borrow_mut() = view.draw();
         c.end()?;
         unsafe {
@@ -493,7 +544,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 );
                 ui.update();
             }
-            WM_SIZE if wp as u32 != SIZE_MINIMIZED => ui.update(),
+            WM_SIZE if wp as u32 == SIZE_MINIMIZED => ui.finish_motion(),
+            WM_SIZE => ui.update(),
             WM_CLOSE => ui.hide(),
             WM_ACTIVATE if wp as u16 as u32 == WA_INACTIVE => {
                 ui.bind(false);
@@ -550,10 +602,13 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                     .as_ref()
                     .is_none_or(|m| m.start.elapsed().as_millis() >= 160)
                 {
-                    ui.frames.stop();
-                    ui.form.borrow_mut().motion = None;
+                    ui.finish_motion();
                 }
-                ui.invalidate();
+                if let Some((_, bounds, _)) = ui.motion_bounds(ui.layout()) {
+                    InvalidateRect(hwnd, &bounds, 0);
+                } else {
+                    ui.invalidate();
+                }
             }
             WM_ERASEBKGND => return 1,
             WM_PAINT => {
@@ -561,7 +616,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 let dc = BeginPaint(hwnd, &mut ps);
                 let mut r = RECT::default();
                 GetClientRect(hwnd, &mut r);
-                if let Err(e) = ui.paint(dc, r.right, r.bottom) {
+                if let Err(e) = ui.paint(dc, r.right, r.bottom, ps.rcPaint) {
                     ui.canvas.borrow_mut().take();
                     if e.code().0 == D2DERR_RECREATE_TARGET {
                         ui.invalidate();

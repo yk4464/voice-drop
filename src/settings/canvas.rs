@@ -142,22 +142,20 @@ impl Canvas {
         }
     }
 
-    pub fn begin(&self, dc: HDC, width: i32, height: i32, dpi: f32) -> Result<()> {
+    pub fn begin(&self, dc: HDC, bounds: RECT, scale: f32, background: u32) -> Result<()> {
         unsafe {
-            self.target.BindDC(
-                dc,
-                &RECT {
-                    left: 0,
-                    top: 0,
-                    right: width,
-                    bottom: height,
-                },
-            )?;
-            self.target.SetDpi(dpi, dpi);
+            self.target.BindDC(dc, &bounds)?;
+            self.target.SetDpi(scale * 96., scale * 96.);
             self.target
                 .SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             self.target.BeginDraw();
-            self.target.Clear(Some(&color(0x1b1b1d)));
+            // 绑定局部 DC 后仍按窗口的逻辑坐标绘制，边界对齐到物理像素。
+            self.target
+                .SetTransform(&windows_numerics::Matrix3x2::translation(
+                    -(bounds.left as f32) / scale,
+                    -(bounds.top as f32) / scale,
+                ));
+            self.target.Clear(Some(&color(background)));
         }
         Ok(())
     }

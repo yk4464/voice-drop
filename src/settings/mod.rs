@@ -237,11 +237,16 @@ impl Ui {
     fn hide(&self) {
         self.bind(false);
         (self.callback)(Action::Editing(false));
-        self.frames.stop();
+        self.finish_motion();
         unsafe {
             ShowWindow(self.hwnd, SW_HIDE);
         }
         self.canvas.borrow_mut().take();
+    }
+
+    fn finish_motion(&self) {
+        self.frames.stop();
+        self.form.borrow_mut().motion = None;
     }
 
     fn bind(&self, enabled: bool) {
@@ -339,7 +344,12 @@ impl Ui {
         let binding = self.form.borrow().binding;
         self.bind(false);
         self.notice("", false);
-        if matches!(control, Nav(_) | Startup | AutoSend) && native::animations_enabled() {
+        let changed = match control {
+            Nav(page) => page != self.form.borrow().page,
+            Startup | AutoSend => true,
+            _ => false,
+        };
+        if changed && native::animations_enabled() {
             let from = self.form.borrow().value(control);
             match self.frames.start(self.hwnd) {
                 Ok(()) => {

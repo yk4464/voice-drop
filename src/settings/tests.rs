@@ -89,7 +89,42 @@ fn render(ui: &Ui, name: &str, dpi: u32, width: i32, height: i32) -> Result<()> 
         let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
         assert!(!bitmap.is_null() && !bits.is_null());
         let old = SelectObject(dc, bitmap);
-        ui.paint(dc, w, h)?;
+        ui.paint(dc, w, h, RECT::default())?;
+        // 先擦掉动态部分再只画这块，检查逻辑坐标到像素的平移和缩放没有偏差。
+        GdiFlush();
+        let pixels = || std::slice::from_raw_parts(bits.cast::<u8>(), (w * h * 4) as usize);
+        let before = pixels().to_vec();
+        let page = ui.form.borrow().page;
+        for target in [Control::Nav(page), Control::Startup, Control::AutoSend] {
+            if target == Control::AutoSend && page != Page::Delivery {
+                continue;
+            }
+            ui.form.borrow_mut().motion = Some(Motion {
+                target,
+                from: 0.,
+                start: Instant::now() - std::time::Duration::from_secs(1),
+            });
+            let (_, area, _) = ui.motion_bounds(ui.layout()).unwrap();
+            FillRect(dc, &area, GetStockObject(WHITE_BRUSH));
+            ui.paint(dc, w, h, area)?;
+            GdiFlush();
+            let after = pixels();
+            let mut changed = 0;
+            for y in area.top..area.bottom {
+                let index = |x: i32| ((y * w + x) * 4) as usize;
+                let range = index(area.left)..index(area.right);
+                changed += before[range.clone()]
+                    .iter()
+                    .zip(&after[range])
+                    .filter(|(a, b)| a.abs_diff(**b) > 4)
+                    .count();
+            }
+            assert!(
+                changed < 16,
+                "{target:?} 局部重画与完整画面差异过大，{changed} 个通道，{dpi} DPI"
+            );
+        }
+        ui.form.borrow_mut().motion = None;
         for (edit, area) in ui.editors.iter().zip(ui.layout().editors) {
             if let Some(r) = area {
                 let mut p = POINT::default();
@@ -131,6 +166,19 @@ fn render(ui: &Ui, name: &str, dpi: u32, width: i32, height: i32) -> Result<()> 
         png.set_color(png::ColorType::Rgb);
         let rgb: Vec<u8> = bgra.iter().flat_map(|p| [p[2], p[1], p[0]]).collect();
         png.write_header()?.write_image_data(&rgb)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn motion_regions_at_fractional_and_double_scale() -> Result<()> {
+    let win = SettingsWindow::new(|_| {})?;
+    win.ui.populate(&Settings::default(), false, Vec::new());
+    win.ui.click(Control::Nav(Page::Delivery));
+    win.ui.click(Control::AutoSend);
+    win.ui.click(Control::Startup);
+    for dpi in [120, 192] {
+        render(&win.ui, &format!("Switches-{dpi}"), dpi, 736, 536)?;
     }
     Ok(())
 }
