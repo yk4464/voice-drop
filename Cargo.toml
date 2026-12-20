@@ -1,6 +1,6 @@
 [package]
 name = "voice-drop"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "本地录音与语音附件快捷投递"
 license = "MIT"
