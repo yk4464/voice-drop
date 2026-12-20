@@ -43,6 +43,15 @@ pub(super) fn encode_checked(
 ) -> Result<()> {
     let mut input = File::open(source)?;
     let wave = Wave::read(&mut input).context("无法读取原始 WAV 录音。")?;
+    // Windows AAC 编码器对一帧以内的 PCM 可能报告成功却生成空容器。
+    // 统一在编码前拦截，防止极短的中断录音重试后被当作已完成而删除原件。
+    if format == AudioFormat::M4a && wave.is_pcm() {
+        let samples = u64::from(wave.bytes / u32::from(wave.format.nBlockAlign));
+        ensure!(
+            samples * u64::from(RATE) > 1024 * u64::from(wave.format.nSamplesPerSec),
+            "片段太短，请选取至少 22 毫秒，或导出为 WAV、Opus。"
+        );
+    }
     let dir = dest.parent().context("缺少录音保存目录。")?;
     let suffix = format!(".{}", format.extension());
     let mut temp = Builder::new().suffix(&suffix).tempfile_in(dir)?;

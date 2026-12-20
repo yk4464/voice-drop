@@ -111,6 +111,36 @@ fn failed_index_update_keeps_the_unmodified_capture() -> Result<()> {
 }
 
 #[test]
+fn tiny_aac_retry_keeps_the_original_and_can_still_be_saved_as_wav() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut library = Library::load(dir.path())?;
+    let mut settings = Settings::load(dir.path())?;
+    settings.format = AudioFormat::M4a;
+    let clip = Clip::new(&settings);
+    let source = library.source(&clip);
+    let mut writer = wave::Writer::create(&source)?;
+    let pcm = tone(1024);
+    writer.append(&pcm)?;
+    drop(writer);
+    let before = fs::read(&source)?;
+    library.track(clip.clone())?;
+    assert!(
+        library
+            .prepare(clip.clone())
+            .unwrap_err()
+            .to_string()
+            .contains("片段太短")
+    );
+    assert_eq!(fs::read(&source)?, before);
+    assert!(!clip.file().exists());
+    let reopened = Library::load(dir.path())?;
+    let recovered = dir.path().join("可恢复.wav");
+    reopened.save_copy(&reopened.items()[0], &recovered)?;
+    assert_eq!(&fs::read(recovered)?[44..], &pcm);
+    Ok(())
+}
+
+#[test]
 fn pending_audio_keeps_the_tail_when_transcoded() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let source = dir.path().join("中断.wav");

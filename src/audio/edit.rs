@@ -25,9 +25,9 @@ impl From<Range<f32>> for Excerpt {
 impl Excerpt {
     pub fn boosted(range: Range<f32>, peaks: &[f32]) -> Self {
         let mut part = Self::from(range);
-        let count = peaks.len() as f32;
-        let start = (part.range.start * count).floor() as usize;
-        let end = (part.range.end * count).ceil() as usize;
+        let count = peaks.len() as f64;
+        let start = (f64::from(part.range.start) * count).floor() as usize;
+        let end = (f64::from(part.range.end) * count).ceil() as usize;
         // 取与选区相交的完整波形格，边界宁可少增益。留 2 dB 余量，最多提升 12 dB。
         if let Some(visible) = peaks.get(start..end) {
             let peak = visible.iter().copied().fold(0.0f32, f32::max);
@@ -69,7 +69,9 @@ pub fn waveform(
     let mut remaining: &[i16] = &[];
     let mut consumed = 0u64;
     'bins: for (index, peak) in peaks.iter_mut().enumerate() {
-        let end = (u128::from(decoder.frames()) * (index + 1) as u128 / count as u128) as u64;
+        // 与解码选区使用同样的四舍五入。奇数个采样的正中点属于前半段。
+        let end = ((u128::from(decoder.frames()) * (index + 1) as u128 + count as u128 / 2)
+            / count as u128) as u64;
         while consumed < end {
             // 按块读取，避免短录音按每个像素发起一次文件读取。
             if remaining.is_empty() {
@@ -96,7 +98,12 @@ pub fn waveform(
     ensure!(decoder.position() > 0, "没有读到可绘制的音频。");
     if count < bins {
         // 单个采样跨过多个像素时重复该采样，不在波形中插入静音。
-        return Ok((0..bins).map(|i| peaks[i * count / bins]).collect());
+        return Ok((1..=bins)
+            .map(|i| {
+                let end = (i * count + bins / 2) / bins;
+                peaks[end.saturating_sub(1)]
+            })
+            .collect());
     }
     Ok(peaks)
 }
@@ -143,11 +150,6 @@ pub fn export_range(
     }
     let frames = decoder.position() - start;
     ensure!(frames > 0, "所选片段没有可导出的音频。");
-    // Windows AAC 编码器处理不足或恰好一帧的 PCM 时可能报告成功，却只生成空容器。
-    ensure!(
-        format != AudioFormat::M4a || frames > 1024,
-        "片段太短，请选取至少 22 毫秒，或导出为 WAV、Opus。"
-    );
     writer.finish()?;
     drop(decoder);
     ensure!(!cancelled(), super::ExportCancelled);

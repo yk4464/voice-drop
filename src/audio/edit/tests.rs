@@ -12,6 +12,32 @@ const FORMATS: [AudioFormat; 4] = [
 ];
 
 #[test]
+fn peak_on_a_half_frame_boundary_belongs_to_the_exported_half() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    for (frames, bins) in [(48_001usize, 4096), (5, 16), (13, 4)] {
+        let input = dir.path().join(format!("{frames}.wav"));
+        let mut writer = Writer::create(&input)?;
+        let mut data = vec![1000i16; frames];
+        data[frames / 2] = i16::MAX;
+        let samples = data
+            .iter()
+            .flat_map(|s| s.to_le_bytes())
+            .collect::<Vec<_>>();
+        writer.append(&samples)?;
+        writer.finish()?;
+        let peaks = waveform(&input, false, bins, || false)?;
+        let first = Excerpt::boosted(0.0..0.5, &peaks);
+        assert_eq!(first.gain(), 1., "遗漏了第 {} 帧的峰值", frames / 2 + 1);
+        let mut pcm = vec![0; frames];
+        let mut decoder = Decoder::open_range(&input, false, first)?;
+        let n = decoder.read(&mut pcm)?;
+        assert_eq!(n, frames.div_ceil(2));
+        assert_eq!(&pcm[..n], &data[..n]);
+    }
+    Ok(())
+}
+
+#[test]
 fn volume_boost_is_opt_in_and_export_matches_preview_after_seek() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let source = dir.path().join("轻声.wav");
