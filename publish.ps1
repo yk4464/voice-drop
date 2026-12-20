@@ -1,32 +1,44 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
-    [string]$SdkPath = (Join-Path $env:LOCALAPPDATA 'VoiceDrop.Build\dotnet'),
     [string]$Output = (Join-Path $PSScriptRoot 'artifacts')
 )
 
 $ErrorActionPreference = 'Stop'
-$dotnet = Join-Path $SdkPath 'dotnet.exe'
-if (-not (Test-Path -LiteralPath $dotnet)) {
-    $dotnet = (Get-Command dotnet.exe -ErrorAction Stop).Source
-}
-
-$project = Join-Path $PSScriptRoot 'src\VoiceDrop\VoiceDrop.csproj'
-$directory = Join-Path $Output 'win-x64'
-$exe = Join-Path $directory 'VoiceDrop.exe'
-$zip = Join-Path $Output 'VoiceDrop-win-x64.zip'
-$oldTelemetry = $env:DOTNET_CLI_TELEMETRY_OPTOUT
-$oldCertificate = $env:DOTNET_GENERATE_ASPNET_CERTIFICATE
+$previousPath = $env:Path
+$destination = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Output)
+Push-Location -LiteralPath $PSScriptRoot
 try {
-    $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
-    $env:DOTNET_GENERATE_ASPNET_CERTIFICATE = 'false'
-    if (-not ((& $dotnet --list-sdks) -match '^10\.')) { throw '请安装 .NET 10 SDK 或指定 -SdkPath。' }
-    # 解压后的程序集可直接按需映射，避免常驻进程承担整个压缩包的解压开销。
-    & $dotnet publish $project -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=false -p:DebugSymbols=false -p:DebugType=None -o $directory
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $exe)) { throw '发布失败。' }
+    if (-not (Get-Command cmake.exe -ErrorAction SilentlyContinue)) {
+        $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+        if (Test-Path -LiteralPath $vswhere) {
+            $cmake = & $vswhere -products '*' -find 'Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe' |
+                Select-Object -First 1
+            if ($cmake) { $env:Path = "$(Split-Path -Parent $cmake);$env:Path" }
+        }
+        if (-not (Get-Command cmake.exe -ErrorAction SilentlyContinue)) {
+            throw '找不到 CMake，请安装 Visual Studio 的 C++ CMake 工具或将 cmake.exe 加入 PATH。'
+        }
+    }
 
-    $temp = Join-Path $Output ("VoiceDrop-{0}.zip" -f [Guid]::NewGuid().ToString('N'))
+    $target = 'x86_64-pc-windows-msvc'
+    $metadata = & cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0) { throw '无法读取 Cargo 项目。' }
+    & cargo build --locked --release --bin VoiceDrop --target $target
+    if ($LASTEXITCODE -ne 0) { throw 'Rust 构建失败。' }
+
+    $directory = Join-Path $destination 'win-x64'
+    $exe = Join-Path $directory 'VoiceDrop.exe'
+    $license = Join-Path $directory 'LICENSE'
+    $notices = Join-Path $directory 'ThirdPartyNotices.txt'
+    $zip = Join-Path $destination 'VoiceDrop-win-x64.zip'
+    [void][IO.Directory]::CreateDirectory($directory)
+    Copy-Item -LiteralPath (Join-Path $metadata.target_directory "$target\release\VoiceDrop.exe") -Destination $exe -Force
+    Copy-Item -LiteralPath 'LICENSE' -Destination $license -Force
+    Copy-Item -LiteralPath 'src\audio\ThirdPartyNotices.txt' -Destination $notices -Force
+
+    $temp = Join-Path $destination ("VoiceDrop-{0}.zip" -f [Guid]::NewGuid().ToString('N'))
     try {
-        Compress-Archive -LiteralPath $exe -DestinationPath $temp -CompressionLevel Optimal
+        Compress-Archive -LiteralPath $exe,$license,$notices -DestinationPath $temp -CompressionLevel Optimal
         Move-Item -LiteralPath $temp -Destination $zip -Force
     }
     finally {
@@ -35,6 +47,6 @@ try {
     Get-FileHash -LiteralPath $exe,$zip -Algorithm SHA256
 }
 finally {
-    $env:DOTNET_CLI_TELEMETRY_OPTOUT = $oldTelemetry
-    $env:DOTNET_GENERATE_ASPNET_CERTIFICATE = $oldCertificate
+    $env:Path = $previousPath
+    Pop-Location
 }
