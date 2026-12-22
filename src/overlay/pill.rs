@@ -61,11 +61,13 @@ pub(super) struct Pill {
     pub width: Spring,
     pub height: Spring,
     pub pop: Spring,
+    pub pause_icon: Spring,
     pub alpha: f32,
     pub bars: [Spring; COLUMNS],
     pub second: u64,
     submitted: bool,
     expansion: Spring,
+    fold: Spring,
     highlights: [Spring; BUTTONS.len()],
     pressure: Spring,
     target: f32,
@@ -135,6 +137,10 @@ impl Pill {
 
     pub fn pressure(&self, button: Button) -> f32 {
         self.pressure.value.clamp(0., 1.) * self.highlight(button)
+    }
+
+    pub fn folded(&self) -> f32 {
+        self.fold.value.clamp(0., 1.)
     }
 
     // 坐标以录音条中心为原点。移出时额外留 8 个像素，防止在边界反复开合。
@@ -219,6 +225,9 @@ impl Pill {
         self.visible = true;
         self.target = match phase {
             Phase::Recording => {
+                self.paused = false;
+                self.fold.reset(0.);
+                self.pause_icon.reset(0.);
                 self.bars.fill(Spring::default());
                 self.energy.fill(0.0);
                 self.peak = 0.0;
@@ -305,33 +314,48 @@ impl Pill {
             None => (self.alpha + dt / 0.084).min(1.0),
         };
         if self.meter {
-            self.update_meter(now, dt, peak);
+            self.update_meter(now, dt, peak, animate);
         }
     }
 
-    fn update_meter(&mut self, now: f64, dt: f32, peak: f32) {
-        let measuring = self.measuring() && !self.paused;
-        if measuring {
-            self.second = (now - self.meter_start) as u64;
-            self.peak = self.peak.max(peak);
-            if now >= self.next_sample {
-                self.energy.copy_within(1.., 0);
-                let db = 20.0 * self.peak.max(0.00001).log10();
-                self.energy[COLUMNS] = ((db + 59.0) / 58.0).clamp(0.0, 1.0).powf(1.45);
-                self.peak = 0.0;
-                self.next_sample = (self.next_sample + SAMPLE_PERIOD).max(now + 0.003);
-            }
-        } else if self.paused {
+    fn update_meter(&mut self, now: f64, dt: f32, peak: f32, animate: bool) {
+        let resting = self.paused || !self.measuring();
+        let target = f32::from(resting);
+        if animate {
+            // 图标先回应点击。录音结束时沿用收拢进度，结果就绪后直接切换提示。
+            self.pause_icon.step(target, dt, 32., 0.82);
+            self.fold
+                .step(target, dt, if self.paused { 10.5 } else { 13. }, 0.78);
+        } else {
+            self.pause_icon.reset(target);
+            self.fold.reset(target);
+        }
+        if resting {
             self.energy.fill(0.);
             self.peak = 0.;
             self.next_sample = now;
+            // 只保留屏幕上的形状供收拢，不让实时电平弹簧在几帧内把轮廓抹平。
+            let folded = self.folded() >= 0.999;
+            for bar in &mut self.bars {
+                bar.reset(if folded { 0. } else { bar.value });
+            }
+            return;
+        }
+        self.second = (now - self.meter_start) as u64;
+        self.peak = self.peak.max(peak);
+        if now >= self.next_sample {
+            self.energy.copy_within(1.., 0);
+            let db = 20.0 * self.peak.max(0.00001).log10();
+            self.energy[COLUMNS] = ((db + 59.0) / 58.0).clamp(0.0, 1.0).powf(1.45);
+            self.peak = 0.0;
+            self.next_sample = (self.next_sample + SAMPLE_PERIOD).max(now + 0.003);
         }
         let fraction = ease((1.0 - (self.next_sample - now) / SAMPLE_PERIOD) as f32);
         for (i, bar) in self.bars.iter_mut().enumerate() {
             let shape =
                 0.78 + 0.22 * ((i as f32 + 0.5) * std::f32::consts::PI / COLUMNS as f32).sin();
             let level = self.energy[i] + (self.energy[i + 1] - self.energy[i]) * fraction;
-            bar.step(if measuring { shape * level } else { 0.0 }, dt, 65.0, 0.72);
+            bar.step(shape * level, dt, 65.0, 0.72);
         }
     }
 }

@@ -335,39 +335,61 @@ impl Canvas {
                 let cap = capsule(width.min(METER_WIDTH) - 3. - 4. * press, 32. - press, 0.);
                 unsafe { self.target.FillRoundedRectangle(&cap, self.paint(bg)) };
             }
-            // 操作提示只占用录音指示灯的位置，波形始终连续。
-            if pill.paused {
-                let ink = faded(WHITE, hover);
-                self.line((x - 2.5, -4.), (x - 2.5, 4.), ink, 1.7);
-                self.line((x - 2.5, -4.), (x + 4., 0.), ink, 1.7);
-                self.line((x - 2.5, 4.), (x + 4., 0.), ink, 1.7);
-            } else {
+            let pause = pill.pause_icon.value.clamp(0., 1.);
+            let recording = (1. - pause) * (1. - hover);
+            if recording > 0. {
                 let level = pill.bars[pill.bars.len() - 1].value;
-                self.circle(x, 0., 5.2 + level * 1.8, faded(RED, 0.14 * (1. - hover)));
-                self.circle(x, 0., 3.15 + level * 0.7, faded(RED, 1. - hover));
+                self.circle(x, 0., 5.2 + level * 1.8, faded(RED, 0.14 * recording));
+                self.circle(x, 0., 3.15 + level * 0.7, faded(RED, recording));
             }
-            let pause = if pill.paused { 1. - hover } else { hover };
-            for dx in [-2., 2.] {
-                self.line((x + dx, -3.5), (x + dx, 3.5), faded(WHITE, pause), 2.);
+            // 暂停符号右侧的竖线从中点折出，连到左端形成继续图标。
+            if recording < 1. {
+                let play = pause * hover;
+                let ink = faded(WHITE, 1. - recording);
+                let left = x - 2. - 0.5 * play;
+                let end = x + 2. - 4.5 * play;
+                let tip = (x + 2. + 2. * play, 0.);
+                let h = 3.5 + 0.5 * play;
+                let stroke = 2. - 0.3 * play;
+                self.line((left, -h), (left, h), ink, stroke);
+                self.line((end, -h), tip, ink, stroke);
+                self.line((end, h), tip, ink, stroke);
             }
         } else {
             self.circle(x, 0.0, 3.15, MUTED);
         }
         let last = pill.bars.len() - 1;
-        let gap = (width - 85.0).max(0.0) / last as f32;
+        let span = (width - 85.).max(0.);
+        let gap = (span / last as f32).max(3.5);
+        let middle = last as f32 / 2.;
+        let fold = pill.folded();
         for (i, bar) in pill.bars.iter().enumerate() {
-            if gap < 1.0 && i > 0 {
-                break;
-            }
-            let dx = x + 13.0 + gap * i as f32;
-            let dy = (2.35 + 19.5 * bar.value.max(0.0) * open - 2.12) / 2.0;
+            // 两端先落下，中央最后收成九个圆点。即使没有声音，也能看到间距变化。
+            let column = i as f32 - middle;
+            let distance = column.abs();
+            let settle = fold * fold + 2. * fold * (1. - fold) * distance / middle;
+            let rest = column * 0.7 + column.clamp(-4., 4.) * 0.5;
+            let offset = gap * (column + (rest - column) * fold);
+            // 按离边缘的距离逐根隐去，完成录音时胶囊还会同时缩短。
+            let visible = ease(1. + (span / 2. - offset.abs()) / gap);
+            let dx = x + 13. + span / 2. + offset;
+            let dy = 0.115 + 9.75 * bar.value.max(0.) * open * (1. - settle);
             let edge = i.min(last - i);
             let alpha = if edge < 3 {
                 0.48 + 0.16 * edge as f32
             } else {
                 1.0
             };
-            self.line((dx, -dy), (dx, dy), faded(WHITE, alpha * open), 2.12);
+            let dim = if distance > 4. {
+                ease((fold - edge as f32 * 0.09) / 0.56)
+            } else {
+                (0.22 + distance * 0.08) * settle
+            };
+            if dim >= 1. || visible <= 0. {
+                continue;
+            }
+            let ink = faded(WHITE, alpha * open * visible * (1. - dim));
+            self.line((dx, -dy), (dx, dy), ink, 2.12 + 0.5 * settle);
         }
         if width > 105.0 {
             self.text(
