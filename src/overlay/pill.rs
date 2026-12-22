@@ -4,9 +4,12 @@ pub(super) const WIDTH: f32 = 334.0;
 pub(super) const HEIGHT: f32 = 76.0;
 const COLUMNS: usize = 19;
 const SAMPLE_PERIOD: f64 = 0.036;
-const METER_WIDTH: f32 = 154.0;
+pub(super) const METER_WIDTH: f32 = 154.0;
 const SETTLED: f64 = 0.65;
 const BUTTON_OFFSET: f32 = METER_WIDTH / 2.0 + 21.0;
+const EXPANDED_HEIGHT: f32 = 40.0;
+const EXPANDED_WIDTH: f32 = BUTTON_OFFSET * 2.0 + EXPANDED_HEIGHT;
+const BUTTONS: [Button; 3] = [Button::Cancel, Button::Finish, Button::Toggle];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Button {
@@ -63,6 +66,8 @@ pub(super) struct Pill {
     pub second: u64,
     submitted: bool,
     expansion: Spring,
+    highlights: [Spring; BUTTONS.len()],
+    pressure: Spring,
     target: f32,
     closing: Option<f32>,
     hide_at: Option<f64>,
@@ -103,12 +108,33 @@ impl Pill {
         )
     }
 
-    pub fn reveal(&self) -> f32 {
-        ease((self.expansion.value - 0.14) / 0.76) * ease((self.width.value - 128.0) / 24.0)
+    // 波形和计时占用固定的中段。只有外轮廓向两侧伸展，点击范围跟随同一条轮廓。
+    pub fn outline(&self) -> (f32, f32) {
+        let t = self.expansion.value.max(0.);
+        (
+            (self.width.value + (EXPANDED_WIDTH - METER_WIDTH) * t).clamp(24., 308.),
+            (self.height.value + (EXPANDED_HEIGHT - 36.) * t).clamp(18., 48.),
+        )
     }
 
     pub fn offset(&self) -> f32 {
-        BUTTON_OFFSET - 15.0 * (1.0 - self.expansion.value)
+        let (width, height) = self.outline();
+        (width - height) / 2.
+    }
+
+    pub fn reveal(&self) -> f32 {
+        if !self.meter {
+            return 0.;
+        }
+        ease((self.offset() - METER_WIDTH / 2.) / 19.) * ease(self.expansion.value / 0.8)
+    }
+
+    pub fn highlight(&self, button: Button) -> f32 {
+        self.highlights[button as usize].value.clamp(0., 1.)
+    }
+
+    pub fn pressure(&self, button: Button) -> f32 {
+        self.pressure.value.clamp(0., 1.) * self.highlight(button)
     }
 
     // 坐标以录音条中心为原点。移出时额外留 8 个像素，防止在边界反复开合。
@@ -119,34 +145,29 @@ impl Pill {
         self.hot = self.button_at(x, y);
     }
 
-    pub fn contains(&self, x: f32, y: f32) -> bool {
+    fn hit_x(&self, x: f32, y: f32) -> Option<f32> {
         if !self.measuring() || self.submitted || self.alpha <= 0.0 {
-            return false;
+            return None;
         }
-        let radius = if self.hovered {
-            18.0
-        } else {
-            self.height.value / 2.0
-        };
-        let side = if self.hovered {
-            BUTTON_OFFSET
-        } else {
-            self.width.value / 2.0 - radius
-        };
-        let dx = (x.abs() / self.pop.value - side).max(0.0);
+        let (width, height) = self.outline();
+        let radius = height / 2.;
+        let x = x / self.pop.value;
+        let dx = (x.abs() - (width / 2. - radius)).max(0.);
         let dy = (y - (1.0 - self.pop.value) * 24.0) / self.pop.value;
-        dx * dx + dy * dy <= radius * radius
+        (dx * dx + dy * dy <= radius * radius).then_some(x)
+    }
+
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        self.hit_x(x, y).is_some()
     }
 
     pub fn button_at(&self, x: f32, y: f32) -> Option<Button> {
-        if !self.contains(x, y) || y.abs() > 17.0 {
-            return None;
+        let x = self.hit_x(x, y)?;
+        if x.abs() <= METER_WIDTH / 2. {
+            return self.can_pause.then_some(Button::Toggle);
         }
-        let revealed = self.hovered && self.reveal() > 0.65;
-        if self.can_pause && (revealed || self.paused) && (x + 13.).abs() <= 16. {
-            return Some(Button::Toggle);
-        }
-        if !revealed || (x.abs() - self.offset()).abs() > 17.0 {
+        // 侧键尚未显现时不响应，移动中的按钮也不能抢走中段的点击。
+        if !self.hovered || self.reveal() <= 0.65 || (x.abs() - BUTTON_OFFSET).abs() > 17. {
             return None;
         }
         Some(if x < 0.0 {
@@ -188,6 +209,8 @@ impl Pill {
             self.pop.reset(0.91);
             self.alpha = 0.0;
             self.expansion.reset(0.0);
+            self.highlights.fill(Spring::default());
+            self.pressure.reset(0.);
         }
         self.closing = None;
         self.meter =
@@ -239,6 +262,19 @@ impl Pill {
             return;
         }
         let height = if self.measuring() { 36.0 } else { 34.0 };
+        let active = self
+            .hot
+            .filter(|&button| self.pressed.is_none_or(|p| p == button));
+        for button in BUTTONS {
+            let target = f32::from(active == Some(button));
+            let highlight = &mut self.highlights[button as usize];
+            if animate {
+                highlight.step(target, dt, 48., 0.92);
+            } else {
+                highlight.reset(target);
+            }
+        }
+        let pressure = f32::from(active.is_some() && self.pressed == active);
         if animate {
             if self.closing.is_some() {
                 self.width.step(self.target, dt, 32.0, 0.9);
@@ -250,16 +286,18 @@ impl Pill {
                 self.pop.step(1.0, dt, 28.0, 0.6);
             }
             if self.hovered {
-                self.expansion.step(1.0, dt, 29.0, 0.64);
+                self.expansion.step(1.0, dt, 32.0, 0.78);
             } else {
-                self.expansion.step(0.0, dt, 36.0, 0.84);
+                self.expansion.step(0.0, dt, 39.0, 0.87);
             }
+            self.pressure.step(pressure, dt, 60., 0.9);
         } else {
             if self.closing.is_none() {
                 self.width.reset(self.target);
                 self.height.reset(height);
             }
             self.expansion.reset(if self.hovered { 1.0 } else { 0.0 });
+            self.pressure.reset(pressure);
             self.pop.reset(1.0);
         }
         self.alpha = match self.closing {
@@ -283,6 +321,10 @@ impl Pill {
                 self.peak = 0.0;
                 self.next_sample = (self.next_sample + SAMPLE_PERIOD).max(now + 0.003);
             }
+        } else if self.paused {
+            self.energy.fill(0.);
+            self.peak = 0.;
+            self.next_sample = now;
         }
         let fraction = ease((1.0 - (self.next_sample - now) / SAMPLE_PERIOD) as f32);
         for (i, bar) in self.bars.iter_mut().enumerate() {
