@@ -14,7 +14,7 @@ use windows::Media::Transcoding::MediaTranscoder;
 use windows::Storage::StorageFile;
 use windows::core::HSTRING;
 
-use super::{Apartment, RATE, devices, encode, encode_pending, record, wave};
+use super::{Apartment, LiveOpus, RATE, devices, encode, encode_pending, record, wave};
 use crate::model::AudioFormat;
 use crate::storage::{Clip, Library, Settings};
 
@@ -339,18 +339,108 @@ fn opus_tail_on_page_and_frame_boundaries() -> Result<()> {
         SECOND,
     ] {
         let path = dir.path().join(format!("尾音-{n}.wav"));
+        let mut live = LiveOpus::start(&path)?;
         let mut writer = wave::Writer::create(&path)?;
         writer.append(&vec![0; (n - 480) * 2])?;
+        live.advance(writer.duration());
         writer.append(&tone(480))?;
         writer.finish()?;
         let output = path.with_extension("ogg");
         encode(&path, &output, AudioFormat::Ogg)?;
         let pcm = decode_opus(&output, n)?;
+        let streamed = path.with_extension("live.ogg");
+        live.finish(&path, &streamed)?;
+        assert_eq!(decode_opus(&streamed, n)?, pcm);
         assert!(
             pcm[n - 240..].iter().any(|s| s.unsigned_abs() > 1000),
             "采样数 {n}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn live_opus_keeps_quiet_speech_silence_and_resume_across_capture_packets() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut library = Library::load(dir.path())?;
+    let mut settings = Settings::load(dir.path())?;
+    settings.format = AudioFormat::Ogg;
+    let clip = Clip::new(&settings);
+    let source = library.source(&clip);
+    let mut live = LiveOpus::start(&source)?;
+    let mut writer = wave::Writer::create(&source)?;
+    let mut pcm = tone(SECOND / 2);
+    for sample in pcm.as_chunks_mut::<2>().0 {
+        *sample = (i16::from_le_bytes(*sample) / 32).to_le_bytes();
+    }
+    pcm.resize(SECOND * 3, 0);
+    pcm.extend(tone(SECOND / 2 + 317));
+    // 麦克风包不一定和 Opus 帧对齐，暂停不产生新的采样，最后几个包可能来不及通知。
+    for packet in pcm.chunks(1018) {
+        writer.append(packet)?;
+        if writer.duration() < Duration::from_millis(1950) {
+            live.advance(writer.duration());
+            live.advance(writer.duration());
+        }
+    }
+    writer.finish()?;
+    library.track(clip.clone())?;
+    let retry = dir.path().join("离线.ogg");
+    encode_pending(&source, &retry, AudioFormat::Ogg)?;
+    let ready = library.prepare_recorded(clip, Some(live))?;
+    let samples = pcm.len() / 2;
+    let audio = decode_opus(&ready.file(), samples)?;
+    assert_eq!(audio, decode_opus(&retry, samples)?);
+    let peak = |part: &[i16]| part.iter().map(|s| s.unsigned_abs()).max().unwrap();
+    assert!((100..3000).contains(&peak(&audio[..SECOND / 2])));
+    assert!(peak(&audio[SECOND * 3 / 4..SECOND * 5 / 4]) < 100);
+    assert!(peak(&audio[SECOND * 3 / 2..]) > 5000);
+    assert_eq!(Library::load(dir.path())?.items(), &[ready]);
+    assert_eq!(fs::read_dir(dir.path().join("Pending"))?.count(), 0);
+    Ok(())
+}
+
+#[test]
+fn abandoning_or_failing_live_opus_releases_files_and_preserves_retry() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut library = Library::load(dir.path())?;
+    let mut settings = Settings::load(dir.path())?;
+    settings.format = AudioFormat::Ogg;
+    let clip = Clip::new(&settings);
+    let source = library.source(&clip);
+    drop(LiveOpus::start(&source)?);
+    assert!(!source.exists());
+    let mut writer = wave::Writer::create(&source)?;
+    writer.append(&tone(SECOND / 2))?;
+    let mut cancelled = LiveOpus::start(&source)?;
+    cancelled.advance(writer.duration());
+    drop(cancelled);
+    writer.finish()?;
+    let original = fs::read(&source)?;
+    library.track(clip.clone())?;
+
+    // 后台按通知追读时遇到截断，不能以部分编码结果代替成品。
+    let mut failed = LiveOpus::start(&source)?;
+    failed.advance(Duration::from_secs(1));
+    assert!(
+        library
+            .prepare_recorded(clip.clone(), Some(failed))
+            .is_err()
+    );
+    assert!(!clip.file().exists());
+    assert_eq!(fs::read(&source)?, original);
+    assert_eq!(fs::read_dir(source.parent().unwrap())?.count(), 1);
+
+    let mut live = LiveOpus::start(&source)?;
+    live.advance(Duration::from_millis(500));
+    fs::write(clip.file(), b"existing")?;
+    assert!(library.prepare_recorded(clip.clone(), Some(live)).is_err());
+    assert_eq!(fs::read(clip.file())?, b"existing");
+    assert_eq!(fs::read(&source)?, original);
+    fs::remove_file(clip.file())?;
+    let ready = library.prepare(clip)?;
+    decode_opus(&ready.file(), SECOND / 2)?;
+    assert_eq!(fs::read_dir(source.parent().unwrap())?.count(), 0);
     Ok(())
 }
 
