@@ -1,10 +1,13 @@
 use super::*;
 
 #[test]
-#[ignore = "在交互式桌面上测量录音条的实际提交间隔"]
+#[ignore = "在交互式桌面上测量录音、暂停与继续时的实际提交间隔"]
 fn measure_frame_pacing() -> Result<()> {
     let peak = Arc::new(AtomicU32::new(0));
     let mut overlay = Overlay::new(peak.clone(), || (), || ())?;
+    let clock = Arc::new(crate::audio::CaptureClock::default());
+    let control = clock.clone();
+    overlay.set_clock(clock.clone(), move || control.toggle());
     let hwnd = overlay.hwnd;
     {
         let mut window = overlay.window.borrow_mut();
@@ -15,12 +18,27 @@ fn measure_frame_pacing() -> Result<()> {
         window.set_phase(hwnd, Phase::Recording, "正在录音")?;
     }
     overlay.present(Phase::Recording, "正在录音", 0)?;
+    let mut folding = 0;
+    let mut unfolding = 0;
     crate::pacing::measure(hwnd.0, FRAME, std::time::Duration::from_secs(5), |t| {
+        let pause = matches!(t.as_millis(), 900..1700 | 2650..2800 | 3400..4050);
+        if pause != clock.paused() {
+            clock.toggle();
+        }
+        let window = overlay.window.borrow();
+        if (0.05..0.95).contains(&window.pill.folded()) {
+            if window.pill.paused {
+                folding += 1;
+            } else {
+                unfolding += 1;
+            }
+        }
         peak.store(
             (0.05 + 0.04 * (t.as_secs_f32() * 27.).sin()).to_bits(),
             Ordering::Relaxed,
         );
     });
+    assert!(folding > 0 && unfolding > 0);
     assert!(overlay.take_error().is_none());
     assert_ne!(unsafe { GetForegroundWindow() }, hwnd);
     overlay.present(Phase::Success, "文件已复制", 0)?;
@@ -245,6 +263,109 @@ fn pause_clears_previous_peaks_and_resume_starts_with_new_audio() {
         pill.step(frame as f64 / 60., 0., true);
         assert!(pill.bars.iter().all(|bar| bar.value.abs() < 0.001));
     }
+}
+
+#[test]
+fn pause_reverses_in_place_and_does_not_move_the_buttons() {
+    for hz in [30, 60, 90, 120, 144, 180, 240] {
+        let mut pill = Pill::default();
+        pill.can_pause = true;
+        pill.present(Phase::Recording, 0., 0.);
+        pill.pointer(0., 0.);
+        pill.step(1., 0., false);
+        let step = 1. / hz as f64;
+        pill.paused = true;
+        for frame in 1..=hz / 6 {
+            pill.step(1. + frame as f64 * step, 0.5, true);
+        }
+        let middle = pill.folded();
+        assert!((0.5..0.65).contains(&middle), "{hz} Hz 收拢进度 {middle}");
+        assert_eq!(pill.second, 1);
+        assert_eq!(pill.button_at(-98., 0.), Some(Button::Cancel));
+        assert_eq!(pill.button_at(98., 0.), Some(Button::Finish));
+        pill.paused = false;
+        let now = 1. + (hz / 6) as f64 * step;
+        pill.step(now + step, 0., true);
+        assert!((pill.folded() - middle).abs() < 0.1);
+        for frame in 2..=hz / 2 {
+            pill.step(now + frame as f64 * step, 0., true);
+        }
+        assert!(pill.folded() < 0.001);
+        pill.paused = true;
+        pill.step(1.8, 0., false);
+        assert_eq!(pill.folded(), 1.);
+        pill.paused = false;
+        pill.step(1.9, 0., false);
+        assert_eq!(pill.folded(), 0.);
+    }
+}
+
+#[test]
+fn finishing_continues_the_current_fold_without_delaying_the_result() {
+    for paused_frames in [0, 5, 30] {
+        let mut pill = Pill::default();
+        pill.present(Phase::Recording, 0., 0.);
+        for frame in 1..=60 {
+            pill.paused = frame > 60 - paused_frames;
+            pill.step(frame as f64 / 60., 0.25, true);
+        }
+        let before = pill.folded();
+        pill.present(Phase::Processing, 0., 1.);
+        pill.paused = false;
+        pill.step(1., 0., true);
+        assert_eq!(pill.folded(), before);
+        pill.step(1.1, 0., true);
+        if paused_frames == 30 {
+            assert_eq!(pill.folded(), 1.);
+        } else {
+            assert!(pill.folded() > before && pill.folded() < 1.);
+            assert!(pill.bars[9].value > 0.2);
+        }
+        assert!(!pill.measuring() && !pill.contains(0., 0.));
+        pill.present(Phase::Success, 64., 1.1);
+        assert!(!pill.meter);
+        pill.present(Phase::Recording, 0., 1.2);
+        assert_eq!(pill.folded(), 0.);
+    }
+}
+
+#[test]
+fn pause_draws_a_narrowing_wave_even_in_silence() -> Result<()> {
+    let mut canvas = Canvas::new(2.)?;
+    canvas.clock(1)?;
+    for peak in [0., 0.25] {
+        let mut pill = Pill::default();
+        pill.present(Phase::Recording, 0., 0.);
+        let mut frame = 0;
+        let mut bounds = [(0, 0); 3];
+        for (end, sample) in [60, 70, 84].into_iter().zip(&mut bounds) {
+            while frame < end {
+                frame += 1;
+                pill.paused = frame > 60;
+                pill.step(frame as f64 / 60., peak, true);
+            }
+            canvas.render(&pill)?;
+            let rgba = canvas.pixels();
+            let stride = canvas.size().cx as usize;
+            // 仅看波形区域。分别测量中轴上亮点的跨度和中央一根柱的高度。
+            let lit = |x: usize, y: usize| rgba[(y * stride + x) * 4 + 1] > 80;
+            let cx = stride / 2 - 25;
+            let cy = canvas.size().cy as usize / 2;
+            let mut row = (cx - 75..cx + 75).filter(|&x| lit(x, cy));
+            let width = row.next_back().unwrap() - row.next().unwrap();
+            let height = (cy - 26..cy + 26).filter(|&y| lit(cx, y)).count();
+            *sample = (width, height);
+        }
+        let [(full, high), (middle, half), (rest, low)] = bounds;
+        assert!(
+            full > middle && middle > rest && rest < full * 3 / 4,
+            "{bounds:?}"
+        );
+        if peak > 0. {
+            assert!(high > half && half > low + 6 && low <= 6, "{bounds:?}");
+        }
+    }
+    Ok(())
 }
 
 #[test]
