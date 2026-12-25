@@ -583,7 +583,13 @@ pub enum AccentColor {
 }
 
 impl AccentColor {
-    pub const ALL: [Self; 5] = [Self::Coral, Self::Sage, Self::Blue, Self::Violet, Self::Amber];
+    pub const ALL: [Self; 5] = [
+        Self::Coral,
+        Self::Sage,
+        Self::Blue,
+        Self::Violet,
+        Self::Amber,
+    ];
 
     pub fn rgb(self) -> u32 {
         match self {
@@ -695,7 +701,8 @@ impl SoundSettings {
                 "未知的提示音事件。"
             );
             ensure!(
-                path.to_str().is_some_and(|s| s.len() <= 260 && !s.contains('\0'))
+                path.to_str()
+                    .is_some_and(|s| s.len() <= 260 && !s.contains('\0'))
                     && path
                         .extension()
                         .is_some_and(|ext| ext.eq_ignore_ascii_case("wav")),

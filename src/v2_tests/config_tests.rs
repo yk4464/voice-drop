@@ -3,8 +3,8 @@ use std::path::PathBuf;
 
 use crate::config::{
     AccentColor, AppProfile, AudioSettings, AudioSourceMode, DeliveryStrategy, DspConfig,
-    ExportPreset, HotkeySettings, LibrarySettings, Marker, MatchKind, OverlaySettings, OverlayStyle,
-    SoundEvent, SoundSettings, ThemeMode, builtin_presets, clean_tags,
+    ExportPreset, HotkeySettings, LibrarySettings, Marker, MatchKind, OverlaySettings,
+    OverlayStyle, SoundEvent, SoundSettings, ThemeMode, builtin_presets, clean_tags,
 };
 use crate::input::Shortcut;
 use crate::model::AudioFormat;
@@ -267,7 +267,13 @@ fn export_preset_validate_speed_silence_and_bitrate_ranges() {
         .is_ok()
     );
 
-    for (db, ok) in [(-65.0, true), (-20.0, true), (-65.1, false), (-19.9, false), (f32::NAN, false)] {
+    for (db, ok) in [
+        (-65.0, true),
+        (-20.0, true),
+        (-65.1, false),
+        (-19.9, false),
+        (f32::NAN, false),
+    ] {
         assert_eq!(
             ExportPreset {
                 silence_threshold_db: db,
@@ -295,7 +301,11 @@ fn builtin_presets_have_three_valid_distinct_formats() {
     assert_eq!(presets.len(), 3);
     let ids: HashSet<_> = presets.iter().map(|p| p.id.as_str()).collect();
     assert_eq!(ids.len(), 3);
-    assert!(presets.iter().all(|p| p.validate().is_ok() && !p.name.trim().is_empty()));
+    assert!(
+        presets
+            .iter()
+            .all(|p| p.validate().is_ok() && !p.name.trim().is_empty())
+    );
     assert_eq!(
         presets.iter().map(|p| p.format).collect::<Vec<_>>(),
         vec![AudioFormat::Ogg, AudioFormat::M4a, AudioFormat::Mp3]
@@ -325,7 +335,14 @@ fn audio_settings_validate_gains_segments_devices_and_dsp() {
     assert!(audio.validate().is_ok());
 
     // auto_segment_secs 只允许 0 或 >= 30，且不超过 24 小时
-    for (secs, ok) in [(0, true), (10, false), (29, false), (30, true), (86_400, true), (86_401, false)] {
+    for (secs, ok) in [
+        (0, true),
+        (10, false),
+        (29, false),
+        (30, true),
+        (86_400, true),
+        (86_401, false),
+    ] {
         audio.auto_segment_secs = secs;
         assert_eq!(audio.validate().is_ok(), ok, "auto_segment_secs={secs}");
     }
@@ -409,7 +426,11 @@ fn overlay_settings_opacity_and_style_cycle() {
     assert_eq!(OverlayStyle::Standard.next(), OverlayStyle::Compact);
     assert_eq!(OverlayStyle::Compact.next(), OverlayStyle::Dot);
     assert_eq!(OverlayStyle::Dot.next(), OverlayStyle::Standard);
-    for style in [OverlayStyle::Standard, OverlayStyle::Compact, OverlayStyle::Dot] {
+    for style in [
+        OverlayStyle::Standard,
+        OverlayStyle::Compact,
+        OverlayStyle::Dot,
+    ] {
         assert_eq!(style.next().next().next(), style);
         assert!(!style.name().is_empty());
     }
@@ -472,10 +493,14 @@ fn sound_settings_event_enabled_and_validation() {
     sound.custom_files = files;
     assert!(sound.validate().is_ok());
 
-    sound.custom_files.insert("resume".to_string(), PathBuf::from(r"C:\s.mp3"));
+    sound
+        .custom_files
+        .insert("resume".to_string(), PathBuf::from(r"C:\s.mp3"));
     assert!(sound.validate().is_err());
     sound.custom_files.remove("resume");
-    sound.custom_files.insert("badkey".to_string(), PathBuf::from(r"C:\ok.wav"));
+    sound
+        .custom_files
+        .insert("badkey".to_string(), PathBuf::from(r"C:\ok.wav"));
     assert!(sound.validate().is_err());
 }
 
@@ -485,7 +510,10 @@ fn clean_tags_trims_dedups_case_insensitively_and_enforces_rules() {
         clean_tags([" 需求 ", "Bug", "bug", "需求", "灵感"]).unwrap(),
         vec!["需求", "Bug", "灵感"]
     );
-    assert_eq!(clean_tags(Vec::<String>::new()).unwrap(), Vec::<String>::new());
+    assert_eq!(
+        clean_tags(Vec::<String>::new()).unwrap(),
+        Vec::<String>::new()
+    );
 
     // 空白、超长（按字符数 20）、逗号、控制字符均拒绝
     assert!(clean_tags(["   "]).is_err());
@@ -589,7 +617,11 @@ fn library_settings_and_delivery_strategy_metadata() {
         assert!(!strategy.name().is_empty());
     }
     for format in AudioFormat::ALL {
-        assert!(!format.name().is_empty() && !format.extension().is_empty() && !format.description().is_empty());
+        assert!(
+            !format.name().is_empty()
+                && !format.extension().is_empty()
+                && !format.description().is_empty()
+        );
         assert_ne!(format.extension(), "opus", "Opus 容器扩展名应为 ogg");
     }
     assert_eq!(MatchKind::default(), MatchKind::Exe);

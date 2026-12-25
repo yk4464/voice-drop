@@ -5,10 +5,10 @@ use windows::{
         Graphics::Gdi::HDC as WinHdc,
         System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree},
         UI::Shell::{
-            Common::COMDLG_FILTERSPEC, FOS_ALLOWMULTISELECT, FOS_DONTADDTORECENT, FOS_FILEMUSTEXIST,
-            FOS_FORCEFILESYSTEM, FOS_OVERWRITEPROMPT, FOS_PICKFOLDERS, FOS_STRICTFILETYPES,
-            FileOpenDialog, FileSaveDialog, IFileDialog, IFileOpenDialog, IFileSaveDialog,
-            IShellItem, SHCreateItemFromParsingName, SIGDN_FILESYSPATH,
+            Common::COMDLG_FILTERSPEC, FOS_ALLOWMULTISELECT, FOS_DONTADDTORECENT,
+            FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_OVERWRITEPROMPT, FOS_PICKFOLDERS,
+            FOS_STRICTFILETYPES, FileOpenDialog, FileSaveDialog, IFileDialog, IFileOpenDialog,
+            IFileSaveDialog, IShellItem, SHCreateItemFromParsingName, SIGDN_FILESYSPATH,
         },
     },
     core::{HRESULT, HSTRING, PCWSTR},
@@ -20,14 +20,17 @@ use windows_sys::{
         UI::{
             Controls::{EM_SETSEL, WM_MOUSELEAVE},
             HiDpi::*,
-            Shell::{DefSubclassProc, DragAcceptFiles, DragFinish, DragQueryFileW, HDROP, SetWindowSubclass},
+            Shell::{
+                DefSubclassProc, DragAcceptFiles, DragFinish, DragQueryFileW, HDROP,
+                SetWindowSubclass,
+            },
         },
     },
     core::w,
 };
 
-use super::*;
 use super::theme::to_colorref;
+use super::*;
 
 const CLASS: *const u16 = w!("VoiceDrop.Settings");
 const ICON_RESOURCE: *const u16 = std::ptr::without_provenance(1);
@@ -337,16 +340,14 @@ pub(super) fn create(callback: Box<dyn Fn(Action)>) -> Result<SettingsWindow> {
             dwm_dark: Cell::new(true),
         });
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, addr_of!(*ui) as isize);
-        for (attribute, value) in [
-            (DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND),
-        ] {
-            DwmSetWindowAttribute(
-                hwnd,
-                attribute as u32,
-                addr_of!(value).cast(),
-                size_of::<i32>() as u32,
-            );
-        }
+        let attribute = DWMWA_WINDOW_CORNER_PREFERENCE;
+        let value = DWMWCP_ROUND;
+        DwmSetWindowAttribute(
+            hwnd,
+            attribute as u32,
+            addr_of!(value).cast(),
+            size_of::<i32>() as u32,
+        );
         ui.dpi(GetDpiForWindow(hwnd));
         ui.apply_theme_to_window();
         SetWindowPos(
@@ -436,8 +437,8 @@ impl Ui {
         let onboarding_open = self.form.borrow().onboarding.is_some();
         let context = editor_context(&self.form.borrow());
         let mut fields = layout.editor_fields;
-        for i in 0..6 {
-            fields[i] = fixed_field(i);
+        for (i, slot) in fields.iter_mut().enumerate().take(6) {
+            *slot = fixed_field(i);
         }
         fields[PALETTE_EDIT] = Some(FieldId::PaletteQuery);
 
@@ -481,10 +482,8 @@ impl Ui {
                             field_limit(field) as usize,
                             0,
                         );
-                    } else if !matches!(
-                        field,
-                        FieldId::Apps | FieldId::Folder | FieldId::Search
-                    ) && GetFocus() != edit
+                    } else if !matches!(field, FieldId::Apps | FieldId::Folder | FieldId::Search)
+                        && GetFocus() != edit
                     {
                         let value = {
                             let f = self.form.borrow();
@@ -622,7 +621,11 @@ impl Ui {
             pal,
         };
         let region = self.motion_bounds(view.layout).or_else(|| {
-            if f.palette.is_some() || f.onboarding.is_some() || f.queue.active > 0 || f.queue.failed > 0 {
+            if f.palette.is_some()
+                || f.onboarding.is_some()
+                || f.queue.active > 0
+                || f.queue.failed > 0
+            {
                 return None;
             }
             if f.page == Page::Record {
@@ -893,8 +896,6 @@ impl Ui {
                             && (ctrl || shift)
                         {
                             self.select_row(i, ctrl, shift);
-                        } else if matches!(control, Control::Edit(_) | Control::Field(_)) {
-                            self.click(control);
                         } else {
                             self.click(control);
                         }
@@ -926,7 +927,8 @@ unsafe extern "system" fn edit_proc(
             }
             if slot == PALETTE_EDIT {
                 match vk {
-                    VK_UP | VK_DOWN | VK_PRIOR | VK_NEXT | VK_HOME | VK_END | VK_TAB | VK_RETURN => {
+                    VK_UP | VK_DOWN | VK_PRIOR | VK_NEXT | VK_HOME | VK_END | VK_TAB
+                    | VK_RETURN => {
                         SendMessageW(owner as HWND, WM_PALETTE_KEY, wp, 0);
                         return 0;
                     }
@@ -1046,13 +1048,18 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                     let mut buf = vec![0u16; (len + 1) as usize];
                     let copied = DragQueryFileW(drop, i, buf.as_mut_ptr(), len + 1);
                     if copied > 0 {
-                        paths.push(PathBuf::from(String::from_utf16_lossy(&buf[..copied as usize])));
+                        paths.push(PathBuf::from(String::from_utf16_lossy(
+                            &buf[..copied as usize],
+                        )));
                     }
                 }
                 DragFinish(drop);
                 let (ok, bad) = crate::settings::actions_v2::filter_audio_paths(paths);
                 if !bad.is_empty() {
-                    ui.notice("仅支持 WAV / M4A / MP3 / OGG 音频，已忽略其它格式文件。", true);
+                    ui.notice(
+                        "仅支持 WAV / M4A / MP3 / OGG 音频，已忽略其它格式文件。",
+                        true,
+                    );
                 }
                 if !ok.is_empty() {
                     (ui.callback)(Action::ImportAudioFiles(ok));

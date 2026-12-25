@@ -468,7 +468,7 @@ impl Studio {
     ) -> usize {
         let secs = self.source_secs();
         if !(-65. ..=-20.).contains(&threshold_db)
-            || threshold_db.is_finite() == false
+            || !threshold_db.is_finite()
             || min_ms > 30_000
             || target_ms == 0
             || target_ms > 10_000
@@ -557,7 +557,9 @@ impl Studio {
         if self.play_original || self.doc.is_identity() {
             return self.cursor.clamp(0., 1.);
         }
-        let tl = self.doc.source_to_timeline(self.cursor as f64, self.source_secs()) as f32;
+        let tl = self
+            .doc
+            .source_to_timeline(self.cursor as f64, self.source_secs()) as f32;
         let span = (self.play_range.end - self.play_range.start).max(1e-4);
         ((tl - self.play_range.start) / span).clamp(0., 1.)
     }
@@ -951,8 +953,14 @@ impl Ui {
                 row.edit_doc = Some(studio.doc.clone());
                 row.markers = studio.doc.markers.clone();
             }
-            (self.callback)(Action::SetEditDoc(studio.id.clone(), Some(studio.doc.clone())));
-            (self.callback)(Action::SetMarkers(studio.id.clone(), studio.doc.markers.clone()));
+            (self.callback)(Action::SetEditDoc(
+                studio.id.clone(),
+                Some(studio.doc.clone()),
+            ));
+            (self.callback)(Action::SetMarkers(
+                studio.id.clone(),
+                studio.doc.markers.clone(),
+            ));
         }
         f.scroll = studio.scroll;
         f.preview = None;
@@ -1118,7 +1126,11 @@ impl Ui {
             return false;
         }
         let stopped = f.preview.is_none();
-        let marker_draft = f.texts.get(&FieldId::MarkerName).cloned().unwrap_or_default();
+        let marker_draft = f
+            .texts
+            .get(&FieldId::MarkerName)
+            .cloned()
+            .unwrap_or_default();
         let Some(s) = &mut f.studio else { return false };
         if s.editing.is_some() {
             drop(f);
@@ -1170,30 +1182,28 @@ impl Ui {
                 drop(f);
                 self.studio_play();
             }
-            VK_M if s.ready() => {
-                match s.add_marker(&marker_draft) {
-                    Ok(_) => {
-                        let (id, doc) = {
-                            let st = f.studio.as_ref().unwrap();
-                            (st.id.clone(), st.doc.clone())
-                        };
-                        f.texts.insert(FieldId::MarkerName, String::new());
-                        if let Some(row) = f.history.iter_mut().find(|r| r.id == id) {
-                            row.edit_doc = Some(doc.clone());
-                            row.markers = doc.markers.clone();
-                        }
-                        drop(f);
-                        (self.callback)(Action::SetEditDoc(id.clone(), Some(doc.clone())));
-                        (self.callback)(Action::SetMarkers(id, doc.markers.clone()));
-                        self.refresh_editor_hwnd_texts();
-                        self.invalidate();
+            VK_M if s.ready() => match s.add_marker(&marker_draft) {
+                Ok(_) => {
+                    let (id, doc) = {
+                        let st = f.studio.as_ref().unwrap();
+                        (st.id.clone(), st.doc.clone())
+                    };
+                    f.texts.insert(FieldId::MarkerName, String::new());
+                    if let Some(row) = f.history.iter_mut().find(|r| r.id == id) {
+                        row.edit_doc = Some(doc.clone());
+                        row.markers = doc.markers.clone();
                     }
-                    Err(e) => {
-                        drop(f);
-                        self.notice(&e.to_string(), true);
-                    }
+                    drop(f);
+                    (self.callback)(Action::SetEditDoc(id.clone(), Some(doc.clone())));
+                    (self.callback)(Action::SetMarkers(id, doc.markers.clone()));
+                    self.refresh_editor_hwnd_texts();
+                    self.invalidate();
                 }
-            }
+                Err(e) => {
+                    drop(f);
+                    self.notice(&e.to_string(), true);
+                }
+            },
             VK_OEM_4 | VK_OEM_COMMA | VK_OEM_6 | VK_OEM_PERIOD if s.ready() => {
                 let next_step = matches!(key, VK_OEM_6 | VK_OEM_PERIOD);
                 s.step_marker(next_step);

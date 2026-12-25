@@ -145,9 +145,13 @@ impl EditDoc {
         }
         self.markers
             .retain(|m| m.position.is_finite() && m.position >= 0.0);
+        self.markers.sort_by(|a, b| {
+            a.position
+                .partial_cmp(&b.position)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
         self.markers
-            .sort_by(|a, b| a.position.partial_cmp(&b.position).unwrap_or(std::cmp::Ordering::Equal));
-        self.markers.dedup_by(|a, b| (a.position - b.position).abs() < 0.01);
+            .dedup_by(|a, b| (a.position - b.position).abs() < 0.01);
     }
 
     pub fn base_seconds(&self, source_secs: f64) -> f64 {
@@ -201,7 +205,11 @@ impl EditDoc {
         for span in &self.spans {
             let len = span.base_len(source_secs);
             if pos <= len {
-                let ratio = if len > 0.0 { (pos / len).clamp(0.0, 1.0) } else { 0.0 };
+                let ratio = if len > 0.0 {
+                    (pos / len).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
                 return span.start + (span.end - span.start) * ratio;
             }
             pos -= len;
@@ -273,8 +281,10 @@ impl EditDoc {
                 let lo = a.max(cut_a);
                 let hi = b.min(cut_b);
                 if hi - lo > 1e-4 {
-                    let s0 = span.start + (span.end - span.start) * ((lo - a) / len).clamp(0.0, 1.0);
-                    let s1 = span.start + (span.end - span.start) * ((hi - a) / len).clamp(0.0, 1.0);
+                    let s0 =
+                        span.start + (span.end - span.start) * ((lo - a) / len).clamp(0.0, 1.0);
+                    let s1 =
+                        span.start + (span.end - span.start) * ((hi - a) / len).clamp(0.0, 1.0);
                     if (s1 - s0) * source_secs >= 0.02 {
                         out.push(Span {
                             start: s0,
@@ -287,13 +297,15 @@ impl EditDoc {
                 let left_end = b.min(cut_a);
                 let right_start = a.max(cut_b);
                 if left_end - a > 1e-4 {
-                    let s1 = span.start + (span.end - span.start) * ((left_end - a) / len).clamp(0.0, 1.0);
+                    let s1 = span.start
+                        + (span.end - span.start) * ((left_end - a) / len).clamp(0.0, 1.0);
                     if (s1 - span.start) * source_secs >= 0.02 {
                         out.push(span.sub_span(span.start, s1));
                     }
                 }
                 if b - right_start > 1e-4 {
-                    let s0 = span.start + (span.end - span.start) * ((right_start - a) / len).clamp(0.0, 1.0);
+                    let s0 = span.start
+                        + (span.end - span.start) * ((right_start - a) / len).clamp(0.0, 1.0);
                     if (span.end - s0) * source_secs >= 0.02 {
                         out.push(span.sub_span(s0, span.end));
                     }
@@ -370,11 +382,20 @@ impl EditDoc {
     pub fn sorted_markers(&self, source_secs: f64) -> Vec<Marker> {
         let mut list = self.markers.clone();
         list.retain(|m| m.position.is_finite() && m.position >= 0.0 && m.position <= source_secs);
-        list.sort_by(|a, b| a.position.partial_cmp(&b.position).unwrap_or(std::cmp::Ordering::Equal));
+        list.sort_by(|a, b| {
+            a.position
+                .partial_cmp(&b.position)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
         list
     }
 
-    pub fn apply_preset(&mut self, preset: &crate::config::ExportPreset, peaks: &[f32], source_secs: f64) {
+    pub fn apply_preset(
+        &mut self,
+        preset: &crate::config::ExportPreset,
+        peaks: &[f32],
+        source_secs: f64,
+    ) {
         self.gain_db = 0.0;
         self.boost = preset.boost;
         self.fade = preset.fade;
@@ -511,10 +532,18 @@ pub fn render_pcm(
     doc.normalize();
 
     let mut pcm: Vec<i16> = Vec::new();
-    let multi = doc.spans.len() > 1 || doc.spans.iter().any(|s| s.silence || (s.speed - 1.0).abs() > 1e-6);
+    let multi = doc.spans.len() > 1
+        || doc
+            .spans
+            .iter()
+            .any(|s| s.silence || (s.speed - 1.0).abs() > 1e-6);
     for span in &doc.spans {
-        let start = (span.start * total_frames as f64).round().clamp(0.0, total_frames as f64) as u64;
-        let end = (span.end * total_frames as f64).round().clamp(0.0, total_frames as f64) as u64;
+        let start = (span.start * total_frames as f64)
+            .round()
+            .clamp(0.0, total_frames as f64) as u64;
+        let end = (span.end * total_frames as f64)
+            .round()
+            .clamp(0.0, total_frames as f64) as u64;
         if start >= end {
             continue;
         }
@@ -632,10 +661,20 @@ pub fn export_doc(
             .is_some_and(|s| s.eq_ignore_ascii_case(format.extension())),
         "文件扩展名与导出格式不符。"
     );
-    ensure!(!destination.try_exists()?, "同名文件已存在，请换一个文件名。");
+    ensure!(
+        !destination.try_exists()?,
+        "同名文件已存在，请换一个文件名。"
+    );
     let pcm = render_selection_pcm(path, pending_wav, doc, selection, &cancelled)?;
     ensure!(!cancelled(), super::ExportCancelled);
-    persist_pcm(&pcm, destination, format, doc.bitrate_kbps, folder, &cancelled)
+    persist_pcm(
+        &pcm,
+        destination,
+        format,
+        doc.bitrate_kbps,
+        folder,
+        &cancelled,
+    )
 }
 
 fn persist_pcm(
@@ -671,7 +710,10 @@ pub fn merge_files(
     cancelled: impl Fn() -> bool,
 ) -> Result<()> {
     ensure!(sources.len() >= 2, "合并至少需要两条录音。");
-    ensure!(!destination.try_exists()?, "同名文件已存在，请换一个文件名。");
+    ensure!(
+        !destination.try_exists()?,
+        "同名文件已存在，请换一个文件名。"
+    );
     let folder = destination.parent().context("没有选择保存文件夹。")?;
     let mut pcm: Vec<i16> = Vec::new();
     for (index, (path, pending)) in sources.iter().enumerate() {
@@ -721,7 +763,10 @@ mod tests {
 
         let pcm = render_pcm(&path, false, &doc, &|| false)?;
         let secs = pcm.len() as f64 / RATE as f64;
-        assert!((secs - 8.0).abs() < 0.05, "渲染时长应为 8s 左右，实际 {secs}");
+        assert!(
+            (secs - 8.0).abs() < 0.05,
+            "渲染时长应为 8s 左右，实际 {secs}"
+        );
         // 原 4..6s 的 2200Hz 口误段已被挖除：输出 0..4s 仍是 220Hz（原 0..4s），4.2..5.5s 已接到 330Hz（原 6..7.3s）。
         let hz_at = |t0: f64, t1: f64| -> f64 {
             let from = (RATE as f64 * t0) as usize;
@@ -735,8 +780,14 @@ mod tests {
         };
         let hz_before = hz_at(3.0, 3.9);
         let hz_after = hz_at(4.2, 5.5);
-        assert!((hz_before - 220.0).abs() < 8.0, "删除前段应保持 220Hz，实际 {hz_before:.1}Hz");
-        assert!((hz_after - 330.0).abs() < 12.0, "删除后段应接到 330Hz，实际 {hz_after:.1}Hz");
+        assert!(
+            (hz_before - 220.0).abs() < 8.0,
+            "删除前段应保持 220Hz，实际 {hz_before:.1}Hz"
+        );
+        assert!(
+            (hz_after - 330.0).abs() < 12.0,
+            "删除后段应接到 330Hz，实际 {hz_after:.1}Hz"
+        );
         Ok(())
     }
 
@@ -812,7 +863,15 @@ mod tests {
         let full_len = render_pcm(&src, false, &doc, &|| false)?.len();
         let selection = Some(0.25f32..0.75f32);
         let out = dir.path().join("out.wav");
-        export_doc(&src, false, &out, AudioFormat::Wav, &doc, selection.clone(), || false)?;
+        export_doc(
+            &src,
+            false,
+            &out,
+            AudioFormat::Wav,
+            &doc,
+            selection.clone(),
+            || false,
+        )?;
         let meta = std::fs::metadata(&out)?;
         let expected_samples = {
             let start = (0.25f64 * full_len as f64).round() as usize;
@@ -820,7 +879,12 @@ mod tests {
             end - start
         };
         assert_eq!(meta.len(), 44 + (expected_samples as u64) * 2);
-        assert!(export_doc(&src, false, &out, AudioFormat::Wav, &doc, selection, || false).is_err());
+        assert!(
+            export_doc(&src, false, &out, AudioFormat::Wav, &doc, selection, || {
+                false
+            })
+            .is_err()
+        );
         Ok(())
     }
 

@@ -130,8 +130,7 @@ impl Watch {
     }
 
     pub fn current(&self) -> bool {
-        self.target.current()
-            && self.state.lock().is_ok_and(|state| *state != State::Lost)
+        self.target.current() && self.state.lock().is_ok_and(|state| *state != State::Lost)
     }
 
     pub fn end_capture(&self) -> bool {

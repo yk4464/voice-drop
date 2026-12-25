@@ -1,6 +1,4 @@
-use windows_sys::Win32::System::Registry::{
-    HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW,
-};
+use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 
 use crate::config::{AccentColor, ThemeMode};
 

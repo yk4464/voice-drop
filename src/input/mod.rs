@@ -88,7 +88,12 @@ fn process(event: Event) -> bool {
             return false;
         };
         let foreground = || unsafe { GetForegroundWindow() as isize };
-        let Handler { state, multi, applies, .. } = &mut *handler;
+        let Handler {
+            state,
+            multi,
+            applies,
+            ..
+        } = &mut *handler;
         let Decision(suppress_main, signal_main) =
             state.handle(event, foreground, applies.as_ref());
         multi.binding = state.binding_active();
@@ -224,9 +229,7 @@ impl Listener {
             }
         }
         let mut handler = self.handler.borrow_mut();
-        handler
-            .multi
-            .configure(bindings, hold, main);
+        handler.multi.configure(bindings, hold, main);
         if !handler.state.needs_mouse() && !handler.multi.needs_mouse() {
             self.mouse = None;
         }

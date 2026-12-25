@@ -8,12 +8,12 @@ pub(super) fn filter_audio_paths(paths: Vec<PathBuf>) -> (Vec<PathBuf>, Vec<Path
     let mut ok = Vec::new();
     let mut bad = Vec::new();
     for p in paths {
-        let valid = p
-            .extension()
-            .and_then(|s| s.to_str())
-            .is_some_and(|ext| {
-                matches!(ext.to_ascii_lowercase().as_str(), "wav" | "m4a" | "mp3" | "ogg")
-            });
+        let valid = p.extension().and_then(|s| s.to_str()).is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "wav" | "m4a" | "mp3" | "ogg"
+            )
+        });
         if valid { ok.push(p) } else { bad.push(p) }
     }
     (ok, bad)
@@ -47,14 +47,23 @@ pub(super) fn field_default_text(f: &Form, field: FieldId) -> String {
                 (RuleName, Some(p)) => p.name.clone(),
                 (RulePattern, Some(p)) => p.pattern.clone(),
                 (RuleMaxSecs, Some(p)) => p.max_seconds.to_string(),
-                (RuleMaxMb, Some(p)) => format!("{:.2}", p.max_bytes as f64 / 1_048_576.).trim_end_matches('0').trim_end_matches('.').to_string(),
+                (RuleMaxMb, Some(p)) => format!("{:.2}", p.max_bytes as f64 / 1_048_576.)
+                    .trim_end_matches('0')
+                    .trim_end_matches('.')
+                    .to_string(),
                 _ => String::new(),
             }
         }
         NamingTemplate => f.settings.library_prefs.naming_template.clone(),
         SimTarget => String::new(),
-        GainDb => f.studio.as_ref().map_or("0.0".into(), |s| format!("{:.1}", s.doc.gain_db)),
-        Speed => f.studio.as_ref().map_or("1.00".into(), |s| format!("{:.2}", s.doc.speed)),
+        GainDb => f
+            .studio
+            .as_ref()
+            .map_or("0.0".into(), |s| format!("{:.1}", s.doc.gain_db)),
+        Speed => f
+            .studio
+            .as_ref()
+            .map_or("1.00".into(), |s| format!("{:.2}", s.doc.speed)),
         SilenceDb => "-45".into(),
         SilenceMinMs => "800".into(),
         SilenceTargetMs => "250".into(),
@@ -82,7 +91,9 @@ pub(super) fn selected_rule_index(f: &Form) -> Option<usize> {
     {
         return Some(i);
     }
-    f.selected_rule.filter(|&i| i < f.settings.profiles.len()).or(Some(0))
+    f.selected_rule
+        .filter(|&i| i < f.settings.profiles.len())
+        .or(Some(0))
 }
 
 pub(super) fn selected_preset(f: &Form) -> Option<&ExportPreset> {
@@ -95,7 +106,7 @@ pub(super) fn selected_preset(f: &Form) -> Option<&ExportPreset> {
     {
         return Some(p);
     }
-    list.get(0)
+    list.first()
 }
 
 fn selected_preset_index(f: &Form) -> Option<usize> {
@@ -104,13 +115,16 @@ fn selected_preset_index(f: &Form) -> Option<usize> {
 }
 
 pub(super) fn load_rule_texts(f: &mut Form) {
-    let Some(i) = selected_rule_index(f) else { return };
+    let Some(i) = selected_rule_index(f) else {
+        return;
+    };
     let p = &f.settings.profiles[i];
     f.selected_rule_id = Some(p.id.clone());
     f.selected_rule = Some(i);
     f.texts.insert(FieldId::RuleName, p.name.clone());
     f.texts.insert(FieldId::RulePattern, p.pattern.clone());
-    f.texts.insert(FieldId::RuleMaxSecs, p.max_seconds.to_string());
+    f.texts
+        .insert(FieldId::RuleMaxSecs, p.max_seconds.to_string());
     f.texts.insert(
         FieldId::RuleMaxMb,
         format!("{:.2}", p.max_bytes as f64 / 1_048_576.)
@@ -129,10 +143,14 @@ pub(super) fn load_preset_texts(f: &mut Form) {
     f.selected_preset_id = Some(p.id.clone());
     f.selected_preset = Some(i);
     f.texts.insert(FieldId::PresetName, p.name.clone());
-    f.texts.insert(FieldId::PresetDb, format!("{:.0}", p.silence_threshold_db));
-    f.texts.insert(FieldId::PresetMinMs, p.silence_min_ms.to_string());
-    f.texts.insert(FieldId::PresetTargetMs, p.silence_target_ms.to_string());
-    f.texts.insert(FieldId::PresetSpeed, format!("{:.2}", p.speed));
+    f.texts
+        .insert(FieldId::PresetDb, format!("{:.0}", p.silence_threshold_db));
+    f.texts
+        .insert(FieldId::PresetMinMs, p.silence_min_ms.to_string());
+    f.texts
+        .insert(FieldId::PresetTargetMs, p.silence_target_ms.to_string());
+    f.texts
+        .insert(FieldId::PresetSpeed, format!("{:.2}", p.speed));
 }
 
 pub(super) fn load_row_meta_texts(f: &mut Form, id: &str) {
@@ -163,7 +181,9 @@ impl Ui {
         if self.suppress_change.get() {
             return;
         }
-        let Some(&hwnd) = self.editors.get(slot) else { return };
+        let Some(&hwnd) = self.editors.get(slot) else {
+            return;
+        };
         let field = self
             .layout()
             .editor_fields
@@ -219,8 +239,13 @@ impl Ui {
                     .is_some_and(|field| {
                         !matches!(
                             field,
-                            FieldId::Apps | FieldId::Folder | FieldId::Search | FieldId::Title
-                                | FieldId::Start | FieldId::End | FieldId::PaletteQuery
+                            FieldId::Apps
+                                | FieldId::Folder
+                                | FieldId::Search
+                                | FieldId::Title
+                                | FieldId::Start
+                                | FieldId::End
+                                | FieldId::PaletteQuery
                         )
                     })
                 && self.active_field.get() == self.bound_fields.borrow()[slot]
@@ -244,7 +269,9 @@ impl Ui {
     pub fn refresh_editor_hwnd_texts(&self) {
         let f = self.form.borrow();
         for slot in 0..EDITORS {
-            let Some(hwnd) = self.editors.get(slot).copied() else { continue };
+            let Some(hwnd) = self.editors.get(slot).copied() else {
+                continue;
+            };
             let field = self.layout().editor_fields.get(slot).copied().flatten();
             let Some(field) = field else { continue };
             let value = field_default_text(&f, field);
@@ -268,9 +295,7 @@ impl Ui {
             lay.editor_fields
                 .iter()
                 .position(|&f| f == Some(field))
-                .unwrap_or_else(|| {
-                    editor_slot(field, editor_context(&self.form.borrow()))
-                })
+                .unwrap_or_else(|| editor_slot(field, editor_context(&self.form.borrow())))
         };
         if slot < self.editors.len() {
             self.focus_editor(slot);
@@ -280,11 +305,15 @@ impl Ui {
 
     pub fn commit_field(&self, field: FieldId) -> bool {
         use FieldId::*;
-        if let Some(slot) = self.layout().editor_fields.iter().position(|&f| f == Some(field)) {
-            if let Some(field_id) = self.layout().editor_fields[slot] {
-                let text = native::text(self.editors[slot]);
-                self.form.borrow_mut().texts.insert(field_id, text);
-            }
+        if let Some(slot) = self
+            .layout()
+            .editor_fields
+            .iter()
+            .position(|&f| f == Some(field))
+            && let Some(field_id) = self.layout().editor_fields[slot]
+        {
+            let text = native::text(self.editors[slot]);
+            self.form.borrow_mut().texts.insert(field_id, text);
         }
         match field {
             Apps | Folder | Search | Title | Start | End => true,
@@ -296,8 +325,11 @@ impl Ui {
                 next.library_prefs.naming_template = value.trim().to_string();
                 match next.library_prefs.validate() {
                     Ok(()) => {
-                        self.form.borrow_mut().settings.library_prefs.naming_template =
-                            next.library_prefs.naming_template;
+                        self.form
+                            .borrow_mut()
+                            .settings
+                            .library_prefs
+                            .naming_template = next.library_prefs.naming_template;
                         self.notice("命名模板已应用，点击「保存设置」持久化。", false);
                         true
                     }
@@ -438,7 +470,8 @@ impl Ui {
         form.texts.insert(FieldId::GateDb, format!("{gate:.0}"));
         form.texts.insert(FieldId::MaxSecs, max_s.to_string());
         form.texts.insert(FieldId::SegmentSecs, seg_s.to_string());
-        form.texts.insert(FieldId::SilenceWarnSecs, warn_s.to_string());
+        form.texts
+            .insert(FieldId::SilenceWarnSecs, warn_s.to_string());
         drop(form);
         self.refresh_editor_hwnd_texts();
         self.notice("音频与时长参数已应用，点击「保存设置」持久化。", false);
@@ -460,7 +493,11 @@ impl Ui {
         }
         drop(f);
         self.notice(
-            &format!("{} 已设为 {}，点击「保存设置」生效。", slot.name(), key.display_name()),
+            &format!(
+                "{} 已设为 {}，点击「保存设置」生效。",
+                slot.name(),
+                key.display_name()
+            ),
             false,
         );
         self.update();
@@ -478,7 +515,10 @@ impl Ui {
             slot.set(&mut settings.hotkeys, &mut settings.hotkey, None);
         }
         drop(f);
-        self.notice(&format!("已清除「{}」快捷键，保存后生效。", slot.name()), false);
+        self.notice(
+            &format!("已清除「{}」快捷键，保存后生效。", slot.name()),
+            false,
+        );
         self.update();
     }
 
@@ -521,7 +561,10 @@ impl Ui {
         let id = format!("rule-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
         let mut profile = AppProfile {
             id: id.clone(),
-            name: format!("自定义应用规则 {}", self.form.borrow().settings.profiles.len() + 1),
+            name: format!(
+                "自定义应用规则 {}",
+                self.form.borrow().settings.profiles.len() + 1
+            ),
             pattern: "app.exe".into(),
             ..AppProfile::default()
         };
@@ -533,12 +576,17 @@ impl Ui {
         drop(f);
         self.refresh_editor_hwnd_texts();
         self.update();
-        self.notice("已新增规则草稿，编辑匹配内容与投递方式后点击「应用规则」。", false);
+        self.notice(
+            "已新增规则草稿，编辑匹配内容与投递方式后点击「应用规则」。",
+            false,
+        );
     }
 
     pub fn add_builtin_rule_at(&self, builtin_idx: usize) {
         let builtins = crate::delivery::profiles::builtin_profiles();
-        let Some(b) = builtins.get(builtin_idx).cloned() else { return };
+        let Some(b) = builtins.get(builtin_idx).cloned() else {
+            return;
+        };
         let mut f = self.form.borrow_mut();
         let mut id = b.id.clone();
         let mut n = 2;
@@ -555,7 +603,10 @@ impl Ui {
         drop(f);
         self.refresh_editor_hwnd_texts();
         self.update();
-        self.notice("已添加内置规则模板，点击「应用规则并保存」或底部「保存设置」生效。", false);
+        self.notice(
+            "已添加内置规则模板，点击「应用规则并保存」或底部「保存设置」生效。",
+            false,
+        );
     }
 
     pub fn apply_rule(&self, save_now: bool) -> bool {
@@ -566,8 +617,12 @@ impl Ui {
             return false;
         };
         let mut candidate = form.settings.profiles[idx].clone();
-        candidate.name = field_default_text(&form, FieldId::RuleName).trim().to_string();
-        candidate.pattern = field_default_text(&form, FieldId::RulePattern).trim().to_string();
+        candidate.name = field_default_text(&form, FieldId::RuleName)
+            .trim()
+            .to_string();
+        candidate.pattern = field_default_text(&form, FieldId::RulePattern)
+            .trim()
+            .to_string();
         let secs_text = field_default_text(&form, FieldId::RuleMaxSecs);
         let mb_text = field_default_text(&form, FieldId::RuleMaxMb);
         let secs = secs_text.trim().parse::<u32>();
@@ -609,7 +664,10 @@ impl Ui {
             (self.callback)(Action::Save(next_settings, false));
             self.notice("投递规则已保存并生效。", false);
         } else {
-            self.notice("规则已应用到列表，点击底部「保存设置」写入配置文件。", false);
+            self.notice(
+                "规则已应用到列表，点击底部「保存设置」写入配置文件。",
+                false,
+            );
         }
         self.update();
         true
@@ -829,10 +887,7 @@ impl Ui {
                 None => options.first().cloned(),
                 Some(cur) => {
                     let pos = options.iter().position(|a| a == cur);
-                    match pos.and_then(|i| options.get(i + 1)) {
-                        Some(n) => Some(n.clone()),
-                        None => None,
-                    }
+                    pos.and_then(|i| options.get(i + 1)).cloned()
                 }
             };
             f.library_query.target_app = next;
@@ -883,7 +938,11 @@ impl Ui {
             }
             let id = f.history[f.list.rows[slot]].id.clone();
             if shift && let Some(anchor) = f.selection_anchor {
-                let (lo, hi) = if anchor <= slot { (anchor, slot) } else { (slot, anchor) };
+                let (lo, hi) = if anchor <= slot {
+                    (anchor, slot)
+                } else {
+                    (slot, anchor)
+                };
                 if !ctrl {
                     f.selected_ids.clear();
                 }
@@ -980,7 +1039,9 @@ impl Ui {
             .cloned();
         let format = f.batch_format;
         drop(f);
-        (self.callback)(Action::Choose(Picker::BatchExportFolder(ids, format, preset_id)));
+        (self.callback)(Action::Choose(Picker::BatchExportFolder(
+            ids, format, preset_id,
+        )));
     }
 
     pub fn batch_merge(&self) -> bool {
@@ -1038,7 +1099,10 @@ impl Ui {
             self.notice("请先勾选要彻底删除的录音。", true);
             return false;
         }
-        if !self.confirm_twice("purge_batch", "彻底删除不可恢复！请再次点击「确认彻底删除」。") {
+        if !self.confirm_twice(
+            "purge_batch",
+            "彻底删除不可恢复！请再次点击「确认彻底删除」。",
+        ) {
             return false;
         }
         (self.callback)(Action::PurgeBatch(ids));
@@ -1047,12 +1111,20 @@ impl Ui {
     }
 
     pub fn empty_trash(&self) -> bool {
-        let has = self.form.borrow().history.iter().any(|r| r.deleted_at.is_some());
+        let has = self
+            .form
+            .borrow()
+            .history
+            .iter()
+            .any(|r| r.deleted_at.is_some());
         if !has {
             self.notice("回收站当前为空。", false);
             return false;
         }
-        if !self.confirm_twice("empty_trash", "清空回收站将永久删除全部已删除录音，再次点击确认执行。") {
+        if !self.confirm_twice(
+            "empty_trash",
+            "清空回收站将永久删除全部已删除录音，再次点击确认执行。",
+        ) {
             return false;
         }
         (self.callback)(Action::EmptyTrash);
@@ -1062,10 +1134,13 @@ impl Ui {
 
     pub fn save_row_tags(&self) -> bool {
         let f = self.form.borrow();
-        let id = f
-            .meta_edit_id
-            .clone()
-            .or_else(|| f.list.rows.first().and_then(|&i| f.history.get(i)).map(|r| r.id.clone()));
+        let id = f.meta_edit_id.clone().or_else(|| {
+            f.list
+                .rows
+                .first()
+                .and_then(|&i| f.history.get(i))
+                .map(|r| r.id.clone())
+        });
         let text = field_default_text(&f, FieldId::RowTags);
         drop(f);
         let Some(id) = id else {
@@ -1079,7 +1154,13 @@ impl Ui {
                 return false;
             }
         };
-        if let Some(row) = self.form.borrow_mut().history.iter_mut().find(|r| r.id == id) {
+        if let Some(row) = self
+            .form
+            .borrow_mut()
+            .history
+            .iter_mut()
+            .find(|r| r.id == id)
+        {
             row.tags = tags.clone();
         }
         (self.callback)(Action::SetTags(id, tags));
@@ -1089,10 +1170,13 @@ impl Ui {
 
     pub fn save_row_note(&self) -> bool {
         let f = self.form.borrow();
-        let id = f
-            .meta_edit_id
-            .clone()
-            .or_else(|| f.list.rows.first().and_then(|&i| f.history.get(i)).map(|r| r.id.clone()));
+        let id = f.meta_edit_id.clone().or_else(|| {
+            f.list
+                .rows
+                .first()
+                .and_then(|&i| f.history.get(i))
+                .map(|r| r.id.clone())
+        });
         let text = field_default_text(&f, FieldId::RowNote);
         drop(f);
         let Some(id) = id else {
@@ -1103,7 +1187,13 @@ impl Ui {
             self.notice("备注最长 2000 字且不能包含特殊控制符。", true);
             return false;
         }
-        if let Some(row) = self.form.borrow_mut().history.iter_mut().find(|r| r.id == id) {
+        if let Some(row) = self
+            .form
+            .borrow_mut()
+            .history
+            .iter_mut()
+            .find(|r| r.id == id)
+        {
             row.note = text.clone();
         }
         (self.callback)(Action::SetNote(id, text));
@@ -1170,7 +1260,11 @@ impl Ui {
             _ => return,
         };
         let mut f = self.form.borrow_mut();
-        let Some(s) = f.studio.as_mut().filter(|s| s.ready() && s.editing.is_none()) else {
+        let Some(s) = f
+            .studio
+            .as_mut()
+            .filter(|s| s.ready() && s.editing.is_none())
+        else {
             drop(f);
             self.notice("请先打开录音并等待波形加载完成。", true);
             return;
@@ -1246,7 +1340,8 @@ impl Ui {
         f.texts.insert(FieldId::Speed, format!("{speed:.2}"));
         f.texts.insert(FieldId::SilenceDb, format!("{db:.0}"));
         f.texts.insert(FieldId::SilenceMinMs, min_ms.to_string());
-        f.texts.insert(FieldId::SilenceTargetMs, target_ms.to_string());
+        f.texts
+            .insert(FieldId::SilenceTargetMs, target_ms.to_string());
         if let Some(row) = f.history.iter_mut().find(|r| r.id == id) {
             row.edit_doc = Some(doc.clone());
             row.markers = doc.markers.clone();
@@ -1255,7 +1350,10 @@ impl Ui {
         (self.callback)(Action::SetEditDoc(id.clone(), Some(doc.clone())));
         (self.callback)(Action::SetMarkers(id, doc.markers.clone()));
         self.refresh_editor_hwnd_texts();
-        self.notice("剪辑参数已应用（Ctrl+Z 可撤销），并同步保存剪辑方案。", false);
+        self.notice(
+            "剪辑参数已应用（Ctrl+Z 可撤销），并同步保存剪辑方案。",
+            false,
+        );
         self.update();
         true
     }
@@ -1280,11 +1378,17 @@ impl Ui {
             let (id, doc) = (s.id.clone(), s.doc.clone());
             drop(f);
             self.persist_studio_doc(&id, &doc, true);
-            self.notice(&format!("已压缩 {count} 处中间停顿（琥珀色区间，可一键还原）。"), false);
+            self.notice(
+                &format!("已压缩 {count} 处中间停顿（琥珀色区间，可一键还原）。"),
+                false,
+            );
             self.update();
         } else {
             drop(f);
-            self.notice("未发现符合阈值与时长的中间停顿，或参数超出允许范围。", false);
+            self.notice(
+                "未发现符合阈值与时长的中间停顿，或参数超出允许范围。",
+                false,
+            );
         }
     }
 
@@ -1372,7 +1476,10 @@ impl Ui {
                 let id = s.id.clone();
                 drop(f);
                 if ranges.len() < 2 {
-                    self.notice("请先在非边界位置添加至少 1 个间隔 ≥0.05 秒的标记再拆分。", true);
+                    self.notice(
+                        "请先在非边界位置添加至少 1 个间隔 ≥0.05 秒的标记再拆分。",
+                        true,
+                    );
                     return;
                 }
                 (self.callback)(Action::SplitByMarkers(id, ranges));
@@ -1409,10 +1516,10 @@ impl Ui {
         let mut pair = None;
         if let Some(s) = f.studio.as_mut() {
             let list = s.sorted_markers();
-            if let Some(m) = list.get(index).cloned() {
-                if s.delete_marker(&m.id) {
-                    pair = Some((s.id.clone(), s.doc.clone()));
-                }
+            if let Some(m) = list.get(index).cloned()
+                && s.delete_marker(&m.id)
+            {
+                pair = Some((s.id.clone(), s.doc.clone()));
             }
         }
         drop(f);
@@ -1459,9 +1566,16 @@ impl Ui {
         let speed_txt = format!("{:.2}", s.doc.speed);
         f.texts.insert(FieldId::GainDb, gain_txt);
         f.texts.insert(FieldId::Speed, speed_txt);
-        f.texts.insert(FieldId::SilenceDb, format!("{:.0}", preset.silence_threshold_db));
-        f.texts.insert(FieldId::SilenceMinMs, preset.silence_min_ms.to_string());
-        f.texts.insert(FieldId::SilenceTargetMs, preset.silence_target_ms.to_string());
+        f.texts.insert(
+            FieldId::SilenceDb,
+            format!("{:.0}", preset.silence_threshold_db),
+        );
+        f.texts
+            .insert(FieldId::SilenceMinMs, preset.silence_min_ms.to_string());
+        f.texts.insert(
+            FieldId::SilenceTargetMs,
+            preset.silence_target_ms.to_string(),
+        );
         drop(f);
         self.persist_studio_doc(&id, &doc, true);
         self.refresh_editor_hwnd_texts();
@@ -1564,7 +1678,9 @@ impl Ui {
         }
         {
             let mut f = self.form.borrow_mut();
-            let Some(p) = &mut f.palette else { return false };
+            let Some(p) = &mut f.palette else {
+                return false;
+            };
             match vk {
                 VK_UP => p.move_up(),
                 VK_DOWN => p.move_down(),
@@ -1668,12 +1784,16 @@ impl Ui {
         }
         let mut f = self.form.borrow_mut();
         let hotkey = f.settings.hotkey;
-        let Some(onb) = f.onboarding.as_mut() else { return };
+        let Some(onb) = f.onboarding.as_mut() else {
+            return;
+        };
         onb.step = step.min(2);
         if onb.step == 1 && !onb.checked_hotkey {
             onb.conflict_note = match hotkey.check_conflict() {
                 Ok(()) => "系统热键占用检查通过，请直接按下当前热键测试。".to_string(),
-                Err(e) => format!("热键占用提示：{e:#} 如被其它软件占用，可换键或点击「跳过测试」。"),
+                Err(e) => {
+                    format!("热键占用提示：{e:#} 如被其它软件占用，可换键或点击「跳过测试」。")
+                }
             };
             onb.checked_hotkey = true;
         }

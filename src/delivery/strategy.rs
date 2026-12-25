@@ -4,11 +4,11 @@
 //!   才进入确认发送流程；发送优先 UIA 按钮 Invoke，其次仅在输入框无其它文字时按回车。
 //! - 任何失败、焦点变化、超时或锁屏中断都保留音频文件，并在剪贴板序号未被用户改动时恢复或保留文件。
 
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
-use std::path::Path;
 
 use anyhow::{Context, Result};
 use windows::Win32::Foundation::HWND;
@@ -93,9 +93,17 @@ pub fn execute(
             super::deliver(file, session, auto_send, interrupted, expected)
         }
         DeliveryRoute::CopyOnly => copy_only(file, interrupted, expected, "文件已复制"),
-        DeliveryRoute::ClipboardPaste { auto_send } | DeliveryRoute::UiAttachGeneric { auto_send } => {
+        DeliveryRoute::ClipboardPaste { auto_send }
+        | DeliveryRoute::UiAttachGeneric { auto_send } => {
             let prefer_editor = matches!(route, DeliveryRoute::UiAttachGeneric { .. });
-            paste_route(file, session, interrupted, expected, auto_send, prefer_editor)
+            paste_route(
+                file,
+                session,
+                interrupted,
+                expected,
+                auto_send,
+                prefer_editor,
+            )
         }
         DeliveryRoute::DragDrop { auto_send } => {
             drag_route(file, session, interrupted, expected, auto_send)
@@ -121,7 +129,11 @@ pub fn copy_only(
     }
 }
 
-fn window_editor(ui: &IUIAutomation2, target_pid: u32, hwnd: isize) -> Option<IUIAutomationElement> {
+fn window_editor(
+    ui: &IUIAutomation2,
+    target_pid: u32,
+    hwnd: isize,
+) -> Option<IUIAutomationElement> {
     unsafe {
         let root = ui
             .ElementFromHandle(windows::Win32::Foundation::HWND(hwnd as *mut _))
@@ -129,12 +141,19 @@ fn window_editor(ui: &IUIAutomation2, target_pid: u32, hwnd: isize) -> Option<IU
         let cond = ui
             .CreatePropertyCondition(UIA_ControlTypePropertyId, &UIA_EditControlTypeId.0.into())
             .ok()?;
-        let found = root.FindAll(windows::Win32::UI::Accessibility::TreeScope_Descendants, &cond).ok();
+        let found = root
+            .FindAll(
+                windows::Win32::UI::Accessibility::TreeScope_Descendants,
+                &cond,
+            )
+            .ok();
         let mut best: Option<IUIAutomationElement> = None;
         if let Some(array) = found {
             let len = array.Length().ok().unwrap_or(0).min(40);
             for i in 0..len {
-                let Ok(el) = array.GetElement(i) else { continue };
+                let Ok(el) = array.GetElement(i) else {
+                    continue;
+                };
                 if editor_usable(&el, target_pid) {
                     best = Some(el);
                     break;
@@ -206,7 +225,9 @@ unsafe fn tree_contains(ui: &IUIAutomation2, hwnd: isize, needle: &str) -> bool 
         let count = items.Length().unwrap_or(0).min(400);
         let lower = needle.to_lowercase();
         for i in 0..count {
-            let Ok(el) = items.GetElement(i) else { continue };
+            let Ok(el) = items.GetElement(i) else {
+                continue;
+            };
             if let Ok(name) = el.CurrentName()
                 && name.to_string().to_lowercase().contains(&lower)
             {
@@ -222,7 +243,11 @@ unsafe fn tree_contains(ui: &IUIAutomation2, hwnd: isize, needle: &str) -> bool 
     false
 }
 
-unsafe fn find_send_button(ui: &IUIAutomation2, hwnd: isize, pid: u32) -> Option<IUIAutomationElement> {
+unsafe fn find_send_button(
+    ui: &IUIAutomation2,
+    hwnd: isize,
+    pid: u32,
+) -> Option<IUIAutomationElement> {
     unsafe {
         let root = ui.ElementFromHandle(HWND(hwnd as *mut _)).ok()?;
         let cond = ui.CreateTrueCondition().ok()?;
@@ -248,7 +273,11 @@ unsafe fn find_send_button(ui: &IUIAutomation2, hwnd: isize, pid: u32) -> Option
                 name,
                 "发送" | "发送消息" | "发送语音" | "Send" | "Send message" | "Send now"
             ) || (name.starts_with("发送") && name.chars().count() <= 8);
-            if is_send && el.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId).is_ok() {
+            if is_send
+                && el
+                    .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
+                    .is_ok()
+            {
                 return Some(el);
             }
         }
@@ -277,14 +306,24 @@ fn paste_route(
     prefer_editor: bool,
 ) -> Result<DeliveryResult> {
     let Some(session) = session else {
-        return copy_only(file, interrupted, expected, "未识别目标窗口，已复制文件到剪贴板");
+        return copy_only(
+            file,
+            interrupted,
+            expected,
+            "未识别目标窗口，已复制文件到剪贴板",
+        );
     };
     let hwnd = session.target().hwnd();
     let pid = session.target().pid();
     let safe = || !interrupted.load(Ordering::Acquire) && session.watch.current();
 
     if !safe() {
-        return copy_only(file, interrupted, expected, "目标窗口焦点已变化，已复制文件到剪贴板");
+        return copy_only(
+            file,
+            interrupted,
+            expected,
+            "目标窗口焦点已变化，已复制文件到剪贴板",
+        );
     }
     // 先等待用户松开录音热键，避免组合键残留污染 Ctrl+V。
     let mut waited = 0;
@@ -293,10 +332,20 @@ fn paste_route(
         waited += 40;
     }
     if !safe() {
-        return copy_only(file, interrupted, expected, "焦点已变化，已复制文件到剪贴板");
+        return copy_only(
+            file,
+            interrupted,
+            expected,
+            "焦点已变化，已复制文件到剪贴板",
+        );
     }
     if !keys_ready() {
-        return copy_only(file, interrupted, expected, "按键未松开，已复制文件到剪贴板");
+        return copy_only(
+            file,
+            interrupted,
+            expected,
+            "按键未松开，已复制文件到剪贴板",
+        );
     }
 
     let mta = Mta::init()?;
@@ -314,26 +363,42 @@ fn paste_route(
     let editor = window_editor(&ui, pid, hwnd);
     if prefer_editor && editor.is_none() {
         // 规则要求 UI 附件注入但找不到编辑框 → 安全回退剪贴板。
-        return copy_only(file, interrupted, expected, "未找到目标输入框，已复制文件到剪贴板");
+        return copy_only(
+            file,
+            interrupted,
+            expected,
+            "未找到目标输入框，已复制文件到剪贴板",
+        );
     }
 
     let mut clip = match clipboard::Clipboard::copy(file, expected, true, interrupted)? {
         clipboard::CopyResult::Written(c) => c,
-        clipboard::CopyResult::Skipped(reason) => return Ok(outcome(DeliveryStatus::Failed, reason)),
+        clipboard::CopyResult::Skipped(reason) => {
+            return Ok(outcome(DeliveryStatus::Failed, reason));
+        }
     };
 
     if !safe() || (unsafe { GetForegroundWindow() } as isize) != hwnd {
         if clip.restore()? {
-            return Ok(outcome(DeliveryStatus::Failed, "焦点已变化，已保留原剪贴板与录音"));
+            return Ok(outcome(
+                DeliveryStatus::Failed,
+                "焦点已变化，已保留原剪贴板与录音",
+            ));
         }
         return Ok(outcome(DeliveryStatus::Failed, "焦点已变化，录音已保留"));
     }
 
     if !paste(&clip, safe) {
         if clip.restore()? {
-            return Ok(outcome(DeliveryStatus::Failed, "未能发送粘贴按键，已恢复原剪贴板，录音已保留"));
+            return Ok(outcome(
+                DeliveryStatus::Failed,
+                "未能发送粘贴按键，已恢复原剪贴板，录音已保留",
+            ));
         }
-        return Ok(outcome(DeliveryStatus::Unconfirmed, "粘贴状态不明，录音已保留"));
+        return Ok(outcome(
+            DeliveryStatus::Unconfirmed,
+            "粘贴状态不明，录音已保留",
+        ));
     }
 
     // 粘贴后轮询确认附件文件名出现在目标窗口（使用全局唯一的文件名/无扩展名 ID 匹配）。
@@ -342,9 +407,15 @@ fn paste_route(
     while Instant::now() < deadline {
         if !safe() {
             if clip.current() && clip.restore()? {
-                return Ok(outcome(DeliveryStatus::Unconfirmed, "焦点已变化，已恢复原剪贴板与录音"));
+                return Ok(outcome(
+                    DeliveryStatus::Unconfirmed,
+                    "焦点已变化，已恢复原剪贴板与录音",
+                ));
             }
-            return Ok(outcome(DeliveryStatus::Unconfirmed, "焦点已变化，文件可能已粘贴，请检查目标窗口"));
+            return Ok(outcome(
+                DeliveryStatus::Unconfirmed,
+                "焦点已变化，文件可能已粘贴，请检查目标窗口",
+            ));
         }
         sleep(Duration::from_millis(120));
         if unsafe { tree_contains(&ui, hwnd, &name) }
@@ -374,7 +445,9 @@ fn paste_route(
     let mut sent = false;
     if let Some(btn) = unsafe { find_send_button(&ui, hwnd, pid) } {
         unsafe {
-            if let Ok(invoke) = btn.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId) {
+            if let Ok(invoke) =
+                btn.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
+            {
                 sent = invoke.Invoke().is_ok();
             }
         }
@@ -423,7 +496,10 @@ fn paste_route(
     let mut res = if submitted {
         outcome(DeliveryStatus::Submitted, "已发送")
     } else {
-        outcome(DeliveryStatus::SubmitRequested, "已请求发送，提交状态请确认")
+        outcome(
+            DeliveryStatus::SubmitRequested,
+            "已请求发送，提交状态请确认",
+        )
     };
     res.clipboard_restored = restored;
     if !res.clipboard_restored {
@@ -446,10 +522,20 @@ fn drag_route(
     auto_send: bool,
 ) -> Result<DeliveryResult> {
     let Some(session) = session else {
-        return copy_only(file, interrupted, expected, "未识别目标窗口，已复制文件到剪贴板");
+        return copy_only(
+            file,
+            interrupted,
+            expected,
+            "未识别目标窗口，已复制文件到剪贴板",
+        );
     };
     if !session.is_current() || interrupted.load(Ordering::Acquire) {
-        return copy_only(file, interrupted, expected, "焦点已变化，已复制文件到剪贴板");
+        return copy_only(
+            file,
+            interrupted,
+            expected,
+            "焦点已变化，已复制文件到剪贴板",
+        );
     }
     let hwnd = session.target().hwnd();
     let flag = interrupted.clone();

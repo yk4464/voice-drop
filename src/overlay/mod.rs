@@ -1,8 +1,8 @@
 mod draw;
 mod pill;
-mod view;
 #[cfg(test)]
 mod tests;
+mod view;
 
 use crate::config::{OverlaySettings, OverlayStyle};
 use crate::frame::{FRAME, FrameClock};
@@ -24,8 +24,8 @@ use view::{Control, Layout, LayoutKind, View, compute_layout};
 use windows::Win32::{
     Foundation::*,
     Graphics::Gdi::{
-        EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST,
-        MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint, MonitorFromWindow,
+        EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST,
+        MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, MonitorFromWindow,
     },
     System::LibraryLoader::GetModuleHandleW,
     UI::{
@@ -55,26 +55,26 @@ pub enum Phase {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OverlayEvent {
-    Marker,           // 点击旗标按钮：打标记
-    Restart,          // 点击重录按钮：一键重录
-    Reroute,          // 点击改道按钮：本次临时改道
-    PopoverPlay,      // 试听
-    PopoverTrim,      // 去静音
-    PopoverStudio,    // 进入剪辑台
-    PopoverDeliver,   // 按默认模式投递
-    PopoverCopy,      // 复制到剪贴板
-    PopoverFavorite,  // 收藏
-    PopoverDiscard,   // 丢弃
-    PopoverConfirm,   // 立即执行默认动作
-    PopoverDismiss,   // 关闭浮层并立即执行默认动作（点 X 或点空白外关闭时发这个，主代理统一处理）
+    Marker,          // 点击旗标按钮：打标记
+    Restart,         // 点击重录按钮：一键重录
+    Reroute,         // 点击改道按钮：本次临时改道
+    PopoverPlay,     // 试听
+    PopoverTrim,     // 去静音
+    PopoverStudio,   // 进入剪辑台
+    PopoverDeliver,  // 按默认模式投递
+    PopoverCopy,     // 复制到剪贴板
+    PopoverFavorite, // 收藏
+    PopoverDiscard,  // 丢弃
+    PopoverConfirm,  // 立即执行默认动作
+    PopoverDismiss,  // 关闭浮层并立即执行默认动作（点 X 或点空白外关闭时发这个，主代理统一处理）
 }
 
 #[derive(Clone, Debug)]
 pub struct PopoverSpec {
-    pub title: String,          // 例如 "录音已就绪 · 12.4 秒"
-    pub default_label: String,  // 例如 "仅附加"
-    pub remaining_secs: u32,    // 倒计时剩余秒数
-    pub can_preview: bool,      // 是否可试听
+    pub title: String,         // 例如 "录音已就绪 · 12.4 秒"
+    pub default_label: String, // 例如 "仅附加"
+    pub remaining_secs: u32,   // 倒计时剩余秒数
+    pub can_preview: bool,     // 是否可试听
 }
 
 fn intersect_area(a: (i32, i32, i32, i32), b: (i32, i32, i32, i32)) -> i64 {
@@ -166,6 +166,7 @@ struct Window {
     gesture: Gesture,
     lmb_was_down: bool,
     lmb_armed: bool,
+    real_input_poll: bool,
     last_tick: f64,
     anchor_local: (f32, f32),
     anchor_synced: bool,
@@ -213,6 +214,7 @@ impl Overlay {
             gesture: Gesture::Idle,
             lmb_was_down: false,
             lmb_armed: false,
+            real_input_poll: true,
             last_tick: 0.0,
             anchor_local: (WIDTH / 2.0, 50.0),
             anchor_synced: false,
@@ -280,6 +282,12 @@ impl Overlay {
         std::mem::take(&mut self.window.borrow_mut().view.events)
     }
 
+    /// 内部测试开关：关闭时 tick 不读取物理鼠标位置与物理左键状态，完全由窗口消息驱动。
+    #[doc(hidden)]
+    pub fn set_real_input_poll(&self, enabled: bool) {
+        self.window.borrow_mut().real_input_poll = enabled;
+    }
+
     pub fn configure(&mut self, opts: &OverlaySettings, dark: bool, accent_rgb: u32) {
         self.window
             .borrow_mut()
@@ -294,7 +302,13 @@ impl Overlay {
         self.window.borrow_mut().set_target(self.hwnd, name, action);
     }
 
-    pub fn set_audio_status(&mut self, mic_peak: f32, sys_peak: f32, silent: bool, mic_online: bool) {
+    pub fn set_audio_status(
+        &mut self,
+        mic_peak: f32,
+        sys_peak: f32,
+        silent: bool,
+        mic_online: bool,
+    ) {
         let mut window = self.window.borrow_mut();
         window.view.mic_peak = if mic_peak.is_finite() {
             mic_peak.max(0.0)
@@ -568,7 +582,8 @@ impl Window {
                 let layout = self.compute_layout();
                 let (pw, ph) = pixel_size(&layout, self.canvas.scale);
                 let (monitors, primary) = monitor_work_areas();
-                let placed = ensure_visible_pos((p[0], p[1], p[0] + pw, p[1] + ph), &monitors, primary);
+                let placed =
+                    ensure_visible_pos((p[0], p[1], p[0] + pw, p[1] + ph), &monitors, primary);
                 self.custom_pos = Some(placed);
                 self.manual_pos = None;
                 self.user_dragged = false;
@@ -710,9 +725,7 @@ impl Window {
         unsafe {
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         }
-        self.frames
-            .start(hwnd.0)
-            .context("无法启动录音条刷新。")?;
+        self.frames.start(hwnd.0).context("无法启动录音条刷新。")?;
         Ok(())
     }
 
@@ -867,7 +880,10 @@ impl Window {
         let peak = if self.pill.measuring() {
             // 透明区不会产生 WM_MOUSEMOVE，未捕获鼠标时主动读取位置从侧面接近按钮；
             // 按下或拖动期间 hover 完全交给 WM_MOUSEMOVE，避免被真实光标位置打断。
-            if matches!(self.gesture, Gesture::Idle) && unsafe { GetCapture() } != hwnd {
+            if self.real_input_poll
+                && matches!(self.gesture, Gesture::Idle)
+                && unsafe { GetCapture() } != hwnd
+            {
                 let mut cursor = POINT::default();
                 if unsafe { GetCursorPos(&mut cursor) }.is_ok() {
                     let (x, y) = self.screen(cursor);
@@ -882,7 +898,11 @@ impl Window {
                 }
             }
             let raw = f32::from_bits(self.peak.swap(0, Ordering::Relaxed));
-            if raw.is_finite() && raw >= 0.0 { raw } else { 0.0 }
+            if raw.is_finite() && raw >= 0.0 {
+                raw
+            } else {
+                0.0
+            }
         } else {
             0.0
         };
@@ -898,7 +918,9 @@ impl Window {
                 .expansion
                 .step(if want_expand { 1.0 } else { 0.0 }, dt, 34.0, 0.88);
         } else {
-            self.view.expansion.reset(if want_expand { 1.0 } else { 0.0 });
+            self.view
+                .expansion
+                .reset(if want_expand { 1.0 } else { 0.0 });
         }
         if self.pill.measuring()
             && let Some(clock) = &self.clock
@@ -969,20 +991,36 @@ impl Window {
     }
 
     fn poll_popover_outside_click(&mut self, _hwnd: HWND, layout: &Layout) {
+        if !self.real_input_poll {
+            return;
+        }
         let down = unsafe { (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16) & 0x8000 != 0 };
+        let cursor = if down && !self.lmb_was_down && self.lmb_armed {
+            let mut cursor = POINT::default();
+            if unsafe { GetCursorPos(&mut cursor) }.is_ok() {
+                Some(self.window_logical(cursor))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        self.step_outside_click(layout, down, cursor);
+    }
+
+    fn step_outside_click(&mut self, layout: &Layout, down: bool, cursor: Option<(f32, f32)>) {
         if !down {
             self.lmb_armed = true;
         }
-        if down && !self.lmb_was_down && self.lmb_armed {
-            let mut cursor = POINT::default();
-            if unsafe { GetCursorPos(&mut cursor) }.is_ok() {
-                let (lx, ly) = self.window_logical(cursor);
-                if !layout.panel.contains(lx, ly) {
-                    self.view.events.push(OverlayEvent::PopoverDismiss);
-                    // 同一次按下只发一次，等松开后再允许下一次。
-                    self.lmb_armed = false;
-                }
-            }
+        if down
+            && !self.lmb_was_down
+            && self.lmb_armed
+            && let Some((lx, ly)) = cursor
+            && !layout.panel.contains(lx, ly)
+        {
+            self.view.events.push(OverlayEvent::PopoverDismiss);
+            // 同一次按下只发一次，等松开后再允许下一次。
+            self.lmb_armed = false;
         }
         self.lmb_was_down = down;
     }
@@ -1052,7 +1090,10 @@ impl Window {
             return;
         }
         let p = coordinates(lparam);
-        let (lx, ly) = (p.x as f32 / self.canvas.scale, p.y as f32 / self.canvas.scale);
+        let (lx, ly) = (
+            p.x as f32 / self.canvas.scale,
+            p.y as f32 / self.canvas.scale,
+        );
         let layout = self.compute_layout();
         if layout.kind == LayoutKind::Popover && !layout.panel.contains(lx, ly) {
             self.view.events.push(OverlayEvent::PopoverDismiss);
@@ -1115,7 +1156,10 @@ impl Window {
         if !self.interactive() {
             return;
         }
-        let (lx, ly) = (p.x as f32 / self.canvas.scale, p.y as f32 / self.canvas.scale);
+        let (lx, ly) = (
+            p.x as f32 / self.canvas.scale,
+            p.y as f32 / self.canvas.scale,
+        );
         let layout = self.compute_layout();
         self.update_hover_at(lx, ly, &layout);
         if self.pill.measuring() {
@@ -1138,15 +1182,16 @@ impl Window {
             }
         }
         let Gesture::Press {
-            control,
-            dragging,
-            ..
+            control, dragging, ..
         } = gesture
         else {
             return None;
         };
         let p = coordinates(lparam);
-        let (lx, ly) = (p.x as f32 / self.canvas.scale, p.y as f32 / self.canvas.scale);
+        let (lx, ly) = (
+            p.x as f32 / self.canvas.scale,
+            p.y as f32 / self.canvas.scale,
+        );
 
         if dragging {
             self.finish_drag(hwnd);
@@ -1229,14 +1274,7 @@ impl Window {
         let work = monitor_work(monitor).unwrap_or((0, 0, 1920, 1040));
         let margin = (12.0 * scale).round() as i32;
         let threshold = (28.0 * scale).round() as i32;
-        let snapped = snap_position(
-            pos,
-            (pw, ph),
-            work,
-            margin,
-            threshold,
-            self.view.snap_edge,
-        );
+        let snapped = snap_position(pos, (pw, ph), work, margin, threshold, self.view.snap_edge);
         let (monitors, primary) = monitor_work_areas();
         let final_pos = ensure_visible_pos(
             (snapped[0], snapped[1], snapped[0] + pw, snapped[1] + ph),

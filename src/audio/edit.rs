@@ -2,9 +2,7 @@ use std::{ops::Range, path::Path};
 
 use anyhow::{Context, Result, ensure};
 
-use super::{
-    Apartment, decode::Decoder, encode::encode_checked, render::EditDoc, wave::Writer,
-};
+use super::{Apartment, decode::Decoder, encode::encode_checked, render::EditDoc, wave::Writer};
 use crate::model::AudioFormat;
 
 #[cfg(test)]

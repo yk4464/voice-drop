@@ -35,16 +35,62 @@ fn edit_doc_normalize_clamps_gain_speed_and_cleans_spans_and_markers() {
     doc.gain_db = 50.0;
     doc.speed = 10.0;
     doc.spans = vec![
-        Span { start: 0.2, end: 0.6, speed: 1.5, silence: false },
-        Span { start: 0.8, end: 0.4, speed: 1.0, silence: false }, // start >= end
-        Span { start: -0.1, end: 0.3, speed: 1.0, silence: false }, // 负起点
-        Span { start: 0.5, end: 1.2, speed: 1.0, silence: false }, // 超出 1.0
-        Span { start: f64::NAN, end: 0.5, speed: 1.0, silence: false },
-        Span { start: 0.1, end: 0.4, speed: 0.01, silence: false }, // speed < 0.05
-        Span { start: 0.1, end: 0.4, speed: 100.0, silence: false }, // speed > 64
+        Span {
+            start: 0.2,
+            end: 0.6,
+            speed: 1.5,
+            silence: false,
+        },
+        Span {
+            start: 0.8,
+            end: 0.4,
+            speed: 1.0,
+            silence: false,
+        }, // start >= end
+        Span {
+            start: -0.1,
+            end: 0.3,
+            speed: 1.0,
+            silence: false,
+        }, // 负起点
+        Span {
+            start: 0.5,
+            end: 1.2,
+            speed: 1.0,
+            silence: false,
+        }, // 超出 1.0
+        Span {
+            start: f64::NAN,
+            end: 0.5,
+            speed: 1.0,
+            silence: false,
+        },
+        Span {
+            start: 0.1,
+            end: 0.4,
+            speed: 0.01,
+            silence: false,
+        }, // speed < 0.05
+        Span {
+            start: 0.1,
+            end: 0.4,
+            speed: 100.0,
+            silence: false,
+        }, // speed > 64
     ];
-    let mk = |pos: f64, label: &str| Marker { position: pos, label: label.to_string(), ..Marker::default() };
-    doc.markers = vec![mk(0.5, "b"), mk(0.1, "a"), mk(0.105, "close"), mk(-1.0, "neg"), mk(f64::NAN, "nan"), mk(0.12, "c")];
+    let mk = |pos: f64, label: &str| Marker {
+        position: pos,
+        label: label.to_string(),
+        ..Marker::default()
+    };
+    doc.markers = vec![
+        mk(0.5, "b"),
+        mk(0.1, "a"),
+        mk(0.105, "close"),
+        mk(-1.0, "neg"),
+        mk(f64::NAN, "nan"),
+        mk(0.12, "c"),
+    ];
 
     doc.normalize();
     assert_eq!(doc.gain_db, 18.0);
@@ -67,11 +113,20 @@ fn edit_doc_normalize_clamps_gain_speed_and_cleans_spans_and_markers() {
 
     doc.gain_db = f32::NAN;
     doc.speed = f32::INFINITY;
-    doc.spans = vec![Span { start: 0.7, end: 0.7, speed: 1.0, silence: false }];
+    doc.spans = vec![Span {
+        start: 0.7,
+        end: 0.7,
+        speed: 1.0,
+        silence: false,
+    }];
     doc.normalize();
     assert_eq!(doc.gain_db, 0.0);
     assert_eq!(doc.speed, 1.0);
-    assert_eq!(doc.spans, vec![Span::default()], "空 spans 或全非法 spans 回退默认整段");
+    assert_eq!(
+        doc.spans,
+        vec![Span::default()],
+        "空 spans 或全非法 spans 回退默认整段"
+    );
 
     assert!(EditDoc::full().is_identity());
     assert_eq!(EditDoc::full().single_source_range(), Some(0.0..1.0));
@@ -93,7 +148,10 @@ fn edit_doc_normalize_clamps_gain_speed_and_cleans_spans_and_markers() {
 #[test]
 fn edit_doc_delete_and_keep_range_durations_and_min_length_guard() {
     let mut doc = EditDoc::full();
-    assert!(!doc.delete_range(0.2..0.4, 0.0), "source_secs <= 0 直接拒绝");
+    assert!(
+        !doc.delete_range(0.2..0.4, 0.0),
+        "source_secs <= 0 直接拒绝"
+    );
     assert!(!doc.delete_range(0.5..0.5, 10.0), "空选区拒绝");
 
     // 10s 删掉 2s..4s -> 剩 8s、2 段
@@ -114,13 +172,26 @@ fn edit_doc_delete_and_keep_range_durations_and_min_length_guard() {
     assert_eq!(keep.spans.len(), 1);
     assert!((keep.spans[0].start - 0.25).abs() < 1e-9 && (keep.spans[0].end - 0.75).abs() < 1e-9);
     assert!((keep.base_seconds(20.0) - 10.0).abs() < 1e-9);
-    assert!(!keep.keep_range(0.1..0.101, 10.0), "保留不足 0.05s 的片段被拒绝");
+    assert!(
+        !keep.keep_range(0.1..0.101, 10.0),
+        "保留不足 0.05s 的片段被拒绝"
+    );
 
     // 跨多 span 删除并保留片段 speed / silence 属性
     let mut multi = EditDoc {
         spans: vec![
-            Span { start: 0.0, end: 0.5, speed: 1.0, silence: false },
-            Span { start: 0.5, end: 1.0, speed: 2.0, silence: false },
+            Span {
+                start: 0.0,
+                end: 0.5,
+                speed: 1.0,
+                silence: false,
+            },
+            Span {
+                start: 0.5,
+                end: 1.0,
+                speed: 2.0,
+                silence: false,
+            },
         ],
         ..EditDoc::full()
     };
@@ -160,12 +231,21 @@ fn edit_doc_shorten_silence_keeps_head_and_tail_and_bounds() {
     }
     // 首尾非 silence 段保持 speed=1.0 原样（首段从 0.0 开始、末段到 1.0 结束）
     assert_eq!(doc.spans.first().unwrap().start, 0.0);
-    assert!(!doc.spans.first().unwrap().silence && (doc.spans.first().unwrap().speed - 1.0).abs() < 1e-9);
+    assert!(
+        !doc.spans.first().unwrap().silence
+            && (doc.spans.first().unwrap().speed - 1.0).abs() < 1e-9
+    );
     assert_eq!(doc.spans.last().unwrap().end, 1.0);
-    assert!(!doc.spans.last().unwrap().silence && (doc.spans.last().unwrap().speed - 1.0).abs() < 1e-9);
+    assert!(
+        !doc.spans.last().unwrap().silence && (doc.spans.last().unwrap().speed - 1.0).abs() < 1e-9
+    );
 
     // 原长 40s，挖去 2s + 3s 中间静音并各替换为 0.2s -> 35.4s
-    assert!((doc.output_seconds(40.0) - 35.4).abs() < 0.02, "实际 {}", doc.output_seconds(40.0));
+    assert!(
+        (doc.output_seconds(40.0) - 35.4).abs() < 0.02,
+        "实际 {}",
+        doc.output_seconds(40.0)
+    );
 
     // source_secs <= 0、target_ms == 0、无静音时不改动
     let snapshot = doc.clone();
@@ -179,7 +259,10 @@ fn edit_doc_shorten_silence_keeps_head_and_tail_and_bounds() {
     assert_eq!(doc, snapshot);
 
     let mut loud_doc = EditDoc::full();
-    assert_eq!(loud_doc.shorten_silence(&vec![0.5f32; 200], 20.0, -45.0, 800, 250), 0);
+    assert_eq!(
+        loud_doc.shorten_silence(&vec![0.5f32; 200], 20.0, -45.0, 800, 250),
+        0
+    );
     assert_eq!(loud_doc.spans, vec![Span::default()]);
 }
 
@@ -187,9 +270,24 @@ fn edit_doc_shorten_silence_keeps_head_and_tail_and_bounds() {
 fn edit_doc_timeline_source_mapping_roundtrip_with_per_span_speed() {
     let mut doc = EditDoc {
         spans: vec![
-            Span { start: 0.0, end: 0.2, speed: 1.0, silence: false },
-            Span { start: 0.3, end: 0.6, speed: 2.0, silence: false },
-            Span { start: 0.7, end: 1.0, speed: 0.5, silence: false },
+            Span {
+                start: 0.0,
+                end: 0.2,
+                speed: 1.0,
+                silence: false,
+            },
+            Span {
+                start: 0.3,
+                end: 0.6,
+                speed: 2.0,
+                silence: false,
+            },
+            Span {
+                start: 0.7,
+                end: 1.0,
+                speed: 0.5,
+                silence: false,
+            },
         ],
         speed: 1.5,
         ..EditDoc::full()
@@ -197,12 +295,18 @@ fn edit_doc_timeline_source_mapping_roundtrip_with_per_span_speed() {
     doc.normalize();
     // base_seconds = 0.2*30 + 0.3*30/2 + 0.3*30/0.5 = 6 + 4.5 + 18 = 28.5
     assert!((doc.base_seconds(30.0) - 28.5).abs() < 1e-9);
-    assert!((doc.output_seconds(30.0) - 19.0).abs() < 1e-9, "全局 speed=1.5 应作用于 output_seconds");
+    assert!(
+        (doc.output_seconds(30.0) - 19.0).abs() < 1e-9,
+        "全局 speed=1.5 应作用于 output_seconds"
+    );
 
     for source_frac in [0.0, 0.05, 0.1, 0.19, 0.35, 0.45, 0.58, 0.75, 0.85, 1.0] {
         let t = doc.source_to_timeline(source_frac, 30.0);
         let s = doc.timeline_to_source(t, 30.0);
-        assert!((s - source_frac).abs() < 1e-6, "source={source_frac} -> timeline={t} -> source={s}");
+        assert!(
+            (s - source_frac).abs() < 1e-6,
+            "source={source_frac} -> timeline={t} -> source={s}"
+        );
     }
     for timeline_frac in [0.0, 0.1, 0.25, 0.5, 0.77, 1.0] {
         let s = doc.timeline_to_source(timeline_frac, 30.0);
@@ -212,7 +316,10 @@ fn edit_doc_timeline_source_mapping_roundtrip_with_per_span_speed() {
 
     assert_eq!(doc.timeline_to_source(-0.5, 30.0), 0.0);
     assert_eq!(doc.timeline_to_source(1.5, 30.0), 1.0);
-    assert!((doc.source_position_to_timeline(3.0, 30.0) - doc.source_to_timeline(0.1, 30.0)).abs() < 1e-12);
+    assert!(
+        (doc.source_position_to_timeline(3.0, 30.0) - doc.source_to_timeline(0.1, 30.0)).abs()
+            < 1e-12
+    );
     assert_eq!(doc.source_position_to_timeline(1.0, 0.0), 0.0);
 }
 
@@ -220,7 +327,12 @@ fn edit_doc_timeline_source_mapping_roundtrip_with_per_span_speed() {
 fn excerpt_with_edit_boosted_and_marker_splitting() {
     let mut doc = EditDoc::full();
     doc.gain_db = 4.0;
-    doc.spans = vec![Span { start: 0.1, end: 0.9, speed: 1.0, silence: false }];
+    doc.spans = vec![Span {
+        start: 0.1,
+        end: 0.9,
+        speed: 1.0,
+        silence: false,
+    }];
 
     let ex = Excerpt::with_edit(doc.clone(), None);
     assert_eq!(ex.edit(), Some(&doc));
@@ -250,17 +362,38 @@ fn excerpt_with_edit_boosted_and_marker_splitting() {
 
     // sorted_markers 只过滤越界并排序，不去重
     doc.markers = vec![
-        Marker { position: 8.0, ..Marker::default() },
-        Marker { position: 2.0, ..Marker::default() },
-        Marker { position: 2.0, ..Marker::default() },
-        Marker { position: -0.1, ..Marker::default() },
-        Marker { position: 12.0, ..Marker::default() },
+        Marker {
+            position: 8.0,
+            ..Marker::default()
+        },
+        Marker {
+            position: 2.0,
+            ..Marker::default()
+        },
+        Marker {
+            position: 2.0,
+            ..Marker::default()
+        },
+        Marker {
+            position: -0.1,
+            ..Marker::default()
+        },
+        Marker {
+            position: 12.0,
+            ..Marker::default()
+        },
     ];
     let sorted = doc.sorted_markers(10.0);
-    assert_eq!(sorted.iter().map(|m| m.position).collect::<Vec<_>>(), vec![2.0, 2.0, 8.0]);
+    assert_eq!(
+        sorted.iter().map(|m| m.position).collect::<Vec<_>>(),
+        vec![2.0, 2.0, 8.0]
+    );
 
     // split_ranges：边界 < 0.05s 与过密 < 0.05s 标记被忽略
-    let m = |pos: f64| Marker { position: pos, ..Marker::default() };
+    let m = |pos: f64| Marker {
+        position: pos,
+        ..Marker::default()
+    };
     assert!(split_ranges(&[], 10.0) == vec![0.0..1.0]);
     assert!(split_ranges(&[m(1.0)], 0.0).is_empty());
     let ranges = split_ranges(&[m(0.01), m(2.0), m(2.03), m(5.0), m(9.99)], 10.0);
@@ -278,7 +411,10 @@ fn slice_pcm_and_dsp_pure_helpers() {
     assert!(slice_pcm(&pcm, Some(-0.1..0.5)).is_err());
     assert!(slice_pcm(&pcm, Some(0.2..1.1)).is_err());
     assert!(slice_pcm(&pcm, Some(0.5..0.5)).is_err());
-    assert!(slice_pcm(&pcm, Some(0.0..0.0001)).is_err(), "不足一个采样帧拒绝");
+    assert!(
+        slice_pcm(&pcm, Some(0.0..0.0001)).is_err(),
+        "不足一个采样帧拒绝"
+    );
 
     // crossfade_join：拼接长度与不削波/不回绕
     let mut base = vec![10_000i16; 1000];
@@ -326,10 +462,19 @@ fn mixer_rank_device_names_and_record_options_defaults() {
         "Logitech Headset".to_string(),
         "Webcam Mic".to_string(),
     ];
-    let preferred = vec!["USB Mic".to_string(), "headset".to_string(), "usb".to_string()];
+    let preferred = vec![
+        "USB Mic".to_string(),
+        "headset".to_string(),
+        "usb".to_string(),
+    ];
     assert_eq!(
         mixer::rank_device_names(&preferred, &devices),
-        vec!["USB Mic Pro", "Logitech Headset", "Realtek Speakers", "Webcam Mic"]
+        vec![
+            "USB Mic Pro",
+            "Logitech Headset",
+            "Realtek Speakers",
+            "Webcam Mic"
+        ]
     );
     assert_eq!(mixer::rank_device_names(&[], &devices), devices);
     assert!(mixer::rank_device_names(&["不存在的设备".to_string()], &devices).len() == 4);
@@ -344,13 +489,28 @@ fn mixer_rank_device_names_and_record_options_defaults() {
     assert_eq!(opts.max_duration, Duration::ZERO);
     assert_eq!(opts.segment_duration, Duration::ZERO);
     assert!(!opts.live_opus);
-    assert!(!opts.force_device_change.load(std::sync::atomic::Ordering::SeqCst));
+    assert!(
+        !opts
+            .force_device_change
+            .load(std::sync::atomic::Ordering::SeqCst)
+    );
     assert!(opts.restart.is_none());
 
     // 构造 MixEvent 值确认公开变体字段可用（纯数据，不采集）
-    let ev = mixer::MixEvent::Levels { mic_peak: 0.5, system_peak: 0.2, mixed_peak: 0.6, silent: false, mic_online: true };
+    let ev = mixer::MixEvent::Levels {
+        mic_peak: 0.5,
+        system_peak: 0.2,
+        mixed_peak: 0.6,
+        silent: false,
+        mic_online: true,
+    };
     match ev {
-        mixer::MixEvent::Levels { mic_peak, silent, mic_online, .. } => {
+        mixer::MixEvent::Levels {
+            mic_peak,
+            silent,
+            mic_online,
+            ..
+        } => {
             assert_eq!(mic_peak, 0.5);
             assert!(!silent && mic_online);
         }
@@ -374,7 +534,10 @@ fn render_pcm_edited_wav_duration_gain_and_cancellation() {
     let cut = render_pcm(&src, false, &doc, &|| false).unwrap();
     let secs = cut.len() as f64 / RATE as f64;
     assert!((secs - 3.2).abs() < 0.03, "挖除后应约 3.2s，实际 {secs}");
-    assert!(cut.iter().all(|s| s.unsigned_abs() <= 32700), "渲染输出夹紧避免削波回绕");
+    assert!(
+        cut.iter().all(|s| s.unsigned_abs() <= 32700),
+        "渲染输出夹紧避免削波回绕"
+    );
 
     // 大增益夹紧后仍不回绕（采样不会从正跳成负满幅）
     let mut loud_doc = EditDoc::full();
@@ -382,13 +545,28 @@ fn render_pcm_edited_wav_duration_gain_and_cancellation() {
     let loud = render_pcm(&src, false, &loud_doc, &|| false).unwrap();
     assert!(loud.iter().all(|s| (-32700..=32700).contains(s)));
     assert_eq!(loud.iter().map(|s| s.unsigned_abs()).max(), Some(32700));
-    let mean_abs = |v: &[i16]| v.iter().map(|s| f64::from(s.unsigned_abs())).sum::<f64>() / v.len() as f64;
-    assert!(mean_abs(&loud) > mean_abs(&full) * 1.5, "大增益后平均能量应显著放大");
+    let mean_abs =
+        |v: &[i16]| v.iter().map(|s| f64::from(s.unsigned_abs())).sum::<f64>() / v.len() as f64;
+    assert!(
+        mean_abs(&loud) > mean_abs(&full) * 1.5,
+        "大增益后平均能量应显著放大"
+    );
 
     // 取消回调立即返回 Err
     assert!(render_pcm(&src, false, &EditDoc::full(), &|| true).is_err());
     let cancel_dest = tmp.path().join("cancelled.wav");
-    assert!(export_doc(&src, false, &cancel_dest, AudioFormat::Wav, &EditDoc::full(), None, || true).is_err());
+    assert!(
+        export_doc(
+            &src,
+            false,
+            &cancel_dest,
+            AudioFormat::Wav,
+            &EditDoc::full(),
+            None,
+            || true
+        )
+        .is_err()
+    );
     assert!(!cancel_dest.exists());
 }
 
@@ -400,29 +578,75 @@ fn export_doc_wav_selection_overwrite_guards_and_speed_tolerance() {
 
     // speed = 1.0 + 选区 0.25..0.75 -> 精确导出 2 秒 PCM
     let out_wav = tmp.path().join("out.wav");
-    export_doc(&src, false, &out_wav, AudioFormat::Wav, &EditDoc::full(), Some(0.25..0.75), || false).unwrap();
+    export_doc(
+        &src,
+        false,
+        &out_wav,
+        AudioFormat::Wav,
+        &EditDoc::full(),
+        Some(0.25..0.75),
+        || false,
+    )
+    .unwrap();
     assert!(out_wav.exists());
-    assert_eq!(fs::metadata(&out_wav).unwrap().len(), 44 + (2 * RATE) as u64 * 2);
+    assert_eq!(
+        fs::metadata(&out_wav).unwrap().len(),
+        44 + (2 * RATE) as u64 * 2
+    );
     assert!((wav_seconds(&out_wav) - 2.0).abs() < 1e-6);
 
     // 同名文件拒绝覆盖且原文件字节不变
     let before_bytes = fs::read(&out_wav).unwrap();
-    assert!(export_doc(&src, false, &out_wav, AudioFormat::Wav, &EditDoc::full(), None, || false).is_err());
+    assert!(
+        export_doc(
+            &src,
+            false,
+            &out_wav,
+            AudioFormat::Wav,
+            &EditDoc::full(),
+            None,
+            || false
+        )
+        .is_err()
+    );
     assert_eq!(fs::read(&out_wav).unwrap(), before_bytes);
 
     // 扩展名与导出格式不符时拒绝
     let bad_ext = tmp.path().join("wrong.mp3");
-    assert!(export_doc(&src, false, &bad_ext, AudioFormat::Wav, &EditDoc::full(), None, || false).is_err());
+    assert!(
+        export_doc(
+            &src,
+            false,
+            &bad_ext,
+            AudioFormat::Wav,
+            &EditDoc::full(),
+            None,
+            || false
+        )
+        .is_err()
+    );
     assert!(!bad_ext.exists());
 
     // 变速导出（1.25x）：输出时长按 ±20% 容差断言，不绑定内部变速细节
     let mut fast = EditDoc::full();
     fast.speed = 1.25;
     let fast_wav = tmp.path().join("fast.wav");
-    export_doc(&src, false, &fast_wav, AudioFormat::Wav, &fast, None, || false).unwrap();
+    export_doc(
+        &src,
+        false,
+        &fast_wav,
+        AudioFormat::Wav,
+        &fast,
+        None,
+        || false,
+    )
+    .unwrap();
     let expected_secs = 4.0 / 1.25; // 3.2s
     let got_secs = wav_seconds(&fast_wav);
-    assert!((got_secs - expected_secs).abs() <= expected_secs * 0.2, "变速导出时长 {got_secs} 偏离 {expected_secs} 超过 20%");
+    assert!(
+        (got_secs - expected_secs).abs() <= expected_secs * 0.2,
+        "变速导出时长 {got_secs} 偏离 {expected_secs} 超过 20%"
+    );
 }
 
 #[test]
@@ -454,28 +678,55 @@ fn export_range_waveform_and_merge_files_work_on_temp_files() {
     // waveform 峰值范围与 bins 参数校验
     let peaks = waveform(&a, false, 50, || false).unwrap();
     assert_eq!(peaks.len(), 50);
-    assert!(peaks.iter().all(|&p| (0.45..0.55).contains(&p)), "正弦波峰值应约 0.5：{peaks:?}");
+    assert!(
+        peaks.iter().all(|&p| (0.45..0.55).contains(&p)),
+        "正弦波峰值应约 0.5：{peaks:?}"
+    );
     assert!(waveform(&a, false, 0, || false).is_err());
     assert!(waveform(&a, false, 65_537, || false).is_err());
     assert!(waveform(&a, false, 50, || true).unwrap().is_empty());
 
     // export_range 无 edit 走普通选区解码导出
     let range_wav = tmp.path().join("range.wav");
-    export_range(&a, false, &range_wav, AudioFormat::Wav, 0.25..0.75, || false).unwrap();
-    assert!((wav_seconds(&range_wav) - 0.75).abs() < 1e-4, "1.5s 的 0.25..0.75 应为 0.75s");
+    export_range(&a, false, &range_wav, AudioFormat::Wav, 0.25..0.75, || {
+        false
+    })
+    .unwrap();
+    assert!(
+        (wav_seconds(&range_wav) - 0.75).abs() < 1e-4,
+        "1.5s 的 0.25..0.75 应为 0.75s"
+    );
 
     // export_range 带 Excerpt::with_edit 走 EditDoc 导出
     let mut doc = EditDoc::full();
     doc.gain_db = 6.0;
     let edit_wav = tmp.path().join("with_edit.wav");
-    export_range(&a, false, &edit_wav, AudioFormat::Wav, Excerpt::with_edit(doc, Some(0.0..1.0)), || false).unwrap();
+    export_range(
+        &a,
+        false,
+        &edit_wav,
+        AudioFormat::Wav,
+        Excerpt::with_edit(doc, Some(0.0..1.0)),
+        || false,
+    )
+    .unwrap();
     assert!((wav_seconds(&edit_wav) - 1.5).abs() < 0.03);
 
     // merge_files 合并两段 1.5s WAV -> 总时长约 3s（含衔接交叉淡化），且少于 2 段报错
     let merged = tmp.path().join("merged.wav");
-    merge_files(&[(a.clone(), false), (b, false)], &merged, AudioFormat::Wav, 0, || false).unwrap();
+    merge_files(
+        &[(a.clone(), false), (b, false)],
+        &merged,
+        AudioFormat::Wav,
+        0,
+        || false,
+    )
+    .unwrap();
     let merged_secs = wav_seconds(&merged);
-    assert!((merged_secs - 3.0).abs() < 0.05, "合并后时长应约 3s，实际 {merged_secs}");
+    assert!(
+        (merged_secs - 3.0).abs() < 0.05,
+        "合并后时长应约 3s，实际 {merged_secs}"
+    );
 
     let one_only = tmp.path().join("one.wav");
     assert!(merge_files(&[(a, false)], &one_only, AudioFormat::Wav, 0, || false).is_err());

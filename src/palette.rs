@@ -1115,23 +1115,23 @@ mod tests {
         // 自定义预设 + 与内置预设同 id 的覆盖项
         let settings = Settings {
             export_presets: vec![
-            crate::config::ExportPreset {
-                id: "my-custom".to_string(),
-                name: "我的自定义".to_string(),
-                ..Default::default()
-            },
-            crate::config::ExportPreset {
-                id: "ai-fast".to_string(),
-                name: "自定义极速覆盖".to_string(),
-                ..Default::default()
-            },
-            // 重复 id 也不应生成重复项或重复条目 id
-            crate::config::ExportPreset {
-                id: "my-custom".to_string(),
-                name: "重复自定义".to_string(),
-                ..Default::default()
-            },
-        ],
+                crate::config::ExportPreset {
+                    id: "my-custom".to_string(),
+                    name: "我的自定义".to_string(),
+                    ..Default::default()
+                },
+                crate::config::ExportPreset {
+                    id: "ai-fast".to_string(),
+                    name: "自定义极速覆盖".to_string(),
+                    ..Default::default()
+                },
+                // 重复 id 也不应生成重复项或重复条目 id
+                crate::config::ExportPreset {
+                    id: "my-custom".to_string(),
+                    name: "重复自定义".to_string(),
+                    ..Default::default()
+                },
+            ],
             ..Settings::default()
         };
         let recordings: Vec<(String, String)> = (0..60)

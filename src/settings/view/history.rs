@@ -96,18 +96,25 @@ impl View<'_> {
             let active = self.form.progress(i);
             self.c.fill(card, 13., pal.bg);
             if active.is_some() {
-                self.c.fill(rect(LEFT + 4., y + 14., 3., ROW - 36.), 1.5, pal.accent);
+                self.c
+                    .fill(rect(LEFT + 4., y + 14., 3., ROW - 36.), 1.5, pal.accent);
             }
             if selected {
-                self.c.fill(rect(LEFT, y + 10., 3., ROW - 28.), 1.5, pal.accent);
+                self.c
+                    .fill(rect(LEFT, y + 10., 3., ROW - 28.), 1.5, pal.accent);
             }
             if self.focus.and_then(Control::row_index) == Some(i) {
-                self.c.fill(rect(LEFT + 2., y, 2., ROW - 8.), 1., pal.accent);
+                self.c
+                    .fill(rect(LEFT + 2., y, 2., ROW - 8.), 1., pal.accent);
             }
 
             // 多选复选框
             let check = rect(LEFT + 10., y + 23., 26., 26.);
-            self.item(SelectRow(i), check, "勾选批量操作（Ctrl 切换单条，Shift 范围连选）");
+            self.item(
+                SelectRow(i),
+                check,
+                "勾选批量操作（Ctrl 切换单条，Shift 范围连选）",
+            );
             self.c.panel(
                 check,
                 6.,
@@ -123,14 +130,37 @@ impl View<'_> {
             self.item(
                 Play(i),
                 play,
-                if playing { "暂停试听" } else if active.is_some() { "继续试听" } else { "试听录音（Ctrl+点击行可多选）" },
+                if playing {
+                    "暂停试听"
+                } else if active.is_some() {
+                    "继续试听"
+                } else {
+                    "试听录音（Ctrl+点击行可多选）"
+                },
             );
-            self.c.fill(play, 19., if active.is_some() { pal.accent } else { pal.well });
+            self.c.fill(
+                play,
+                19.,
+                if active.is_some() {
+                    pal.accent
+                } else {
+                    pal.well
+                },
+            );
             self.c.text(
-                rect(play.x + if playing { 0. } else { 1. }, play.y, play.w, play.h),
+                rect(
+                    play.x + if playing { 0. } else { 1. },
+                    play.y,
+                    play.w,
+                    play.h,
+                ),
                 if playing { "\u{e769}" } else { "\u{e768}" },
                 Font::Icon,
-                if active.is_some() { pal.accent_text } else { pal.ink },
+                if active.is_some() {
+                    pal.accent_text
+                } else {
+                    pal.ink
+                },
             );
 
             self.history_details(i)?;
@@ -147,7 +177,12 @@ impl View<'_> {
                 "编辑这条录音的标签与文字备注",
                 false,
             );
-            self.tool(Trim(i), rect(cx + 68., y + 19., 30., 34.), "\u{e8c6}", "在 Studio 2.0 剪辑录音");
+            self.tool(
+                Trim(i),
+                rect(cx + 68., y + 19., 30., 34.),
+                "\u{e8c6}",
+                "在 Studio 2.0 剪辑录音",
+            );
             let copy_w = (aw - 140.).max(50.);
             if row.deleted_at.is_some() {
                 self.button(
@@ -162,17 +197,28 @@ impl View<'_> {
                     Copy(i),
                     rect(cx + 102., y + 17., copy_w, 36.),
                     if row.pending { "重试" } else { "复制" },
-                    if row.pending { "重试投递/导出" } else { "复制录音文件到剪贴板" },
+                    if row.pending {
+                        "重试投递/导出"
+                    } else {
+                        "复制录音文件到剪贴板"
+                    },
                     row.pending,
                 );
             }
-            self.tool(More(i), rect(right - 34., y + 19., 30., 34.), "\u{e712}", "更多：投递、另存、回收站");
+            self.tool(
+                More(i),
+                rect(right - 34., y + 19., 30., 34.),
+                "\u{e712}",
+                "更多：投递、另存、回收站",
+            );
         }
         Ok(())
     }
 
     pub(super) fn history_details(&mut self, i: usize) -> windows::core::Result<()> {
-        let Some(row) = self.form.row(i) else { return Ok(()) };
+        let Some(row) = self.form.row(i) else {
+            return Ok(());
+        };
         let area = self.layout.detail_area(i);
         let x = area.x;
         let ay = area.y;
@@ -210,27 +256,52 @@ impl View<'_> {
             rect(x + dw - 90., ay + 2., 90., 22.),
             &length,
             Font::Time,
-            if active.is_some() { pal.accent_ink } else { pal.sub },
+            if active.is_some() {
+                pal.accent_ink
+            } else {
+                pal.sub
+            },
         );
         let label = row.name();
         self.c.text(
             rect(x, ay + 2., (dw - 96.).max(20.), 23.),
             label,
-            if row.title.is_empty() { Font::Body } else { Font::Emphasis },
+            if row.title.is_empty() {
+                Font::Body
+            } else {
+                Font::Emphasis
+            },
             pal.ink,
         );
 
         if let Some(fraction) = seek {
-            self.item(Details(i), rect(x, ay + 1., dw, 24.), "点击在 Studio 2.0 中打开");
+            self.item(
+                Details(i),
+                rect(x, ay + 1., dw, 24.),
+                "点击在 Studio 2.0 中打开",
+            );
             let track_hit = rect(x, ay + 26., dw, 16.);
             self.item(Seek(i), track_hit, "拖动调整播放进度，方向键前后 5 秒");
             self.c.fill(rect(x, ay + 31., dw, 4.), 2., pal.bar_muted);
-            self.c.fill(rect(x, ay + 31., (dw * fraction).max(2.), 4.), 2., pal.accent);
+            self.c.fill(
+                rect(x, ay + 31., (dw * fraction).max(2.), 4.),
+                2.,
+                pal.accent,
+            );
             let tx = x + dw * fraction;
-            self.c.fill(rect(tx - 4.5, ay + 28.5, 9., 9.), 4.5, pal.accent);
+            self.c
+                .fill(rect(tx - 4.5, ay + 28.5, 9., 9.), 4.5, pal.accent);
         } else {
-            self.item(Details(i), rect(x, ay + 1., dw, 65.), "点击打开 Studio 2.0；Ctrl/Shift+点击多选");
-            let fmt = if row.original { "原始 WAV".to_string() } else { row.format.name().to_string() };
+            self.item(
+                Details(i),
+                rect(x, ay + 1., dw, 65.),
+                "点击打开 Studio 2.0；Ctrl/Shift+点击多选",
+            );
+            let fmt = if row.original {
+                "原始 WAV".to_string()
+            } else {
+                row.format.name().to_string()
+            };
             let app = if row.target_app.is_empty() {
                 "未指定应用".to_string()
             } else {
@@ -245,24 +316,35 @@ impl View<'_> {
                     file_size(row.bytes)
                 )
             };
-            self.c.text(rect(x, ay + 25., dw, 19.), &line2, Font::Detail, pal.sub);
+            self.c
+                .text(rect(x, ay + 25., dw, 19.), &line2, Font::Detail, pal.sub);
         }
         let tags_txt = if row.tags.is_empty() {
             "无标签".to_string()
         } else {
-            format!("标签：{}", row.tags.iter().take(4).cloned().collect::<Vec<_>>().join(", "))
+            format!(
+                "标签：{}",
+                row.tags
+                    .iter()
+                    .take(4)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
         };
         let line3 = if row.note.trim().is_empty() {
-            format!("{}  ·  创建 {}", tags_txt, row.created_utc.with_timezone(&chrono::Local).format("%m-%d %H:%M"))
+            format!(
+                "{}  ·  创建 {}",
+                tags_txt,
+                row.created_utc
+                    .with_timezone(&chrono::Local)
+                    .format("%m-%d %H:%M")
+            )
         } else {
             format!("{}  ·  备注：{}", tags_txt, row.note)
         };
-        self.c.text(
-            rect(x, ay + 45., dw, 20.),
-            &line3,
-            Font::Detail,
-            pal.sub,
-        );
+        self.c
+            .text(rect(x, ay + 45., dw, 20.), &line3, Font::Detail, pal.sub);
         Ok(())
     }
 }

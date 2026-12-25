@@ -9,7 +9,7 @@ use std::{
 
 use super::*;
 use crate::config::{
-    DeliveryStrategy, MatchKind, SoundEvent, ThemeMode, AccentColor, builtin_presets,
+    AccentColor, DeliveryStrategy, MatchKind, SoundEvent, ThemeMode, builtin_presets,
 };
 use crate::diag::{DiagItem, DiagReport, DiagStatus};
 use crate::library2::{DateFilter, DurationFilter, SortBy};
@@ -37,8 +37,10 @@ fn make_window() -> Result<(SettingsWindow, Events)> {
             SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
         );
     }
-    let mut s = Settings::default();
-    s.onboarded = true;
+    let s = Settings {
+        onboarded: true,
+        ..Settings::default()
+    };
     win.ui.populate(&s, false, sample_rows());
     win.set_devices(vec![
         Device {
@@ -85,8 +87,16 @@ fn sample_rows() -> Vec<HistoryRow> {
                     8 => vec!["废弃".into()],
                     _ => vec!["日常".into()],
                 },
-                note: if i == 1 { "重点记录交互细节".into() } else { String::new() },
-                target_app: if i % 2 == 0 { "Codex.exe".into() } else { "WeChat.exe".into() },
+                note: if i == 1 {
+                    "重点记录交互细节".into()
+                } else {
+                    String::new()
+                },
+                target_app: if i.is_multiple_of(2) {
+                    "Codex.exe".into()
+                } else {
+                    "WeChat.exe".into()
+                },
                 deleted_at: trashed.then(|| base + chrono::TimeDelta::hours(i as i64)),
                 created_utc: base + chrono::TimeDelta::minutes((10 - i) as i64 * 5),
                 edit_doc: None,
@@ -149,7 +159,10 @@ fn theme_modes_and_accents_resolve_real_colors() {
     assert_ne!(dark.ink, light.ink);
     assert_eq!(dark.accent, 0xff8067);
     let sys = ThemePalette::resolve(ThemeMode::System, AccentColor::Blue);
-    assert_eq!(sys.dark, crate::settings::theme::is_dark_mode(ThemeMode::System));
+    assert_eq!(
+        sys.dark,
+        crate::settings::theme::is_dark_mode(ThemeMode::System)
+    );
 
     let mut accents = std::collections::HashSet::new();
     for ac in AccentColor::ALL {
@@ -245,7 +258,10 @@ fn studio_edit_doc_consecutive_cuts_multistep_undo_redo_and_reset() -> Result<()
     // 导出 Excerpt 始终带显式渲染比例选区；A/B 原始预览不带 edit。
     let sel = ui.form.borrow().studio.as_ref().unwrap().selection();
     assert_eq!(sel.audio.range, 0.0..1.0);
-    assert!(sel.audio.edit().is_some(), "非 identity 剪辑导出必须携带 EditDoc");
+    assert!(
+        sel.audio.edit().is_some(),
+        "非 identity 剪辑导出必须携带 EditDoc"
+    );
     ui.click(Control::AbMode(true));
     {
         let f = ui.form.borrow();
@@ -256,7 +272,11 @@ fn studio_edit_doc_consecutive_cuts_multistep_undo_redo_and_reset() -> Result<()
     // 关闭 Studio 持久化非 identity 的 EditDoc 与标记。
     ui.close_studio();
     let closed = take_events(&events);
-    assert!(closed.iter().any(|a| matches!(a, Action::SetEditDoc(id, Some(_)) if id == "clip-s")));
+    assert!(
+        closed
+            .iter()
+            .any(|a| matches!(a, Action::SetEditDoc(id, Some(_)) if id == "clip-s"))
+    );
     Ok(())
 }
 
@@ -283,7 +303,10 @@ fn studio_silence_shortener_preview_apply_undo_and_wheel_follow() -> Result<()> 
         let f = ui.form.borrow();
         let s = f.studio.as_ref().unwrap();
         assert!(!s.silence_preview);
-        assert!(s.doc.spans.iter().any(|sp| sp.silence), "应产生 silence=true 的压缩 span");
+        assert!(
+            s.doc.spans.iter().any(|sp| sp.silence),
+            "应产生 silence=true 的压缩 span"
+        );
         assert!(s.doc.output_seconds(20.) < 19.);
         before_undo_count = s.undo_docs.len();
         assert!(before_undo_count >= 1);
@@ -303,7 +326,10 @@ fn studio_silence_shortener_preview_apply_undo_and_wheel_follow() -> Result<()> 
         let f = ui.form.borrow();
         let s = f.studio.as_ref().unwrap();
         let under_ptr = s.fraction((px - track.x) / track.w);
-        assert!((under_ptr - 0.63).abs() < 0.0005, "指针下时间未保持锚定：{under_ptr}");
+        assert!(
+            (under_ptr - 0.63).abs() < 0.0005,
+            "指针下时间未保持锚定：{under_ptr}"
+        );
     }
     // Shift+滚轮平移。
     assert!(ui.wheel_wave(px, track.y + 30., -1., false, true));
@@ -362,7 +388,10 @@ fn studio_markers_crud_navigation_split_and_set_progress() -> Result<()> {
     ui.studio_marker_op("add");
     ui.form.borrow_mut().studio.as_mut().unwrap().cursor = 0.8;
     ui.studio_marker_op("add");
-    assert_eq!(ui.form.borrow().studio.as_ref().unwrap().doc.markers.len(), 3);
+    assert_eq!(
+        ui.form.borrow().studio.as_ref().unwrap().doc.markers.len(),
+        3
+    );
 
     // 上一/下一标记边界不越界。
     ui.form.borrow_mut().studio.as_mut().unwrap().cursor = 0.0;
@@ -378,7 +407,10 @@ fn studio_markers_crud_navigation_split_and_set_progress() -> Result<()> {
     // M 键打标记（直接走 studio_key 分支）。
     ui.form.borrow_mut().studio.as_mut().unwrap().cursor = 0.6;
     assert!(ui.studio_key(VK_M));
-    assert_eq!(ui.form.borrow().studio.as_ref().unwrap().doc.markers.len(), 4);
+    assert_eq!(
+        ui.form.borrow().studio.as_ref().unwrap().doc.markers.len(),
+        4
+    );
 
     take_events(&events);
     ui.studio_marker_op("split");
@@ -396,9 +428,17 @@ fn studio_markers_crud_navigation_split_and_set_progress() -> Result<()> {
     // 删除标记与列表点击定位。
     let count_before = ui.form.borrow().studio.as_ref().unwrap().doc.markers.len();
     ui.delete_marker_at(0);
-    assert_eq!(ui.form.borrow().studio.as_ref().unwrap().doc.markers.len(), count_before - 1);
+    assert_eq!(
+        ui.form.borrow().studio.as_ref().unwrap().doc.markers.len(),
+        count_before - 1
+    );
     ui.jump_marker_index(0);
-    ui.form.borrow_mut().studio.as_mut().unwrap().selected_marker_id = None;
+    ui.form
+        .borrow_mut()
+        .studio
+        .as_mut()
+        .unwrap()
+        .selected_marker_id = None;
     let _ = first_id;
     win.set_progress(
         "clip-s",
@@ -456,7 +496,11 @@ fn library_filters_multiselect_and_batch_actions_contract() -> Result<()> {
     ui.toggle_tag_filter("会议");
     assert_eq!(ui.form.borrow().list.rows, vec![0, 1]);
     ui.toggle_tag_filter("需求");
-    assert_eq!(ui.form.borrow().list.rows, vec![0, 1], "移除需求后仍选中会议标签，两行都带会议标签");
+    assert_eq!(
+        ui.form.borrow().list.rows,
+        vec![0, 1],
+        "移除需求后仍选中会议标签，两行都带会议标签"
+    );
 
     {
         let mut f = ui.form.borrow_mut();
@@ -464,7 +508,14 @@ fn library_filters_multiselect_and_batch_actions_contract() -> Result<()> {
         f.library_query.format = Some(AudioFormat::Ogg);
     }
     ui.rebuild_library();
-    assert!(ui.form.borrow().list.rows.iter().all(|&i| ui.form.borrow().history[i].format == AudioFormat::Ogg));
+    assert!(
+        ui.form
+            .borrow()
+            .list
+            .rows
+            .iter()
+            .all(|&i| ui.form.borrow().history[i].format == AudioFormat::Ogg)
+    );
     {
         let mut f = ui.form.borrow_mut();
         f.library_query.format = None;
@@ -475,7 +526,12 @@ fn library_filters_multiselect_and_batch_actions_contract() -> Result<()> {
     {
         let f = ui.form.borrow();
         assert!(!f.list.rows.is_empty());
-        assert!(f.list.rows.iter().all(|&i| f.history[i].duration_secs().unwrap() < 30.));
+        assert!(
+            f.list
+                .rows
+                .iter()
+                .all(|&i| f.history[i].duration_secs().unwrap() < 30.)
+        );
         let sizes: Vec<u64> = f.list.rows.iter().map(|&i| f.history[i].bytes).collect();
         let mut sorted = sizes.clone();
         sorted.sort();
@@ -509,7 +565,10 @@ fn library_filters_multiselect_and_batch_actions_contract() -> Result<()> {
             .iter()
             .map(|&i| f.history[i].id.clone())
             .collect();
-        assert_eq!(f.selected_ids, expected, "Shift 范围连选应选中锚点到当前行之间所有行");
+        assert_eq!(
+            f.selected_ids, expected,
+            "Shift 范围连选应选中锚点到当前行之间所有行"
+        );
     }
 
     let ids = ui.form.borrow().selected_ids_vec();
@@ -524,12 +583,27 @@ fn library_filters_multiselect_and_batch_actions_contract() -> Result<()> {
     assert!(ui.batch_merge());
     ui.click(Control::BatchTrash);
     let evs = take_events(&events);
-    assert!(evs.iter().any(|a| matches!(a, Action::BatchFavorite(b, true) if b == &ids)));
-    assert!(evs.iter().any(|a| matches!(a, Action::BatchFavorite(b, false) if b == &ids)));
+    assert!(
+        evs.iter()
+            .any(|a| matches!(a, Action::BatchFavorite(b, true) if b == &ids))
+    );
+    assert!(
+        evs.iter()
+            .any(|a| matches!(a, Action::BatchFavorite(b, false) if b == &ids))
+    );
     assert!(evs.iter().any(|a| matches!(a, Action::BatchAddTags(b, tags) if b == &ids && tags == &vec!["重点".to_string(), "复盘".to_string()])));
-    assert!(evs.iter().any(|a| matches!(a, Action::Choose(Picker::BatchExportFolder(b, _, _)) if b == &ids)));
-    assert!(evs.iter().any(|a| matches!(a, Action::BatchMerge(b) if b == &ids)));
-    assert!(evs.iter().any(|a| matches!(a, Action::BatchTrash(b) if b == &ids)));
+    assert!(
+        evs.iter()
+            .any(|a| matches!(a, Action::Choose(Picker::BatchExportFolder(b, _, _)) if b == &ids))
+    );
+    assert!(
+        evs.iter()
+            .any(|a| matches!(a, Action::BatchMerge(b) if b == &ids))
+    );
+    assert!(
+        evs.iter()
+            .any(|a| matches!(a, Action::BatchTrash(b) if b == &ids))
+    );
 
     // 非法标签不发出批量打标签动作。
     {
@@ -538,37 +612,51 @@ fn library_filters_multiselect_and_batch_actions_contract() -> Result<()> {
             .texts
             .insert(FieldId::BatchTags, "含,分隔,重复,超额".to_string());
         // 标签本身不含逗号可成功，改成单个标签超长验证失败分支。
-        ui.form
-            .borrow_mut()
-            .texts
-            .insert(FieldId::BatchTags, "这是一个超过二十个字符限制的标签名称一二三四五".to_string());
+        ui.form.borrow_mut().texts.insert(
+            FieldId::BatchTags,
+            "这是一个超过二十个字符限制的标签名称一二三四五".to_string(),
+        );
     }
     assert!(!ui.apply_batch_tags());
-    assert!(!take_events(&events).iter().any(|a| matches!(a, Action::BatchAddTags(..))));
+    assert!(
+        !take_events(&events)
+            .iter()
+            .any(|a| matches!(a, Action::BatchAddTags(..)))
+    );
 
     // 最近删除视图与二次确认彻底删除/清空。
     ui.click(Control::ToggleTrash);
     assert!(ui.form.borrow().library_query.in_trash);
     assert_eq!(ui.form.borrow().list.rows.len(), 2);
-    assert!(ui
-        .form
-        .borrow()
-        .list
-        .rows
-        .iter()
-        .all(|&i| ui.form.borrow().history[i].deleted_at.is_some()));
+    assert!(
+        ui.form
+            .borrow()
+            .list
+            .rows
+            .iter()
+            .all(|&i| ui.form.borrow().history[i].deleted_at.is_some())
+    );
     take_events(&events);
     ui.select_row(0, false, false);
     assert!(ui.restore_batch());
-    assert!(matches!(take_events(&events).as_slice(), [Action::RestoreBatch(_)]));
+    assert!(matches!(
+        take_events(&events).as_slice(),
+        [Action::RestoreBatch(_)]
+    ));
     ui.select_row(1, false, false);
     assert!(!ui.purge_batch());
     assert!(take_events(&events).is_empty());
     assert!(ui.purge_batch());
-    assert!(matches!(take_events(&events).as_slice(), [Action::PurgeBatch(_)]));
+    assert!(matches!(
+        take_events(&events).as_slice(),
+        [Action::PurgeBatch(_)]
+    ));
     assert!(!ui.empty_trash());
     assert!(ui.empty_trash());
-    assert!(matches!(take_events(&events).as_slice(), [Action::EmptyTrash]));
+    assert!(matches!(
+        take_events(&events).as_slice(),
+        [Action::EmptyTrash]
+    ));
 
     // 单条标签/备注原生编辑模态保存。
     ui.open_meta_modal("clip-1".to_string());
@@ -585,7 +673,11 @@ fn library_filters_multiselect_and_batch_actions_contract() -> Result<()> {
     assert!(ui.form.borrow().meta_modal.is_none());
     let meta_ev = take_events(&events);
     assert!(meta_ev.iter().any(|a| matches!(a, Action::SetTags(id, t) if id == "clip-1" && t.contains(&"中文标签".to_string()))));
-    assert!(meta_ev.iter().any(|a| matches!(a, Action::SetNote(id, n) if id == "clip-1" && n == "中文备注内容")));
+    assert!(
+        meta_ev
+            .iter()
+            .any(|a| matches!(a, Action::SetNote(id, n) if id == "clip-1" && n == "中文备注内容"))
+    );
     Ok(())
 }
 
@@ -605,7 +697,14 @@ fn native_editor_pool_reuses_hwnds_without_cross_field_bleed_and_chinese_text() 
         .expect("History 应有批量标签编辑器");
     let hwnd_batch = ui.editors[slot_batch];
     native::set_text(hwnd_batch, "中文标签A, 标签B");
-    assert_eq!(ui.form.borrow().texts.get(&FieldId::BatchTags).map(String::as_str), Some("中文标签A, 标签B"));
+    assert_eq!(
+        ui.form
+            .borrow()
+            .texts
+            .get(&FieldId::BatchTags)
+            .map(String::as_str),
+        Some("中文标签A, 标签B")
+    );
     assert_eq!(ui.form.borrow().list.query, "");
 
     // 切到 Delivery 规则页，池槽位重新绑定到规则字段，批量标签草稿不被覆盖成规则值。
@@ -618,12 +717,26 @@ fn native_editor_pool_reuses_hwnds_without_cross_field_bleed_and_chinese_text() 
         .position(|&f| f == Some(FieldId::RuleName))
         .expect("Delivery 应有规则名称编辑器");
     native::set_text(ui.editors[slot_name], "微信专属规则");
-    assert_eq!(ui.form.borrow().texts.get(&FieldId::RuleName).map(String::as_str), Some("微信专属规则"));
+    assert_eq!(
+        ui.form
+            .borrow()
+            .texts
+            .get(&FieldId::RuleName)
+            .map(String::as_str),
+        Some("微信专属规则")
+    );
     // 切回 History，批量标签草稿仍为原值（池复用不串字段）。
     ui.click(Control::Nav(Page::History));
     let text_now = field_default_text_of(ui, FieldId::BatchTags);
     assert_eq!(text_now, "中文标签A, 标签B");
-    assert_eq!(ui.form.borrow().texts.get(&FieldId::RuleName).map(String::as_str), Some("微信专属规则"));
+    assert_eq!(
+        ui.form
+            .borrow()
+            .texts
+            .get(&FieldId::RuleName)
+            .map(String::as_str),
+        Some("微信专属规则")
+    );
     take_events(&events);
     Ok(())
 }
@@ -649,9 +762,16 @@ fn profiles_crud_validation_and_delivery_overrides() -> Result<()> {
         .texts
         .insert(FieldId::RulePattern, "   ".into());
     assert!(!ui.apply_rule(false));
-    assert_eq!(ui.form.borrow().settings.profiles[0].pattern, original_pattern);
+    assert_eq!(
+        ui.form.borrow().settings.profiles[0].pattern,
+        original_pattern
+    );
     assert!(ui.form.borrow().warning);
-    assert!(!take_events(&events).iter().any(|a| matches!(a, Action::Save(..))));
+    assert!(
+        !take_events(&events)
+            .iter()
+            .any(|a| matches!(a, Action::Save(..)))
+    );
 
     // 合法字段与覆盖策略写入内存 profiles。
     {
@@ -679,12 +799,19 @@ fn profiles_crud_validation_and_delivery_overrides() -> Result<()> {
         assert!(p.hotkey_disabled);
         assert!(f.settings.validate().is_ok());
     }
-    assert!(take_events(&events).iter().any(|a| matches!(a, Action::Save(s, false) if s.profiles.len() == 1)));
+    assert!(
+        take_events(&events)
+            .iter()
+            .any(|a| matches!(a, Action::Save(s, false) if s.profiles.len() == 1))
+    );
 
     ui.click(Control::RuleBuiltinMenu); // 无命中菜单锚点时安全忽略，不崩溃
     ui.add_builtin_rule_at(0);
     assert_eq!(ui.form.borrow().settings.profiles.len(), 2);
-    assert!(ui.form.borrow().settings.validate().is_ok(), "内置模板重复 id 自动去重");
+    assert!(
+        ui.form.borrow().settings.validate().is_ok(),
+        "内置模板重复 id 自动去重"
+    );
     ui.click(Control::RuleDelete);
     assert_eq!(ui.form.borrow().settings.profiles.len(), 1);
     Ok(())
@@ -699,7 +826,7 @@ fn presets_hotkeys_and_theme_settings_validation() -> Result<()> {
     // 主题与强调色立即反映在布局调色板。
     ui.click(Control::Theme(ThemeMode::Light));
     ui.click(Control::Accent(AccentColor::Blue));
-    assert!(ui.layout().pal.dark == false);
+    assert!(!ui.layout().pal.dark);
     assert_eq!(ui.layout().pal.accent, AccentColor::Blue.rgb());
     ui.click(Control::Theme(ThemeMode::Dark));
     assert!(ui.layout().pal.dark);
@@ -707,7 +834,10 @@ fn presets_hotkeys_and_theme_settings_validation() -> Result<()> {
     // 导出预设新增、编辑校验、删除、恢复内置。
     let base_presets = ui.form.borrow().settings.export_presets.len();
     ui.click(Control::PresetNew);
-    assert_eq!(ui.form.borrow().settings.export_presets.len(), base_presets + 1);
+    assert_eq!(
+        ui.form.borrow().settings.export_presets.len(),
+        base_presets + 1
+    );
     ui.form
         .borrow_mut()
         .texts
@@ -742,14 +872,28 @@ fn presets_hotkeys_and_theme_settings_validation() -> Result<()> {
     assert_eq!(ui.form.borrow().settings.hotkey, main_key);
 
     // 可选项绑新键成功，随后 footer 保存 emit Action::Save；人为制造冲突后保存拦截。
-    assert!(ui.try_assign_hotkey(HotkeySlot::Studio, Shortcut { key: 0x70, modifiers: 2 }));
+    assert!(ui.try_assign_hotkey(
+        HotkeySlot::Studio,
+        Shortcut {
+            key: 0x70,
+            modifiers: 2
+        }
+    ));
     assert!(ui.form.borrow().settings.hotkeys.studio.is_some());
     ui.save();
-    assert!(take_events(&events).iter().any(|a| matches!(a, Action::Save(..))));
+    assert!(
+        take_events(&events)
+            .iter()
+            .any(|a| matches!(a, Action::Save(..)))
+    );
     ui.form.borrow_mut().settings.hotkeys.pause_all = Some(main_key);
     take_events(&events);
     ui.save();
-    assert!(!take_events(&events).iter().any(|a| matches!(a, Action::Save(..))));
+    assert!(
+        !take_events(&events)
+            .iter()
+            .any(|a| matches!(a, Action::Save(..)))
+    );
     assert!(ui.form.borrow().warning);
     Ok(())
 }
@@ -763,7 +907,10 @@ fn sound_settings_toggles_preview_and_queue_diagnostics_contract() -> Result<()>
         ui.click(Control::SoundEnabled);
         assert!(ui.form.borrow().settings.sound.enabled);
         ui.click(Control::SoundEventToggle(SoundEvent::Alert));
-        assert_eq!(ui.form.borrow().settings.sound.events.get("alert"), Some(&false));
+        assert_eq!(
+            ui.form.borrow().settings.sound.events.get("alert"),
+            Some(&false)
+        );
         ui.click(Control::SoundPreview(SoundEvent::Start));
         assert!(take_events(&events).is_empty());
     }
@@ -774,7 +921,10 @@ fn sound_settings_toggles_preview_and_queue_diagnostics_contract() -> Result<()>
     draw_frame_only(&win.ui, 96, 960, 640)?;
     assert!(win.ui.control_area(Control::RetryQueue).is_some());
     win.ui.click(Control::RetryQueue);
-    assert!(matches!(take_events(&events).as_slice(), [Action::RetryFailedJobs]));
+    assert!(matches!(
+        take_events(&events).as_slice(),
+        [Action::RetryFailedJobs]
+    ));
     win.set_queue_status(0, 0, 0, "");
     draw_frame_only(&win.ui, 96, 960, 640)?;
     assert!(win.ui.control_area(Control::RetryQueue).is_none());
@@ -783,21 +933,21 @@ fn sound_settings_toggles_preview_and_queue_diagnostics_contract() -> Result<()>
     let report = DiagReport {
         items: vec![
             DiagItem {
-                id: "mic".into(),
+                id: "mic",
                 name: "麦克风权限与设备".into(),
                 status: DiagStatus::Ok,
                 detail: "检测到 2 个可用麦克风设备。".into(),
                 fix: "无需处理。".into(),
             },
             DiagItem {
-                id: "disk".into(),
+                id: "disk",
                 name: "磁盘剩余空间".into(),
                 status: DiagStatus::Warn,
                 detail: "剩余空间约 800 MB，低于建议阈值。".into(),
                 fix: "建议清理「最近删除」或迁移录音目录。".into(),
             },
             DiagItem {
-                id: "hk".into(),
+                id: "hk",
                 name: "全局快捷键冲突".into(),
                 status: DiagStatus::Error,
                 detail: "快捷键 Ctrl+Alt+M 已被其他软件注册。".into(),
@@ -815,14 +965,20 @@ fn sound_settings_toggles_preview_and_queue_diagnostics_contract() -> Result<()>
         .texts
         .insert(FieldId::SimTarget, "WeChat.exe".into());
     win.ui.click(Control::SimulateDelivery);
-    assert!(take_events(&events)
-        .iter()
-        .any(|a| matches!(a, Action::SimulateDelivery(t) if t == "WeChat.exe")));
+    assert!(
+        take_events(&events)
+            .iter()
+            .any(|a| matches!(a, Action::SimulateDelivery(t) if t == "WeChat.exe"))
+    );
     win.set_diag_text("目标：微信\n投递策略：文件剪贴板粘贴\n热键：允许");
     assert!(win.ui.form.borrow().diag_text.contains("剪贴板"));
     take_events(&events);
     win.ui.click(Control::RunDiagnostics);
-    assert!(take_events(&events).iter().any(|a| matches!(a, Action::RunDiagnostics)));
+    assert!(
+        take_events(&events)
+            .iter()
+            .any(|a| matches!(a, Action::RunDiagnostics))
+    );
 
     let (ok, bad) = crate::settings::actions_v2::filter_audio_paths(vec![
         PathBuf::from("a.WAV"),
@@ -841,7 +997,11 @@ fn sound_settings_toggles_preview_and_queue_diagnostics_contract() -> Result<()>
     imported.accent = AccentColor::Violet;
     win.apply_imported_settings(&imported);
     assert_eq!(win.ui.form.borrow().settings.format, AudioFormat::Wav);
-    assert_eq!(win.ui.form.borrow().history.len(), history_len_before, "导入配置不能清空录音列表");
+    assert_eq!(
+        win.ui.form.borrow().history.len(),
+        history_len_before,
+        "导入配置不能清空录音列表"
+    );
     Ok(())
 }
 
@@ -863,9 +1023,10 @@ fn palette_keyboard_mouse_actions_and_modal_isolation() -> Result<()> {
     {
         let hits = ui.hits.borrow();
         assert!(!hits.is_empty());
-        assert!(hits
-            .iter()
-            .all(|h| matches!(h.control, Control::PaletteItem(_) | Control::Field(FieldId::PaletteQuery))));
+        assert!(hits.iter().all(|h| matches!(
+            h.control,
+            Control::PaletteItem(_) | Control::Field(FieldId::PaletteQuery)
+        )));
     }
 
     // 清空查询保证候选充足，键盘导航选择后发 PaletteCommand 并关闭面板。
@@ -874,7 +1035,10 @@ fn palette_keyboard_mouse_actions_and_modal_isolation() -> Result<()> {
     assert!(first_action_len > 5);
     let selected_before = ui.form.borrow().palette.as_ref().unwrap().selected_index();
     ui.palette_key(VK_DOWN);
-    assert_eq!(ui.form.borrow().palette.as_ref().unwrap().selected_index(), selected_before + 1);
+    assert_eq!(
+        ui.form.borrow().palette.as_ref().unwrap().selected_index(),
+        selected_before + 1
+    );
     ui.palette_key(VK_PRIOR);
     ui.palette_key(VK_NEXT);
     take_events(&events);
@@ -882,7 +1046,9 @@ fn palette_keyboard_mouse_actions_and_modal_isolation() -> Result<()> {
     assert!(!win.is_palette_open());
     let evs = take_events(&events);
     assert_eq!(
-        evs.iter().filter(|a| matches!(a, Action::PaletteCommand(_))).count(),
+        evs.iter()
+            .filter(|a| matches!(a, Action::PaletteCommand(_)))
+            .count(),
         1,
         "执行一次命令应恰好透传一个 PaletteCommand：{evs:?}"
     );
@@ -901,7 +1067,11 @@ fn palette_keyboard_mouse_actions_and_modal_isolation() -> Result<()> {
     win.set_palette_query("");
     ui.click(Control::PaletteItem(1));
     assert!(!win.is_palette_open());
-    assert!(take_events(&events).iter().any(|a| matches!(a, Action::PaletteCommand(_))));
+    assert!(
+        take_events(&events)
+            .iter()
+            .any(|a| matches!(a, Action::PaletteCommand(_)))
+    );
 
     // 全局 open_palette_page 辅助方法覆盖 5 个页面枚举。
     win.open_palette_page(crate::palette::PalettePage::Diagnostics);
@@ -920,13 +1090,24 @@ fn onboarding_three_steps_skip_finish_and_open_studio_clip() -> Result<()> {
     assert!(ui.form.borrow().onboarding.is_some());
     assert_eq!(ui.form.borrow().page, Page::Record);
     ui.click(Control::OnbDevice(1));
-    assert_eq!(ui.form.borrow().settings.device_id.as_deref(), Some("mic-b"));
+    assert_eq!(
+        ui.form.borrow().settings.device_id.as_deref(),
+        Some("mic-b")
+    );
     ui.click(Control::OnbTest);
-    assert!(take_events(&events).iter().any(|a| matches!(a, Action::Test(_))));
+    assert!(
+        take_events(&events)
+            .iter()
+            .any(|a| matches!(a, Action::Test(_)))
+    );
     win.set_activity(Activity::Testing, false);
     win.level(Duration::from_secs(1), 0.5);
     ui.click(Control::OnbTest); // 再次点击停止测试
-    assert!(take_events(&events).iter().any(|a| matches!(a, Action::EndTest)));
+    assert!(
+        take_events(&events)
+            .iter()
+            .any(|a| matches!(a, Action::EndTest))
+    );
     win.set_activity(Activity::Idle, false);
 
     ui.click(Control::OnbNext); // 第 2 步
@@ -939,16 +1120,22 @@ fn onboarding_three_steps_skip_finish_and_open_studio_clip() -> Result<()> {
     ui.click(Control::OnbFinish);
     assert!(ui.form.borrow().onboarding.is_none());
     assert!(ui.form.borrow().settings.onboarded);
-    assert!(take_events(&events)
-        .iter()
-        .any(|a| matches!(a, Action::Save(s, false) if s.onboarded && s.copy_only)));
+    assert!(
+        take_events(&events)
+            .iter()
+            .any(|a| matches!(a, Action::Save(s, false) if s.onboarded && s.copy_only))
+    );
 
     // 跳过引导同样持久化 onboarded=true。
     win.show_onboarding();
     assert!(ui.form.borrow().onboarding.is_some());
     ui.click(Control::OnbSkip);
     assert!(ui.form.borrow().settings.onboarded && ui.form.borrow().onboarding.is_none());
-    assert!(take_events(&events).iter().any(|a| matches!(a, Action::Save(s, false) if s.onboarded)));
+    assert!(
+        take_events(&events)
+            .iter()
+            .any(|a| matches!(a, Action::Save(s, false) if s.onboarded))
+    );
 
     // 外部 open_studio_clip 直接打开指定录音并确保窗口显示。
     win.open_studio_clip("clip-1");
@@ -1073,7 +1260,7 @@ fn draw_frame_only(ui: &Ui, dpi: u32, width: i32, height: i32) -> Result<(Vec<u8
 
         // 汇总平均亮度（BGRA 字节序转 RGB，忽略 GDI 清零的 alpha 通道）。
         let mut sum = 0f64;
-        for px in pix.chunks_exact(4) {
+        for px in pix.as_chunks::<4>().0.iter() {
             let (b, g, r) = (px[0] as f64, px[1] as f64, px[2] as f64);
             sum += 0.299 * r + 0.587 * g + 0.114 * b;
         }
@@ -1084,7 +1271,12 @@ fn draw_frame_only(ui: &Ui, dpi: u32, width: i32, height: i32) -> Result<(Vec<u8
         let logical_h = height as f32;
         for hit in ui.hits.borrow().iter() {
             let r = hit.area;
-            assert!(r.w > 0. && r.h > 0., "{:?} 命中区域尺寸非法：{:?}", hit.control, r);
+            assert!(
+                r.w > 0. && r.h > 0.,
+                "{:?} 命中区域尺寸非法：{:?}",
+                hit.control,
+                r
+            );
             assert!(
                 r.x >= -0.01
                     && r.y >= -0.01
@@ -1106,7 +1298,7 @@ fn save_png(dir: &Path, name: &str, w: i32, h: i32, bgra: &[u8]) -> Result<PathB
     let mut enc = png::Encoder::new(file, w as u32, h as u32);
     enc.set_color(png::ColorType::Rgb);
     let mut rgb = Vec::with_capacity((w * h * 3) as usize);
-    for px in bgra.chunks_exact(4) {
+    for px in bgra.as_chunks::<4>().0.iter() {
         rgb.extend_from_slice(&[px[2], px[1], px[0]]);
     }
     enc.write_header()?.write_image_data(&rgb)?;
@@ -1129,7 +1321,7 @@ fn offscreen_png_previews_dark_light_dpi_and_hit_bounds() -> Result<()> {
         }
         // 非纯色检查：采样颜色桶至少 20 种。
         let mut buckets = std::collections::HashSet::new();
-        for px in pix.chunks_exact(4).step_by(97) {
+        for px in pix.as_chunks::<4>().0.iter().step_by(97) {
             buckets.insert((px[0] >> 4, px[1] >> 4, px[2] >> 4));
         }
         assert!(buckets.len() > 20, "{name} 画面接近纯色");
@@ -1156,7 +1348,10 @@ fn offscreen_png_previews_dark_light_dpi_and_hit_bounds() -> Result<()> {
     ui.click(Control::Nav(Page::Record));
     win.set_activity(Activity::Recording, true);
     for i in 0..60 {
-        win.level(Duration::from_millis(40 * i), 0.08 + 0.4 * ((i % 9) as f32 / 9.));
+        win.level(
+            Duration::from_millis(40 * i),
+            0.08 + 0.4 * ((i % 9) as f32 / 9.),
+        );
     }
     win.dual_level(0.45, 0.28);
     snap("record_dark", 96, 960, 640, true)?;
@@ -1184,12 +1379,10 @@ fn offscreen_png_previews_dark_light_dpi_and_hit_bounds() -> Result<()> {
         ui.form.borrow_mut().scroll = candidate as f32;
         ui.update();
         draw_frame_only(ui, 96, 960, 660)?;
-        let name_visible = ui
-            .layout()
-            .editors
-            .iter()
-            .enumerate()
-            .any(|(i, r)| r.is_some() && ui.layout().editor_fields[i] == Some(FieldId::RuleName));
+        let name_visible =
+            ui.layout().editors.iter().enumerate().any(|(i, r)| {
+                r.is_some() && ui.layout().editor_fields[i] == Some(FieldId::RuleName)
+            });
         if ui.control_area(Control::RuleApply).is_some() && name_visible {
             chosen = candidate as f32;
             break;
@@ -1197,7 +1390,10 @@ fn offscreen_png_previews_dark_light_dpi_and_hit_bounds() -> Result<()> {
     }
     ui.form.borrow_mut().scroll = chosen;
     ui.update();
-    assert!(ui.control_area(Control::RuleApply).is_some(), "应能滚动到规则编辑按钮");
+    assert!(
+        ui.control_area(Control::RuleApply).is_some(),
+        "应能滚动到规则编辑按钮"
+    );
     snap("delivery_rules_dark", 96, 960, 660, true)?;
     set_theme(ThemeMode::Light, AccentColor::Blue);
     ui.form.borrow_mut().scroll = chosen;
@@ -1256,7 +1452,12 @@ fn offscreen_png_previews_dark_light_dpi_and_hit_bounds() -> Result<()> {
         ui.update();
         draw_frame_only(ui, 96, 1000, 680)?;
         if ui.control_area(Control::SplitMarkers).is_some()
-            && ui.form.borrow().studio.as_ref().is_some_and(|s| s.marker_page == 0)
+            && ui
+                .form
+                .borrow()
+                .studio
+                .as_ref()
+                .is_some_and(|s| s.marker_page == 0)
         {
             marker_scroll = Some(candidate as f32);
             break;
@@ -1289,7 +1490,10 @@ fn offscreen_png_previews_dark_light_dpi_and_hit_bounds() -> Result<()> {
         ui.form.borrow_mut().scroll = candidate as f32;
         ui.update();
         draw_frame_only(ui, 96, 960, 660)?;
-        if ui.control_area(Control::SoundPreview(SoundEvent::Success)).is_some() {
+        if ui
+            .control_area(Control::SoundPreview(SoundEvent::Success))
+            .is_some()
+        {
             pref_sound_scroll = candidate as f32;
             break;
         }
@@ -1304,21 +1508,22 @@ fn offscreen_png_previews_dark_light_dpi_and_hit_bounds() -> Result<()> {
     let report = DiagReport {
         items: vec![
             DiagItem {
-                id: "mic".into(),
+                id: "mic",
                 name: "麦克风权限与设备".into(),
                 status: DiagStatus::Ok,
                 detail: "检测到 USB 电容麦克风与耳机麦克风，系统麦克风隐私权限已开启。".into(),
                 fix: "无需处理。".into(),
             },
             DiagItem {
-                id: "disk".into(),
+                id: "disk",
                 name: "磁盘剩余空间".into(),
                 status: DiagStatus::Warn,
                 detail: "录音目录所在磁盘剩余空间约 780 MB，低于 1 GB 建议线。".into(),
-                fix: "建议在「发送与存储」迁移录音目录，或进入录音库「最近删除」清理旧文件。".into(),
+                fix: "建议在「发送与存储」迁移录音目录，或进入录音库「最近删除」清理旧文件。"
+                    .into(),
             },
             DiagItem {
-                id: "hk".into(),
+                id: "hk",
                 name: "全局快捷键冲突".into(),
                 status: DiagStatus::Error,
                 detail: "快捷键 Alt+F12 已被其他常驻软件注册，全局按下时可能无响应。".into(),
@@ -1354,7 +1559,12 @@ fn offscreen_png_previews_dark_light_dpi_and_hit_bounds() -> Result<()> {
     win.level(Duration::from_secs(1), 0.38);
     snap("onboarding_step1_dark", 96, 960, 640, true)?;
     ui.click(Control::OnbNext);
-    ui.form.borrow_mut().onboarding.as_mut().unwrap().hotkey_verified = true;
+    ui.form
+        .borrow_mut()
+        .onboarding
+        .as_mut()
+        .unwrap()
+        .hotkey_verified = true;
     snap("onboarding_hotkey_dark", 96, 960, 640, true)?;
     set_theme(ThemeMode::Light, AccentColor::Coral);
     ui.click(Control::OnbSkipTestNext);
@@ -1380,13 +1590,22 @@ fn offscreen_png_previews_dark_light_dpi_and_hit_bounds() -> Result<()> {
     // 面板仍保持打开，设置浅色主题后重算。
     win.set_palette_query("录音");
     let (p2, pw2, ph2, avg2) = draw_frame_only(ui, 192, 960, 640)?;
-    assert!(avg2 > 170., "浅色命令面板 200% 平均亮度应 >170，实际 {avg2:.1}");
+    assert!(
+        avg2 > 170.,
+        "浅色命令面板 200% 平均亮度应 >170，实际 {avg2:.1}"
+    );
     saved.push(save_png(&dir, "palette_light_200", pw2, ph2, &p2)?);
     win.close_palette();
 
-    let mut paths: Vec<String> = saved.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+    let mut paths: Vec<String> = saved
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
     paths.sort();
-    eprintln!("=== VoiceDrop 设置/剪辑台离屏 PNG 预览目录: {} ===", dir.display());
+    eprintln!(
+        "=== VoiceDrop 设置/剪辑台离屏 PNG 预览目录: {} ===",
+        dir.display()
+    );
     for p in &paths {
         eprintln!("PNG: {p}");
     }

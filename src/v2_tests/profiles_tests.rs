@@ -31,7 +31,11 @@ fn custom_rule(id: &str, pattern: &str) -> AppProfile {
 fn builtin_profiles_are_valid_and_have_unique_ids() {
     let builtins = builtin_profiles();
     assert_eq!(builtins.len(), 30);
-    assert!(builtins.iter().all(|p| p.builtin && p.enabled && p.validate().is_ok()));
+    assert!(
+        builtins
+            .iter()
+            .all(|p| p.builtin && p.enabled && p.validate().is_ok())
+    );
     let ids: HashSet<_> = builtins.iter().map(|p| p.id.as_str()).collect();
     assert_eq!(ids.len(), builtins.len());
 }
@@ -39,10 +43,18 @@ fn builtin_profiles_are_valid_and_have_unique_ids() {
 #[test]
 fn codex_uses_default_mode_and_ui_attach_pipeline() {
     let codex = target("Codex.exe", "Codex", true);
-    for mode in [CodexMode::Local, CodexMode::CopyOnly, CodexMode::Attach, CodexMode::Send] {
+    for mode in [
+        CodexMode::Local,
+        CodexMode::CopyOnly,
+        CodexMode::Attach,
+        CodexMode::Send,
+    ] {
         let plan = resolve_delivery(&codex, &[], AudioFormat::M4a, mode);
         assert_eq!(plan.matched_profile.as_deref(), Some("codex"));
-        assert_eq!(plan.mode, mode, "p.id == codex 且 is_codex 时应采用传入 default_mode");
+        assert_eq!(
+            plan.mode, mode,
+            "p.id == codex 且 is_codex 时应采用传入 default_mode"
+        );
         assert_eq!(plan.strategy, DeliveryStrategy::UiAttach);
         assert_eq!(plan.format, AudioFormat::M4a);
         assert!(plan.is_codex);
@@ -64,7 +76,10 @@ fn codex_uses_default_mode_and_ui_attach_pipeline() {
 fn wechat_feishu_slack_telegram_strategies_and_modes() {
     let default_mode = CodexMode::Send;
 
-    for (exe, id, name) in [("WeChat.exe", "wechat", "微信"), ("weixin.exe", "weixin", "微信（新版）")] {
+    for (exe, id, name) in [
+        ("WeChat.exe", "wechat", "微信"),
+        ("weixin.exe", "weixin", "微信（新版）"),
+    ] {
         let t = target(exe, "微信", false);
         let plan = resolve_delivery(&t, &[], AudioFormat::Mp3, default_mode);
         assert_eq!(plan.matched_profile.as_deref(), Some(id));
@@ -80,7 +95,11 @@ fn wechat_feishu_slack_telegram_strategies_and_modes() {
         let t = target(exe, "聊天窗口", false);
         let plan = resolve_delivery(&t, &[], AudioFormat::M4a, default_mode);
         assert_eq!(plan.strategy, DeliveryStrategy::ClipboardPaste, "exe={exe}");
-        assert_eq!(plan.mode, CodexMode::CopyOnly, "exe={exe} 内置 mode 固定为 CopyOnly");
+        assert_eq!(
+            plan.mode,
+            CodexMode::CopyOnly,
+            "exe={exe} 内置 mode 固定为 CopyOnly"
+        );
         assert!(!is_hotkey_disabled(&t, &[]));
     }
 }
@@ -135,10 +154,19 @@ fn profile_matches_supports_exe_title_and_process_or_title() {
 
     let exe_rule = custom_rule("exe-r", "wechat");
     assert!(profile_matches(&exe_rule, &t));
-    assert!(profile_matches(&exe_rule, &target("WECHAT", "任意标题", false)));
-    assert!(!profile_matches(&exe_rule, &target("wechat2.exe", "", false)));
+    assert!(profile_matches(
+        &exe_rule,
+        &target("WECHAT", "任意标题", false)
+    ));
+    assert!(!profile_matches(
+        &exe_rule,
+        &target("wechat2.exe", "", false)
+    ));
     // normalize_exe 只做 trim + 补 .exe，不解析完整路径
-    assert!(!profile_matches(&exe_rule, &target(r"C:\Tools\WeChat.exe", "", false)));
+    assert!(!profile_matches(
+        &exe_rule,
+        &target(r"C:\Tools\WeChat.exe", "", false)
+    ));
 
     let title_rule = AppProfile {
         match_kind: MatchKind::TitleContains,
@@ -146,14 +174,20 @@ fn profile_matches_supports_exe_title_and_process_or_title() {
         ..custom_rule("title-r", "ignored")
     };
     assert!(profile_matches(&title_rule, &t));
-    assert!(!profile_matches(&title_rule, &target("wechat.exe", "闲聊", false)));
+    assert!(!profile_matches(
+        &title_rule,
+        &target("wechat.exe", "闲聊", false)
+    ));
 
     let ascii_title = AppProfile {
         match_kind: MatchKind::TitleContains,
         pattern: "report".to_string(),
         ..title_rule.clone()
     };
-    assert!(profile_matches(&ascii_title, &target("x.exe", "Weekly REPORT 2026", false)));
+    assert!(profile_matches(
+        &ascii_title,
+        &target("x.exe", "Weekly REPORT 2026", false)
+    ));
 
     let both_rule = AppProfile {
         match_kind: MatchKind::ProcessOrTitle,
@@ -167,12 +201,30 @@ fn profile_matches_supports_exe_title_and_process_or_title() {
         pattern: "wechat".to_string(),
         ..title_rule.clone()
     };
-    assert!(profile_matches(&exe_both, &target("wechat.exe", "完全无关", false)));
-    assert!(!profile_matches(&exe_both, &target("other.exe", "完全无关", false)));
+    assert!(profile_matches(
+        &exe_both,
+        &target("wechat.exe", "完全无关", false)
+    ));
+    assert!(!profile_matches(
+        &exe_both,
+        &target("other.exe", "完全无关", false)
+    ));
 
     // 禁用规则或空白 pattern 一律不匹配
-    assert!(!profile_matches(&AppProfile { enabled: false, ..title_rule }, &t));
-    assert!(!profile_matches(&AppProfile { pattern: "  ".to_string(), ..custom_rule("blank", "wechat.exe") }, &t));
+    assert!(!profile_matches(
+        &AppProfile {
+            enabled: false,
+            ..title_rule
+        },
+        &t
+    ));
+    assert!(!profile_matches(
+        &AppProfile {
+            pattern: "  ".to_string(),
+            ..custom_rule("blank", "wechat.exe")
+        },
+        &t
+    ));
 }
 
 #[test]
@@ -193,15 +245,21 @@ fn resolve_profile_custom_priorities_and_disable_semantics() {
     let mut user_custom = custom_rule("user-custom-wechat", "wechat.exe");
     user_custom.name = "纯自定义".to_string();
     assert_eq!(
-        resolve_profile(&wechat, std::slice::from_ref(&user_builtin)).unwrap().id,
+        resolve_profile(&wechat, std::slice::from_ref(&user_builtin))
+            .unwrap()
+            .id,
         "user-builtin-wechat"
     );
     assert_eq!(
-        resolve_profile(&wechat, &[user_builtin, user_custom.clone()]).unwrap().id,
+        resolve_profile(&wechat, &[user_builtin, user_custom.clone()])
+            .unwrap()
+            .id,
         "user-custom-wechat"
     );
     assert_eq!(
-        resolve_profile(&wechat, &[user_custom, custom_rule("x", "other.exe")]).unwrap().id,
+        resolve_profile(&wechat, &[user_custom, custom_rule("x", "other.exe")])
+            .unwrap()
+            .id,
         "user-custom-wechat"
     );
 
@@ -212,7 +270,12 @@ fn resolve_profile_custom_priorities_and_disable_semantics() {
         ..custom_rule("wechat", "wechat.exe")
     };
     assert!(resolve_profile(&wechat, std::slice::from_ref(&disabled_wechat)).is_none());
-    let plan = resolve_delivery(&wechat, std::slice::from_ref(&disabled_wechat), AudioFormat::M4a, CodexMode::Attach);
+    let plan = resolve_delivery(
+        &wechat,
+        std::slice::from_ref(&disabled_wechat),
+        AudioFormat::M4a,
+        CodexMode::Attach,
+    );
     assert_eq!(plan.matched_profile, None);
     assert_eq!(plan.strategy, DeliveryStrategy::Auto);
     assert_eq!(plan.target_name, "WeChat");
@@ -224,7 +287,12 @@ fn resolve_profile_custom_priorities_and_disable_semantics() {
         builtin: true,
         ..custom_rule("wechat", "wechat.exe")
     };
-    assert_eq!(resolve_profile(&wechat, &[disabled_builtin_flag]).unwrap().id, "wechat");
+    assert_eq!(
+        resolve_profile(&wechat, &[disabled_builtin_flag])
+            .unwrap()
+            .id,
+        "wechat"
+    );
 
     // 非内置 enabled: false 的条目本身也不参与 is_hotkey_disabled 匹配
     assert!(!is_hotkey_disabled(&wechat, &[disabled_wechat]));
@@ -234,7 +302,10 @@ fn resolve_profile_custom_priorities_and_disable_semantics() {
 fn is_hotkey_disabled_custom_overrides_and_builtin_disable() {
     let zoom = target("Zoom.exe", "Zoom Meeting", false);
     let allow_in_zoom = custom_rule("zoom-custom-hotkey", "Zoom.exe");
-    assert!(!is_hotkey_disabled(&zoom, std::slice::from_ref(&allow_in_zoom)));
+    assert!(!is_hotkey_disabled(
+        &zoom,
+        std::slice::from_ref(&allow_in_zoom)
+    ));
 
     // 通过禁用 meeting-zoom 内置规则让内置循环跳过它
     let disable_builtin = AppProfile {
@@ -248,7 +319,10 @@ fn is_hotkey_disabled_custom_overrides_and_builtin_disable() {
         hotkey_disabled: true,
         ..custom_rule("wechat-no-hk", "WeChat.exe")
     };
-    assert!(is_hotkey_disabled(&target("WeChat.exe", "微信", false), &[disable_wechat_hk]));
+    assert!(is_hotkey_disabled(
+        &target("WeChat.exe", "微信", false),
+        &[disable_wechat_hk]
+    ));
 }
 
 #[test]
@@ -266,11 +340,17 @@ fn limit_warning_boundaries_and_zero_unlimited() {
     assert!(limit_warning(60.0, 10 * 1024 * 1024, &plan).is_none());
 
     let time_warn = limit_warning(65.0, 1024, &plan).expect("超时应给出警告");
-    assert!(time_warn.contains("时长") && time_warn.contains("60s"), "{time_warn}");
+    assert!(
+        time_warn.contains("时长") && time_warn.contains("60s"),
+        "{time_warn}"
+    );
     assert!(time_warn.contains(&plan.target_name));
 
     let size_warn = limit_warning(10.0, 11 * 1024 * 1024, &plan).expect("超体积应给出警告");
-    assert!(size_warn.contains("MB") && size_warn.contains("10.0MB"), "{size_warn}");
+    assert!(
+        size_warn.contains("MB") && size_warn.contains("10.0MB"),
+        "{size_warn}"
+    );
     assert!(!size_warn.contains("时长"));
 
     let both = limit_warning(70.0, 12 * 1024 * 1024, &plan).unwrap();

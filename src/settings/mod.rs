@@ -6,11 +6,11 @@ mod fields;
 mod native;
 mod session;
 mod studio;
-mod theme;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_v2;
+mod theme;
 mod view;
 
 use std::{
@@ -39,14 +39,14 @@ use crate::{
 use canvas::{Canvas, Rect};
 use catalog::{Filter, Listing};
 use fields::{
-    EDITORS, FieldId, HotkeySlot, PALETTE_EDIT, PresetFlag, QueueStatus, SliderId, DspFlag,
-    OnboardingState, editor_context, editor_slot, field_cue, field_limit, fixed_field,
-    slider_bounds, slider_fraction,
+    DspFlag, EDITORS, FieldId, HotkeySlot, OnboardingState, PALETTE_EDIT, PresetFlag, QueueStatus,
+    SliderId, editor_context, editor_slot, field_cue, field_limit, fixed_field, slider_bounds,
+    slider_fraction,
 };
 pub use session::Activity;
 use session::Meter;
 use studio::{Boundary, Studio};
-use theme::{ThemePalette, TextRole};
+use theme::{TextRole, ThemePalette};
 use view::{Control, DAYS, Hit, Layout, Page, View, day_label};
 
 const APPS: usize = 0;
@@ -107,6 +107,7 @@ pub struct StudioPlayRequest {
 }
 
 #[derive(Debug)]
+#[allow(clippy::large_enum_variant)]
 pub enum Action {
     Save(Settings, bool),
     Binding(bool),
@@ -366,7 +367,8 @@ impl SettingsWindow {
             Picker::Folder => {
                 let current = native::text(self.ui.editors[FOLDER]);
                 if let Some(path) = native::choose_folder(self.ui.hwnd, &current)? {
-                    self.ui.set_native_text_guarded(self.ui.editors[FOLDER], &path);
+                    self.ui
+                        .set_native_text_guarded(self.ui.editors[FOLDER], &path);
                     self.ui.form.borrow_mut().settings.folder = PathBuf::from(&path);
                 }
             }
@@ -382,7 +384,10 @@ impl SettingsWindow {
                 )?;
                 let (ok, bad) = actions_v2::filter_audio_paths(files);
                 if !bad.is_empty() {
-                    self.ui.notice("仅支持 WAV / M4A / MP3 / OGG 音频，已忽略不支持的文件。", true);
+                    self.ui.notice(
+                        "仅支持 WAV / M4A / MP3 / OGG 音频，已忽略不支持的文件。",
+                        true,
+                    );
                 }
                 if !ok.is_empty() {
                     (self.ui.callback)(Action::ImportAudioFiles(ok));
@@ -419,7 +424,10 @@ impl SettingsWindow {
                             s.enabled = true;
                             s.events.insert(ev.key().to_string(), true);
                             crate::sound::play(&s, ev);
-                            self.ui.notice("自定义提示音已设置并试听，点击「保存设置」写入配置文件。", false);
+                            self.ui.notice(
+                                "自定义提示音已设置并试听，点击「保存设置」写入配置文件。",
+                                false,
+                            );
                             self.ui.update();
                         }
                         Err(e) => self.ui.notice(&e.to_string(), true),
@@ -440,14 +448,17 @@ impl SettingsWindow {
                 settings.folder = native::text(self.ui.editors[FOLDER]).trim().into();
                 settings.allowed_apps = Settings::parse_apps(&native::text(self.ui.editors[APPS]));
                 match crate::library2::export_bundle(&settings) {
-                    Ok(text) => match native::save_json(self.ui.hwnd)? {
-                        Some(path) => match std::fs::write(&path, text) {
-                            Ok(()) => self.ui.notice("配置已导出到所选 JSON 文件。", false),
-                            Err(e) => self.ui.notice(&format!("写入配置文件失败：{e}"), true),
-                        },
-                        None => {}
-                    },
-                    Err(e) => self.ui.notice(&format!("当前表单配置无效，无法导出：{e:#}"), true),
+                    Ok(text) => {
+                        if let Some(path) = native::save_json(self.ui.hwnd)? {
+                            match std::fs::write(&path, text) {
+                                Ok(()) => self.ui.notice("配置已导出到所选 JSON 文件。", false),
+                                Err(e) => self.ui.notice(&format!("写入配置文件失败：{e}"), true),
+                            }
+                        }
+                    }
+                    Err(e) => self
+                        .ui
+                        .notice(&format!("当前表单配置无效，无法导出：{e:#}"), true),
                 }
             }
             Picker::ImportConfig => {
@@ -575,7 +586,8 @@ impl SettingsWindow {
             )
         {
             let before = s.viewport.clone();
-            let frac = (progress.position.as_secs_f32() / progress.duration.as_secs_f32()).clamp(0., 1.);
+            let frac =
+                (progress.position.as_secs_f32() / progress.duration.as_secs_f32()).clamp(0., 1.);
             s.update_play_cursor(frac);
             followed = s.viewport != before;
         }
@@ -711,7 +723,27 @@ impl SettingsWindow {
         self.ui.refresh_editor_hwnd_texts();
         self.ui.apply_theme_to_window();
         self.ui.update();
-        self.ui.notice("配置已导入并生效（录音保存目录保持不变）。", false);
+        self.ui
+            .notice("配置已导入并生效（录音保存目录保持不变）。", false);
+    }
+
+    /// 命令面板等入口直接修改运行时配置后同步到表单，保留未保存的路径/文本草稿，不打断当前剪辑。
+    pub fn sync_palette_settings(&self, settings: &Settings) {
+        {
+            let mut f = self.ui.form.borrow_mut();
+            f.settings.format = settings.format;
+            f.settings.device_id = settings.device_id.clone();
+            f.settings.audio = settings.audio.clone();
+            f.settings.set_codex_mode(settings.codex_mode());
+            f.settings.theme = settings.theme;
+            f.settings.accent = settings.accent;
+            f.settings.overlay.style = settings.overlay.style;
+            f.settings.overlay.end_behavior = settings.overlay.end_behavior;
+            f.settings.overlay.popover_timeout_secs = settings.overlay.popover_timeout_secs;
+            f.rebuild();
+        }
+        self.ui.apply_theme_to_window();
+        self.ui.invalidate();
     }
 
     pub fn show_onboarding(&self) {
@@ -780,7 +812,13 @@ impl SettingsWindow {
         }
     }
 
-    pub fn set_queue_status(&self, active_count: usize, queued_count: usize, failed_count: usize, detail: &str) {
+    pub fn set_queue_status(
+        &self,
+        active_count: usize,
+        queued_count: usize,
+        failed_count: usize,
+        detail: &str,
+    ) {
         {
             let mut f = self.ui.form.borrow_mut();
             f.queue.active = active_count;
@@ -811,6 +849,79 @@ impl SettingsWindow {
     /// 按预设 id 将当前 Studio 的 EditDoc 套用导出预设（供外部快捷入口调用）。
     pub fn apply_preset_to_studio(&self, preset_id: &str) {
         self.ui.apply_studio_preset_by_id(preset_id);
+    }
+
+    #[doc(hidden)]
+    pub fn test_clip_action_center(&self, id: &str, action: &str) -> Option<(f32, f32)> {
+        let target = {
+            let f = self.ui.form.borrow();
+            let di = f
+                .list
+                .rows
+                .iter()
+                .position(|&hi| f.history.get(hi).is_some_and(|r| r.id == id))?;
+            match action {
+                "Trim" => Control::Trim(di),
+                "Favorite" => Control::Favorite(di),
+                _ => return None,
+            }
+        };
+        self.ui
+            .hits
+            .borrow()
+            .iter()
+            .find(|h| h.control == target)
+            .map(|h| (h.area.x + h.area.w / 2., h.area.y + h.area.h / 2.))
+    }
+
+    #[doc(hidden)]
+    pub fn test_control_center(&self, action: &str) -> Option<(f32, f32)> {
+        let target = match action {
+            "ApplyValue" => Control::ApplyValue,
+            "CopySelection" => Control::CopySelection,
+            "SetTimeStart" => Control::SetTime(Boundary::Start),
+            "SetTimeEnd" => Control::SetTime(Boundary::End),
+            _ => return None,
+        };
+        self.ui
+            .hits
+            .borrow()
+            .iter()
+            .find(|h| h.control == target)
+            .map(|h| (h.area.x + h.area.w / 2., h.area.y + h.area.h / 2.))
+    }
+
+    #[doc(hidden)]
+    pub fn test_debug(&self) -> String {
+        let f = self.ui.form.borrow();
+        let hits = self.ui.hits.borrow();
+        format!(
+            "vis={} page={:?} studio_layout={} history={} list_rows={} hits={} trims={} ids={:?} msg={} loading={} unavail={}",
+            self.is_visible(),
+            f.page,
+            self.ui.form.borrow().studio.is_some(),
+            f.history.len(),
+            f.list.rows.len(),
+            hits.len(),
+            hits.iter()
+                .filter(|h| matches!(h.control, Control::Trim(_)))
+                .count(),
+            f.history.iter().map(|r| r.id.clone()).collect::<Vec<_>>(),
+            f.message,
+            f.history_loading,
+            f.unavailable,
+        )
+    }
+
+    #[doc(hidden)]
+    pub fn test_editor(&self, name: &str) -> isize {
+        let idx = match name {
+            "title" => TITLE,
+            "start" => START,
+            "end" => END,
+            _ => TITLE,
+        };
+        self.ui.editors[idx] as isize
     }
 }
 
@@ -1012,7 +1123,13 @@ impl Ui {
             else {
                 return Ok(());
             };
-            (index, row.path.clone(), row.original, form.settings.codex_mode(), row.deleted_at.is_some())
+            (
+                index,
+                row.path.clone(),
+                row.original,
+                form.settings.codex_mode(),
+                row.deleted_at.is_some(),
+            )
         };
         let anchor = self
             .hits
@@ -1048,7 +1165,8 @@ impl Ui {
                     (self.callback)(Action::RestoreBatch(vec![id]));
                 }
                 Some(1) if in_trash => {
-                    if self.confirm_twice(&format!("purge:{id}"), "彻底删除不可恢复，请再次确认。") {
+                    if self.confirm_twice(&format!("purge:{id}"), "彻底删除不可恢复，请再次确认。")
+                    {
                         (self.callback)(Action::PurgeBatch(vec![id]));
                     }
                 }

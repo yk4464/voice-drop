@@ -154,7 +154,10 @@ pub fn validate_custom_file(path: &std::path::Path) -> Result<()> {
         "自定义提示音文件无效或过大（限 4 MB 以内 WAV）。"
     );
     let bytes = std::fs::read(path)?;
-    ensure!(looks_like_wav(&bytes), "自定义提示音必须是有效的 WAV 文件。");
+    ensure!(
+        looks_like_wav(&bytes),
+        "自定义提示音必须是有效的 WAV 文件。"
+    );
     Ok(())
 }
 
@@ -169,14 +172,20 @@ mod tests {
             assert!(looks_like_wav(&wav));
             let data_len = wav.len() - 44;
             let samples = data_len / 2;
-            assert!(samples > 2_000 && samples < RATE as usize, "unexpected tone length for {event:?}");
+            assert!(
+                samples > 2_000 && samples < RATE as usize,
+                "unexpected tone length for {event:?}"
+            );
             let mut peak = 0i16;
             for i in 0..samples {
                 let s = i16::from_le_bytes([wav[44 + i * 2], wav[45 + i * 2]]).abs();
                 peak = peak.max(s);
             }
             // 默认音量的一半应低于 -12 dBFS 左右（峰值 < 0.12 满幅），不刺耳。
-            assert!(peak > 500 && peak < 5_000, "unexpected peak {peak} for {event:?}");
+            assert!(
+                peak > 500 && peak < 5_000,
+                "unexpected peak {peak} for {event:?}"
+            );
         }
     }
 

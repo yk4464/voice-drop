@@ -1,10 +1,10 @@
 mod clipboard;
 mod composer;
-mod focus;
-pub mod profiles;
 pub mod drag;
-pub mod strategy;
+mod focus;
 mod probe;
+pub mod profiles;
+pub mod strategy;
 
 use anyhow::{Context, Result};
 use clipboard::Clipboard;

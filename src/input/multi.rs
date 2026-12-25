@@ -66,13 +66,20 @@ impl MultiState {
         }
     }
 
-    pub fn configure(&mut self, bindings: Vec<(HotkeyAction, Shortcut)>, hold: bool, main: &Shortcut) {
+    pub fn configure(
+        &mut self,
+        bindings: Vec<(HotkeyAction, Shortcut)>,
+        hold: bool,
+        main: &Shortcut,
+    ) {
         self.slots = bindings
             .into_iter()
             .filter(|(_, s)| *s != *main)
             .map(|(action, shortcut)| {
                 let kind = match action {
-                    HotkeyAction::RecordStudio | HotkeyAction::RecordMix => TriggerKind::HoldOrToggle,
+                    HotkeyAction::RecordStudio | HotkeyAction::RecordMix => {
+                        TriggerKind::HoldOrToggle
+                    }
                     _ => TriggerKind::PressOnly,
                 };
                 BindingSlot {
@@ -152,8 +159,8 @@ impl MultiState {
                     slot.suppressed_key = 0;
                     suppress = true;
                 }
-                let released_combo = key == slot.shortcut.key
-                    || (side != 0 && slot.required_sides & side != 0);
+                let released_combo =
+                    key == slot.shortcut.key || (side != 0 && slot.required_sides & side != 0);
                 if slot.waiting && released_combo {
                     slot.waiting = false;
                     slot.required_sides = 0;
@@ -193,7 +200,9 @@ impl MultiState {
             }
             let permitted = match self.slots[i].action {
                 HotkeyAction::PauseAll => true,
-                HotkeyAction::CopyLast => self.enabled && !self.recording && window != 0 && applies(window),
+                HotkeyAction::CopyLast => {
+                    self.enabled && !self.recording && window != 0 && applies(window)
+                }
                 HotkeyAction::Marker | HotkeyAction::Restart | HotkeyAction::Reroute => {
                     self.enabled && self.recording
                 }
@@ -248,7 +257,10 @@ mod tests {
     }
 
     fn cfg(pairs: Vec<(HotkeyAction, Shortcut)>, hold: bool) -> MultiState {
-        let main = Shortcut { key: 0x5d, modifiers: 0 };
+        let main = Shortcut {
+            key: 0x5d,
+            modifiers: 0,
+        };
         let mut m = MultiState::new();
         m.configure(pairs, hold, &main);
         m
@@ -273,15 +285,44 @@ mod tests {
 
     #[test]
     fn studio_hold_fires_on_press_and_release_and_ignores_auto_repeat() {
-        let mut m = cfg(vec![(HotkeyAction::RecordStudio, Shortcut { key: 0x4b, modifiers: 2 })], true);
+        let mut m = cfg(
+            vec![(
+                HotkeyAction::RecordStudio,
+                Shortcut {
+                    key: 0x4b,
+                    modifiers: 2,
+                },
+            )],
+            true,
+        );
         assert!(press(&mut m, 0xa2).is_empty()); // Ctrl down
-        assert!(press(&mut m, 0x4b).contains(&Signal::Action { action: HotkeyAction::RecordStudio, pressed: true, window: 42 }));
+        assert!(press(&mut m, 0x4b).contains(&Signal::Action {
+            action: HotkeyAction::RecordStudio,
+            pressed: true,
+            window: 42
+        }));
         assert!(press(&mut m, 0x4b).is_empty()); // auto-repeat suppressed
         let rel_mod = collect(&mut m, key(0xa2, false));
         assert_eq!(rel_mod.len(), 1);
-        assert!(rel_mod[0] == (Signal::Action { action: HotkeyAction::RecordStudio, pressed: false, window: 0 }));
+        assert!(
+            rel_mod[0]
+                == (Signal::Action {
+                    action: HotkeyAction::RecordStudio,
+                    pressed: false,
+                    window: 0
+                })
+        );
         // 修饰键松开不吞键
-        let mut m2 = cfg(vec![(HotkeyAction::RecordStudio, Shortcut { key: 0x4b, modifiers: 2 })], true);
+        let mut m2 = cfg(
+            vec![(
+                HotkeyAction::RecordStudio,
+                Shortcut {
+                    key: 0x4b,
+                    modifiers: 2,
+                },
+            )],
+            true,
+        );
         press(&mut m2, 0xa2);
         press(&mut m2, 0x4b);
         let d = m2.handle(key(0xa2, false), || 42, |_| true);
@@ -291,7 +332,16 @@ mod tests {
 
     #[test]
     fn toggle_mode_fires_only_once_per_press() {
-        let mut m = cfg(vec![(HotkeyAction::RecordMix, Shortcut { key: 0x4d, modifiers: 1 })], false);
+        let mut m = cfg(
+            vec![(
+                HotkeyAction::RecordMix,
+                Shortcut {
+                    key: 0x4d,
+                    modifiers: 1,
+                },
+            )],
+            false,
+        );
         press(&mut m, 0xa4);
         assert_eq!(press(&mut m, 0x4d).len(), 1);
         // 主键松开即释放一次触发周期，下一次独立按下可再次触发。
@@ -307,13 +357,28 @@ mod tests {
     fn pause_all_works_while_disabled_and_marker_only_while_recording() {
         let mut m = cfg(
             vec![
-                (HotkeyAction::PauseAll, Shortcut { key: 0x50, modifiers: 8 }),
-                (HotkeyAction::Marker, Shortcut { key: 0x77, modifiers: 0 }),
+                (
+                    HotkeyAction::PauseAll,
+                    Shortcut {
+                        key: 0x50,
+                        modifiers: 8,
+                    },
+                ),
+                (
+                    HotkeyAction::Marker,
+                    Shortcut {
+                        key: 0x77,
+                        modifiers: 0,
+                    },
+                ),
             ],
             true,
         );
         m.enabled = false;
-        assert!(press(&mut m, 0x77).is_empty(), "未录音时 F8 不触发标记也不吞键");
+        assert!(
+            press(&mut m, 0x77).is_empty(),
+            "未录音时 F8 不触发标记也不吞键"
+        );
         release(&mut m, 0x77);
         press(&mut m, 0x5b);
         let (d_pause, sig) = {
@@ -321,7 +386,14 @@ mod tests {
             (d.0, d.1)
         };
         assert!(d_pause);
-        assert_eq!(sig, Some(Signal::Action { action: HotkeyAction::PauseAll, pressed: true, window: 42 }));
+        assert_eq!(
+            sig,
+            Some(Signal::Action {
+                action: HotkeyAction::PauseAll,
+                pressed: true,
+                window: 42
+            })
+        );
         release(&mut m, 0x50);
         release(&mut m, 0x5b);
         m.enabled = true;
@@ -331,7 +403,16 @@ mod tests {
 
     #[test]
     fn copy_last_respects_recording_and_scope_but_pause_all_does_not() {
-        let mut m = cfg(vec![(HotkeyAction::CopyLast, Shortcut { key: 0x43, modifiers: 2 })], true);
+        let mut m = cfg(
+            vec![(
+                HotkeyAction::CopyLast,
+                Shortcut {
+                    key: 0x43,
+                    modifiers: 2,
+                },
+            )],
+            true,
+        );
         let d_out = m.handle(key(0x43, true), || 0, |_| true);
         assert!(d_out.1.is_none());
         release(&mut m, 0x43);
@@ -345,12 +426,24 @@ mod tests {
 
     #[test]
     fn main_hotkey_binding_is_skipped_and_binding_mode_disables_multi() {
-        let main = Shortcut { key: 0x5d, modifiers: 0 };
+        let main = Shortcut {
+            key: 0x5d,
+            modifiers: 0,
+        };
         let mut m = MultiState::new();
         m.configure(vec![(HotkeyAction::CopyLast, main)], true, &main);
         assert!(press(&mut m, 0x5d).is_empty(), "与主热键重复的配置必须忽略");
 
-        let mut m = cfg(vec![(HotkeyAction::CopyLast, Shortcut { key: 0x43, modifiers: 2 })], true);
+        let mut m = cfg(
+            vec![(
+                HotkeyAction::CopyLast,
+                Shortcut {
+                    key: 0x43,
+                    modifiers: 2,
+                },
+            )],
+            true,
+        );
         m.binding = true;
         press(&mut m, 0xa2);
         assert!(press(&mut m, 0x43).is_empty());
@@ -363,22 +456,54 @@ mod tests {
 
     #[test]
     fn mouse_side_button_shortcut_needs_mouse_hook_and_suppresses_until_release() {
-        let mut m = cfg(vec![(HotkeyAction::Reroute, Shortcut { key: 5, modifiers: 0 })], true);
+        let mut m = cfg(
+            vec![(
+                HotkeyAction::Reroute,
+                Shortcut {
+                    key: 5,
+                    modifiers: 0,
+                },
+            )],
+            true,
+        );
         assert!(m.needs_mouse());
         m.recording = true;
         let d = m.handle(key(5, true), || 42, |_| true);
         assert!(d.0);
-        assert_eq!(d.1, Some(Signal::Action { action: HotkeyAction::Reroute, pressed: true, window: 42 }));
+        assert_eq!(
+            d.1,
+            Some(Signal::Action {
+                action: HotkeyAction::Reroute,
+                pressed: true,
+                window: 42
+            })
+        );
         assert!(m.handle(key(5, true), || 42, |_| true).1.is_none());
         assert!(m.handle(key(5, false), || 42, |_| true).0);
         assert!(m.needs_mouse(), "绑定了鼠标侧键快捷键时必须保留鼠标钩子");
-        m.configure(Vec::new(), true, &Shortcut { key: 0x5d, modifiers: 0 });
+        m.configure(
+            Vec::new(),
+            true,
+            &Shortcut {
+                key: 0x5d,
+                modifiers: 0,
+            },
+        );
         assert!(!m.needs_mouse(), "解绑鼠标侧键快捷键后应允许释放鼠标钩子");
     }
 
     #[test]
     fn recover_rebuilds_held_modifiers_and_clears_stuck_active() {
-        let mut m = cfg(vec![(HotkeyAction::RecordStudio, Shortcut { key: 0x4b, modifiers: 2 })], true);
+        let mut m = cfg(
+            vec![(
+                HotkeyAction::RecordStudio,
+                Shortcut {
+                    key: 0x4b,
+                    modifiers: 2,
+                },
+            )],
+            true,
+        );
         press(&mut m, 0xa2);
         press(&mut m, 0x4b);
         assert!(m.needs_recovery());

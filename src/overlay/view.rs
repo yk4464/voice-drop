@@ -476,7 +476,11 @@ pub(super) fn compute_layout(view: &View, pill: &Pill, phase: Phase, message: &s
     let bars_right = (badge.map_or(timer_rect.x, |b| b.x) - 8.0).max(bars_x0 + 20.0);
     let bars_rect = Rect::new(bars_x0, cap_top + 5.0, bars_right - bars_x0, meter_h - 10.0);
 
-    let (toggle_l, toggle_r) = if is_standard { (34.0, 26.0) } else { (24.0, 22.0) };
+    let (toggle_l, toggle_r) = if is_standard {
+        (34.0, 26.0)
+    } else {
+        (24.0, 22.0)
+    };
     let meter_rect = Rect::new(
         cap_x + toggle_l,
         cap_top + 1.0,
@@ -579,12 +583,12 @@ pub(super) fn compute_layout(view: &View, pill: &Pill, phase: Phase, message: &s
             };
             if !text.is_empty() {
                 let bubble = bubble_rect(
-                text,
-                layout.capsule.center_x(),
-                layout.capsule.y - 5.0,
-                layout.win_w,
-            );
-            tooltip = Some((bubble, text.to_owned()));
+                    text,
+                    layout.capsule.center_x(),
+                    layout.capsule.y - 5.0,
+                    layout.win_w,
+                );
+                tooltip = Some((bubble, text.to_owned()));
             }
         }
     }

@@ -30,7 +30,10 @@ fn settings_load_save_bom_and_legacy_onboarded_in_tempdir() {
     assert!(!default_loaded.onboarded);
     assert_eq!(default_loaded.hotkey.key, 0x5d);
     assert_eq!(default_loaded.format, AudioFormat::M4a);
-    assert!(!root.join("settings.json").exists(), "load 默认配置不应主动写盘");
+    assert!(
+        !root.join("settings.json").exists(),
+        "load 默认配置不应主动写盘"
+    );
 
     let mut custom = default_loaded.clone();
     custom.format = AudioFormat::Ogg;
@@ -51,11 +54,19 @@ fn settings_load_save_bom_and_legacy_onboarded_in_tempdir() {
     // 旧版没有 Onboarded 字段的配置升级后视为已完成引导；显式 false 则保留
     let mut value: serde_json::Value = serde_json::from_slice(&raw).unwrap();
     value.as_object_mut().unwrap().remove("Onboarded");
-    fs::write(root.join("settings.json"), serde_json::to_vec(&value).unwrap()).unwrap();
+    fs::write(
+        root.join("settings.json"),
+        serde_json::to_vec(&value).unwrap(),
+    )
+    .unwrap();
     assert!(Settings::load(root).unwrap().onboarded);
 
     value["Onboarded"] = serde_json::json!(false);
-    fs::write(root.join("settings.json"), serde_json::to_vec(&value).unwrap()).unwrap();
+    fs::write(
+        root.join("settings.json"),
+        serde_json::to_vec(&value).unwrap(),
+    )
+    .unwrap();
     assert!(!Settings::load(root).unwrap().onboarded);
 
     // 损坏 JSON 报错而非静默重置
@@ -85,11 +96,26 @@ fn settings_validate_rules_and_codex_mode_precedence() {
     s.restricted = false;
     assert!(s.validate().is_ok(), "非限定模式下空列表合法");
 
-    for bad_app in ["foo.txt", ".exe", "bad/name.exe", r"bad\name.exe", "bad:name.exe", "a b.exe\0"] {
+    for bad_app in [
+        "foo.txt",
+        ".exe",
+        "bad/name.exe",
+        r"bad\name.exe",
+        "bad:name.exe",
+        "a b.exe\0",
+    ] {
         s.allowed_apps = vec![bad_app.to_string()];
-        assert!(s.validate().is_err(), "allowed_apps 项 {bad_app:?} 应被拒绝");
+        assert!(
+            s.validate().is_err(),
+            "allowed_apps 项 {bad_app:?} 应被拒绝"
+        );
     }
-    s.allowed_apps = vec!["Codex".to_string(), "codex".to_string(), "notepad.exe".to_string(), "a.exe".to_string()];
+    s.allowed_apps = vec![
+        "Codex".to_string(),
+        "codex".to_string(),
+        "notepad.exe".to_string(),
+        "a.exe".to_string(),
+    ];
     assert!(s.validate().is_ok());
 
     s.device_id = Some("mic\0bad".to_string());
@@ -121,7 +147,12 @@ fn settings_validate_rules_and_codex_mode_precedence() {
     m.local_only = true;
     assert_eq!(m.codex_mode(), CodexMode::Local);
 
-    for mode in [CodexMode::Local, CodexMode::CopyOnly, CodexMode::Attach, CodexMode::Send] {
+    for mode in [
+        CodexMode::Local,
+        CodexMode::CopyOnly,
+        CodexMode::Attach,
+        CodexMode::Send,
+    ] {
         m.set_codex_mode(mode);
         assert_eq!(m.codex_mode(), mode);
     }
@@ -164,32 +195,63 @@ fn library_metadata_trash_restore_and_reload_in_tempdir() {
 
     // 各字段元数据修改与非法值拒绝（失败不改动原值）
     lib.set_title(&id1, "  季度总结  ").unwrap();
-    assert_eq!(lib.items().iter().find(|c| c.id == id1).unwrap().title, "季度总结");
+    assert_eq!(
+        lib.items().iter().find(|c| c.id == id1).unwrap().title,
+        "季度总结"
+    );
     assert!(lib.set_title(&id1, "坏\n标题").is_err());
     assert!(lib.set_title(&id1, &"长".repeat(81)).is_err());
-    assert_eq!(lib.items().iter().find(|c| c.id == id1).unwrap().title, "季度总结");
+    assert_eq!(
+        lib.items().iter().find(|c| c.id == id1).unwrap().title,
+        "季度总结"
+    );
 
     lib.set_favorite(&id1, true).unwrap();
-    lib.set_tags(&id1, vec![" 需求 ".to_string(), "需求".to_string(), "Bug".to_string()]).unwrap();
+    lib.set_tags(
+        &id1,
+        vec![" 需求 ".to_string(), "需求".to_string(), "Bug".to_string()],
+    )
+    .unwrap();
     assert_eq!(
         lib.items().iter().find(|c| c.id == id1).unwrap().tags,
         vec!["需求".to_string(), "Bug".to_string()]
     );
     assert!(lib.set_tags(&id1, vec!["a,b".to_string()]).is_err());
-    assert_eq!(lib.items().iter().find(|c| c.id == id1).unwrap().tags.len(), 2);
+    assert_eq!(
+        lib.items().iter().find(|c| c.id == id1).unwrap().tags.len(),
+        2
+    );
 
     lib.set_note(&id1, "  这是备注  ").unwrap();
-    assert_eq!(lib.items().iter().find(|c| c.id == id1).unwrap().note, "这是备注");
+    assert_eq!(
+        lib.items().iter().find(|c| c.id == id1).unwrap().note,
+        "这是备注"
+    );
     assert!(lib.set_note(&id1, "含\n换行").is_err());
     assert!(lib.set_note(&id1, &"备".repeat(501)).is_err());
 
     lib.set_target_app(&id1, "  Codex  ").unwrap();
-    assert_eq!(lib.items().iter().find(|c| c.id == id1).unwrap().target_app, "Codex");
+    assert_eq!(
+        lib.items().iter().find(|c| c.id == id1).unwrap().target_app,
+        "Codex"
+    );
     assert!(lib.set_target_app(&id1, &"应".repeat(81)).is_err());
 
-    let mk = |pos: f64| Marker { position: pos, ..Marker::default() };
-    lib.set_markers(&id1, vec![mk(5.0), mk(1.0), mk(3.0)]).unwrap();
-    let positions: Vec<f64> = lib.items().iter().find(|c| c.id == id1).unwrap().markers.iter().map(|m| m.position).collect();
+    let mk = |pos: f64| Marker {
+        position: pos,
+        ..Marker::default()
+    };
+    lib.set_markers(&id1, vec![mk(5.0), mk(1.0), mk(3.0)])
+        .unwrap();
+    let positions: Vec<f64> = lib
+        .items()
+        .iter()
+        .find(|c| c.id == id1)
+        .unwrap()
+        .markers
+        .iter()
+        .map(|m| m.position)
+        .collect();
     assert_eq!(positions, vec![1.0, 3.0, 5.0]);
     assert!(lib.set_markers(&id1, vec![mk(-0.5)]).is_err());
     assert!(lib.set_markers(&id1, vec![mk(1.0); 501]).is_err());
@@ -197,10 +259,20 @@ fn library_metadata_trash_restore_and_reload_in_tempdir() {
     let mut doc = EditDoc::full();
     doc.gain_db = 3.0;
     lib.set_edit_doc(&id1, Some(doc.clone())).unwrap();
-    assert_eq!(lib.items().iter().find(|c| c.id == id1).unwrap().edit_doc, Some(doc.clone()));
+    assert_eq!(
+        lib.items().iter().find(|c| c.id == id1).unwrap().edit_doc,
+        Some(doc.clone())
+    );
 
     // 批量操作返回受影响条数
-    assert_eq!(lib.add_tags_many(&[id1.clone(), id2.clone()], &["团队".to_string(), "需求".to_string()]).unwrap(), 2);
+    assert_eq!(
+        lib.add_tags_many(
+            &[id1.clone(), id2.clone()],
+            &["团队".to_string(), "需求".to_string()]
+        )
+        .unwrap(),
+        2
+    );
     assert_eq!(
         lib.items().iter().find(|c| c.id == id1).unwrap().tags,
         vec!["需求".to_string(), "Bug".to_string(), "团队".to_string()]
@@ -209,9 +281,20 @@ fn library_metadata_trash_restore_and_reload_in_tempdir() {
         lib.items().iter().find(|c| c.id == id2).unwrap().tags,
         vec!["团队".to_string(), "需求".to_string()]
     );
-    assert!(lib.add_tags_many(std::slice::from_ref(&id1), &["坏,标签".to_string()]).is_err());
-    assert_eq!(lib.set_favorite_many(&[id1.clone(), id2.clone()], false).unwrap(), 2);
-    assert_eq!(lib.set_favorite_many(&["不存在的ID".to_string()], true).unwrap(), 0);
+    assert!(
+        lib.add_tags_many(std::slice::from_ref(&id1), &["坏,标签".to_string()])
+            .is_err()
+    );
+    assert_eq!(
+        lib.set_favorite_many(&[id1.clone(), id2.clone()], false)
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        lib.set_favorite_many(&["不存在的ID".to_string()], true)
+            .unwrap(),
+        0
+    );
     assert!(lib.items().iter().all(|c| !c.favorite));
 
     // 再次 track 旧快照不会覆盖用户后来做的元数据修改
@@ -220,12 +303,22 @@ fn library_metadata_trash_restore_and_reload_in_tempdir() {
     lib.track(stale).unwrap();
     let item1 = lib.items().iter().find(|c| c.id == id1).unwrap();
     assert_eq!(item1.title, "季度总结");
-    assert_eq!(item1.tags, vec!["需求".to_string(), "Bug".to_string(), "团队".to_string()]);
+    assert_eq!(
+        item1.tags,
+        vec!["需求".to_string(), "Bug".to_string(), "团队".to_string()]
+    );
     assert_eq!(item1.edit_doc, Some(doc.clone()));
 
     // trash / restore 与持久化重载
     lib.trash(&id2).unwrap();
-    assert!(lib.items().iter().find(|c| c.id == id2).unwrap().deleted_at.is_some());
+    assert!(
+        lib.items()
+            .iter()
+            .find(|c| c.id == id2)
+            .unwrap()
+            .deleted_at
+            .is_some()
+    );
     assert_eq!(
         lib.latest().map(|c| c.id.as_str()),
         Some(id1.as_str()),
@@ -236,13 +329,24 @@ fn library_metadata_trash_restore_and_reload_in_tempdir() {
     assert_eq!(reloaded.items().len(), 2);
     let r1 = reloaded.items().iter().find(|c| c.id == id1).unwrap();
     assert_eq!(r1.title, "季度总结");
-    assert_eq!(r1.tags, vec!["需求".to_string(), "Bug".to_string(), "团队".to_string()]);
+    assert_eq!(
+        r1.tags,
+        vec!["需求".to_string(), "Bug".to_string(), "团队".to_string()]
+    );
     assert_eq!(r1.markers.len(), 3);
     assert_eq!(r1.edit_doc, Some(doc));
 
     let mut reloaded = reloaded;
     reloaded.restore(&id2).unwrap();
-    assert!(reloaded.items().iter().find(|c| c.id == id2).unwrap().deleted_at.is_none());
+    assert!(
+        reloaded
+            .items()
+            .iter()
+            .find(|c| c.id == id2)
+            .unwrap()
+            .deleted_at
+            .is_none()
+    );
     reloaded.trash(&id1).unwrap();
     reloaded.trash(&id2).unwrap();
     assert!(reloaded.latest().is_none(), "全部进回收站后 latest 为 None");

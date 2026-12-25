@@ -1,7 +1,18 @@
-use std::{fs, path::Path, rc::Rc};
+use std::{cell::RefCell, fs, path::Path, rc::Rc};
 
 use super::*;
 use crate::model::{AudioFormat, CodexMode, TalkMode};
+
+/// 并行测试中原生焦点消息会异步回调 `Action::Editing` 噪声事件，断言业务动作时跳过它们。
+fn pop_action(events: &RefCell<Vec<Action>>) -> Option<Action> {
+    let mut list = events.borrow_mut();
+    while let Some(action) = list.pop() {
+        if !matches!(action, Action::Editing(_)) {
+            return Some(action);
+        }
+    }
+    None
+}
 
 #[test]
 #[ignore = "在交互式桌面上测量设置页切换的实际绘制间隔"]
@@ -278,7 +289,7 @@ fn settings_pages_and_save() -> Result<()> {
     native::set_text(ui.editors[0], "Codex，notepad.exe，NOTEPAD.EXE");
     assert!(events.borrow().is_empty());
     ui.click(Control::Save);
-    let Some(Action::Save(settings, true)) = events.borrow_mut().pop() else {
+    let Some(Action::Save(settings, true)) = pop_action(&events) else {
         panic!("没有收到保存操作")
     };
     assert_eq!(settings.format, AudioFormat::Ogg);
@@ -309,7 +320,7 @@ fn settings_pages_and_save() -> Result<()> {
     let copy11 = hit_center(ui, Control::Copy(11));
     assert_eq!(ui.hit(copy11.0, copy11.1), Some(Control::Copy(11)));
     ui.click(Control::Copy(11));
-    assert!(matches!(events.borrow_mut().pop(), Some(Action::Copy(id)) if id == "11"));
+    assert!(matches!(pop_action(&events), Some(Action::Copy(id)) if id == "11"));
     assert!(!win.is_visible());
     Ok(())
 }
@@ -353,8 +364,16 @@ fn example_history() -> Vec<HistoryRow> {
                 3 => vec!["发布".into()],
                 _ => Vec::new(),
             },
-            note: if n == 3 { "发布前清单讨论".into() } else { String::new() },
-            target_app: if n % 2 == 0 { "Codex.exe".into() } else { String::new() },
+            note: if n == 3 {
+                "发布前清单讨论".into()
+            } else {
+                String::new()
+            },
+            target_app: if n % 2 == 0 {
+                "Codex.exe".into()
+            } else {
+                String::new()
+            },
             deleted_at: None,
             created_utc: chrono::DateTime::from_timestamp(1_763_500_000, 0).unwrap(),
             edit_doc: None,
@@ -447,12 +466,9 @@ fn history_seeking_and_keys_target_the_playing_recording() -> Result<()> {
     let ui = &win.ui;
     ui.populate(&Settings::default(), false, example_history());
     win.show_history();
-    assert!(matches!(
-        events.borrow_mut().pop(),
-        Some(Action::History(true))
-    ));
+    assert!(matches!(pop_action(&events), Some(Action::History(true))));
     ui.click(Control::Play(1));
-    assert!(matches!(events.borrow_mut().pop(), Some(Action::Play(id)) if id == "1"));
+    assert!(matches!(pop_action(&events), Some(Action::Play(id)) if id == "1"));
     let mut playing = Progress {
         position: Duration::from_secs(16),
         duration: Duration::from_secs(39),
@@ -476,15 +492,12 @@ fn history_seeking_and_keys_target_the_playing_recording() -> Result<()> {
     assert!(events.borrow().is_empty());
     ui.seek(1, area.x + area.w * 0.75, true);
     assert!(
-        matches!(events.borrow_mut().pop(), Some(Action::Seek(id, fraction)) if id == "1" && fraction == 0.75)
+        matches!(pop_action(&events), Some(Action::Seek(id, fraction)) if id == "1" && fraction == 0.75)
     );
     ui.seek(1, -50., true);
-    assert!(matches!(
-        events.borrow_mut().pop(),
-        Some(Action::Seek(_, 0.))
-    ));
+    assert!(matches!(pop_action(&events), Some(Action::Seek(_, 0.))));
     ui.key(VK_SPACE);
-    assert!(matches!(events.borrow_mut().pop(), Some(Action::Play(id)) if id == "1"));
+    assert!(matches!(pop_action(&events), Some(Action::Play(id)) if id == "1"));
     unsafe {
         SendMessageW(ui.hwnd, WM_KEYDOWN, VK_SPACE as usize, 1 << 30);
         SendMessageW(ui.hwnd, WM_KEYDOWN, VK_ESCAPE as usize, 1 << 30);
@@ -503,20 +516,17 @@ fn history_seeking_and_keys_target_the_playing_recording() -> Result<()> {
     }
     ui.key(VK_RIGHT);
     assert!(
-        matches!(events.borrow_mut().pop(), Some(Action::Seek(id, f)) if id == "1" && (f * 5400. - 21.).abs() < 0.001)
+        matches!(pop_action(&events), Some(Action::Seek(id, f)) if id == "1" && (f * 5400. - 21.).abs() < 0.001)
     );
     ui.key(VK_ESCAPE);
-    assert!(matches!(events.borrow_mut().pop(), Some(Action::Stop)));
+    assert!(matches!(pop_action(&events), Some(Action::Stop)));
     win.stop_preview();
     ui.click(Control::More(0));
     assert!(
-        matches!(events.borrow_mut().pop(), Some(Action::Choose(Picker::Recording(id))) if id == "0")
+        matches!(pop_action(&events), Some(Action::Choose(Picker::Recording(id))) if id == "0")
     );
     ui.click(Control::Nav(Page::Record));
-    assert!(matches!(
-        events.borrow_mut().pop(),
-        Some(Action::History(false))
-    ));
+    assert!(matches!(pop_action(&events), Some(Action::History(false))));
     Ok(())
 }
 
@@ -545,7 +555,7 @@ fn local_recording_and_meter_are_explicit_and_cancel_on_leave() -> Result<()> {
     render(ui, "Recorder", 96, 864, 624)?;
     ui.click(Control::StartRecording);
     assert!(matches!(
-        events.borrow_mut().pop(),
+        pop_action(&events),
         Some(Action::Record(None, AudioFormat::Ogg))
     ));
     win.set_activity(Activity::Opening, true);
@@ -562,10 +572,7 @@ fn local_recording_and_meter_are_explicit_and_cancel_on_leave() -> Result<()> {
         assert_eq!(ui.hit(750., 174.), Some(Control::CancelRecording));
     }
     ui.click(Control::PauseRecording);
-    assert!(matches!(
-        events.borrow_mut().pop(),
-        Some(Action::PauseRecording)
-    ));
+    assert!(matches!(pop_action(&events), Some(Action::PauseRecording)));
     win.level(Duration::from_secs(6_000), 0.6);
     render(ui, "LiveLong", 144, 662, 422)?;
     let elapsed = ui.form.borrow().meter.elapsed;
@@ -576,18 +583,12 @@ fn local_recording_and_meter_are_explicit_and_cancel_on_leave() -> Result<()> {
     win.set_activity(Activity::Recording, true);
     assert_eq!(ui.form.borrow().meter.elapsed, elapsed);
     ui.click(Control::StartRecording);
-    assert!(matches!(events.borrow_mut().pop(), Some(Action::Finish)));
+    assert!(matches!(pop_action(&events), Some(Action::Finish)));
     ui.key(VK_ESCAPE);
-    assert!(matches!(
-        events.borrow_mut().pop(),
-        Some(Action::CancelRecording)
-    ));
+    assert!(matches!(pop_action(&events), Some(Action::CancelRecording)));
     win.set_activity(Activity::Idle, false);
     ui.click(Control::Test);
-    assert!(matches!(
-        events.borrow_mut().pop(),
-        Some(Action::Test(None))
-    ));
+    assert!(matches!(pop_action(&events), Some(Action::Test(None))));
     win.set_activity(Activity::Testing, false);
     render(ui, "InputTest", 96, 864, 624)?;
     let hits = ui.hits.borrow();
@@ -609,13 +610,13 @@ fn local_recording_and_meter_are_explicit_and_cancel_on_leave() -> Result<()> {
     win.level(Duration::from_secs(4), 1.);
     assert!(ui.form.borrow().meter.summary().contains("上限"));
     ui.click(Control::Nav(Page::Delivery));
-    assert!(matches!(events.borrow_mut().pop(), Some(Action::EndTest)));
+    assert!(matches!(pop_action(&events), Some(Action::EndTest)));
     win.set_activity(Activity::Idle, false);
     assert!(ui.form.borrow().meter.tested);
     render(ui, "Delivery", 96, 864, 624)?;
     ui.click(Control::Codex(CodexMode::Local));
     ui.click(Control::Save);
-    let Some(Action::Save(saved, false)) = events.borrow_mut().pop() else {
+    let Some(Action::Save(saved, false)) = pop_action(&events) else {
         panic!("设置未保存")
     };
     assert!(saved.local_only && !saved.auto_send && saved.copy_only);
@@ -655,11 +656,11 @@ fn manual_review_opens_only_the_recorded_id_and_device_events_are_debounced() ->
         assert!(events.borrow().is_empty());
         SendMessageW(hwnd, WM_TIMER, DEVICE_TIMER, 0);
     }
-    assert!(matches!(events.borrow_mut().pop(), Some(Action::Refresh)));
+    assert!(matches!(pop_action(&events), Some(Action::Refresh)));
     win.show_new_recording("4".to_owned());
     win.set_history(example_history(), false);
     assert!(win.editing_clip("4"));
-    assert!(matches!(events.borrow_mut().pop(), Some(Action::Waveform(Some(id))) if id == "4"));
+    assert!(matches!(pop_action(&events), Some(Action::Waveform(Some(id))) if id == "4"));
     win.ui.click(Control::Nav(Page::Record));
     win.show_new_recording("3".to_owned());
     win.ui.click(Control::Show(Filter::Favorites));
@@ -702,7 +703,7 @@ fn library_search_and_filters_keep_the_selected_id() -> Result<()> {
         assert!(ui.pressed.get().is_none());
     };
     drag(1);
-    assert!(matches!(events.borrow_mut().pop(), Some(Action::Drag(id)) if id == "1"));
+    assert!(matches!(pop_action(&events), Some(Action::Drag(id)) if id == "1"));
     let count = events.borrow().len();
     drag(0);
     assert_eq!(events.borrow().len(), count);
@@ -711,15 +712,15 @@ fn library_search_and_filters_keep_the_selected_id() -> Result<()> {
     native::set_text(ui.editors[SEARCH], "  发布  Mp3  ");
     assert_eq!(ui.pressed.get(), None);
     assert_eq!(ui.form.borrow().list.rows, [3]);
-    assert!(matches!(events.borrow_mut().pop(), Some(Action::Stop)));
+    assert!(matches!(pop_action(&events), Some(Action::Stop)));
     win.stop_preview();
     ui.click(Control::Favorite(0));
-    assert!(matches!(events.borrow_mut().pop(), Some(Action::Favorite(id, true)) if id == "3"));
+    assert!(matches!(pop_action(&events), Some(Action::Favorite(id, true)) if id == "3"));
     win.set_metadata("3", "客户端发布清单", true);
     ui.click(Control::Show(Filter::Favorites));
     render(ui, "LibrarySearch", 120, 864, 624)?;
     ui.click(Control::Copy(0));
-    assert!(matches!(events.borrow_mut().pop(), Some(Action::Copy(id)) if id == "3"));
+    assert!(matches!(pop_action(&events), Some(Action::Copy(id)) if id == "3"));
     win.set_metadata("3", "客户端发布清单", false);
     assert!(ui.form.borrow().list.rows.is_empty());
     ui.key(VK_ESCAPE);
@@ -733,10 +734,10 @@ fn library_search_and_filters_keep_the_selected_id() -> Result<()> {
     ui.key(VK_DOWN);
     assert_eq!(ui.focus.get(), Some(Control::Play(0)));
     ui.key(VK_RETURN);
-    assert!(matches!(events.borrow_mut().pop(), Some(Action::Play(id)) if id == "1"));
+    assert!(matches!(pop_action(&events), Some(Action::Play(id)) if id == "1"));
     ui.focus.set(Some(Control::Edit(SEARCH)));
     ui.key(VK_RETURN);
-    assert!(matches!(events.borrow_mut().pop(), Some(Action::Waveform(Some(id))) if id == "1"));
+    assert!(matches!(pop_action(&events), Some(Action::Waveform(Some(id))) if id == "1"));
     ui.close_studio();
     ui.clear_search();
     ui.key(VK_DOWN);
@@ -745,7 +746,7 @@ fn library_search_and_filters_keep_the_selected_id() -> Result<()> {
     assert!(ui.layout().visible(11));
     ui.key(VK_UP);
     ui.key(VK_SPACE);
-    assert!(matches!(events.borrow_mut().pop(), Some(Action::Play(id)) if id == "10"));
+    assert!(matches!(pop_action(&events), Some(Action::Play(id)) if id == "10"));
     ui.key(VK_HOME);
     assert_eq!(ui.layout().offset, 0.);
     Ok(())
@@ -787,7 +788,7 @@ fn selection_handles_time_input_preview_and_export_share_the_same_bounds() -> Re
     win.set_shortcut_state(true, false);
     win.show_history();
     ui.click(Control::Trim(1));
-    assert!(matches!(events.borrow_mut().pop(), Some(Action::Waveform(Some(id))) if id == "1"));
+    assert!(matches!(pop_action(&events), Some(Action::Waveform(Some(id))) if id == "1"));
     win.set_waveform("2", Ok((Duration::from_secs(1), vec![1.])));
     assert_eq!(win.pending_wave().as_deref(), Some("1"));
     win.set_waveform("1", Ok((Duration::from_secs(39), peaks()?)));
@@ -800,8 +801,12 @@ fn selection_handles_time_input_preview_and_export_share_the_same_bounds() -> Re
     ui.drag_wave(start, track.x + 0.25 * track.w, true);
     ui.drag_wave(end, track.x + 0.75 * track.w, true);
     ui.key(VK_SPACE);
+    let popped = pop_action(&events);
     assert!(
-        matches!(events.borrow_mut().pop(), Some(Action::PlayStudio(req)) if req.id == "1" && req.excerpt.range == (0.25..0.75))
+        matches!(&popped, Some(Action::PlayStudio(req)) if req.id == "1" && (req.excerpt.range.start - 0.25).abs() < 1e-4 && (req.excerpt.range.end - 0.75).abs() < 1e-4),
+        "空格播放未收到预期 PlayStudio，实际弹出: {popped:?}，Studio range={:?} ready={}",
+        ui.form.borrow().studio.as_ref().map(|s| s.range.clone()),
+        ui.form.borrow().studio.as_ref().is_some_and(|s| s.ready()),
     );
     win.set_progress(
         "1",
@@ -816,7 +821,7 @@ fn selection_handles_time_input_preview_and_export_share_the_same_bounds() -> Re
         render(ui, &format!("Studio-{dpi}"), dpi, 864, 624)?;
     }
     ui.click(Control::CopySelection);
-    let Some(Action::CopySelection(selection)) = events.borrow_mut().pop() else {
+    let Some(Action::CopySelection(selection)) = pop_action(&events) else {
         panic!("没有收到复制选区")
     };
     assert_eq!(selection.format, AudioFormat::Ogg);
@@ -854,15 +859,13 @@ fn selection_handles_time_input_preview_and_export_share_the_same_bounds() -> Re
     let time = ui.form.borrow().studio.as_ref().unwrap().range.start * 39.;
     assert!((time - 4.125).abs() < 0.0001);
     ui.click(Control::Export);
-    assert!(
-        matches!(events.borrow_mut().pop(), Some(Action::Choose(Picker::Export(id))) if id == "1")
-    );
+    assert!(matches!(pop_action(&events), Some(Action::Choose(Picker::Export(id))) if id == "1"));
     ui.key(VK_F2);
     native::set_text(ui.editors[TITLE], "剪辑后的思路");
     render(ui, "EditTitle", 144, 864, 624)?;
     ui.click(ui.hit(792., 588.).unwrap());
     assert!(
-        matches!(events.borrow_mut().pop(), Some(Action::Rename(id, title)) if id=="1" && title=="剪辑后的思路")
+        matches!(pop_action(&events), Some(Action::Rename(id, title)) if id=="1" && title=="剪辑后的思路")
     );
     win.title_saved("1");
     win.set_metadata("1", "剪辑后的思路", true);
@@ -871,10 +874,7 @@ fn selection_handles_time_input_preview_and_export_share_the_same_bounds() -> Re
     render(ui, "StudioLong", 144, 662, 422)?;
     ui.key(VK_ESCAPE);
     assert!(ui.form.borrow().studio.is_none());
-    assert!(matches!(
-        events.borrow_mut().pop(),
-        Some(Action::Waveform(None))
-    ));
+    assert!(matches!(pop_action(&events), Some(Action::Waveform(None))));
     assert_eq!(ui.form.borrow().row(1).unwrap().title, "剪辑后的思路");
     Ok(())
 }
@@ -952,7 +952,10 @@ fn tray_history_drops_keyboard_focus_from_the_delivery_page() -> Result<()> {
     // 切页后，即使新一帧尚未送达也不能用键盘激活隐藏的发送选项。
     win.ui.key(VK_RETURN);
     assert_eq!(win.ui.focus.get(), None);
-    assert_ne!(win.ui.hit(651., 112.), Some(Control::Codex(CodexMode::Send)));
+    assert_ne!(
+        win.ui.hit(651., 112.),
+        Some(Control::Codex(CodexMode::Send))
+    );
     assert_eq!(
         win.ui.form.borrow().settings.codex_mode(),
         CodexMode::Attach
@@ -995,7 +998,7 @@ fn native_pickers_wait_for_the_recording_controller() -> Result<()> {
         (Control::Browse, Picker::Folder),
     ] {
         win.ui.click(control);
-        let Some(Action::Choose(request)) = events.borrow_mut().pop() else {
+        let Some(Action::Choose(request)) = pop_action(&events) else {
             panic!("选择窗口没有交给主消息循环调度");
         };
         assert_eq!(request, picker);

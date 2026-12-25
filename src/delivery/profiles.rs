@@ -87,33 +87,148 @@ pub fn builtin_profiles() -> Vec<AppProfile> {
         false,
     );
     for (id, name, exe, mode, strategy) in [
-        ("claude", "Claude", "claude.exe", Some(CodexMode::Attach), DeliveryStrategy::Auto),
-        ("gemini", "Gemini", "gemini.exe", Some(CodexMode::Attach), DeliveryStrategy::Auto),
-        ("wechat", "微信", "wechat.exe", None, DeliveryStrategy::ClipboardPaste),
-        ("weixin", "微信（新版）", "weixin.exe", None, DeliveryStrategy::ClipboardPaste),
-        ("feishu", "飞书", "feishu.exe", Some(CodexMode::CopyOnly), DeliveryStrategy::ClipboardPaste),
-        ("lark", "Lark", "lark.exe", Some(CodexMode::CopyOnly), DeliveryStrategy::ClipboardPaste),
-        ("slack", "Slack", "slack.exe", Some(CodexMode::CopyOnly), DeliveryStrategy::ClipboardPaste),
-        ("discord", "Discord", "discord.exe", Some(CodexMode::CopyOnly), DeliveryStrategy::ClipboardPaste),
-        ("telegram", "Telegram", "telegram.exe", Some(CodexMode::CopyOnly), DeliveryStrategy::ClipboardPaste),
-        ("notion", "Notion", "notion.exe", None, DeliveryStrategy::ClipboardPaste),
+        (
+            "claude",
+            "Claude",
+            "claude.exe",
+            Some(CodexMode::Attach),
+            DeliveryStrategy::Auto,
+        ),
+        (
+            "gemini",
+            "Gemini",
+            "gemini.exe",
+            Some(CodexMode::Attach),
+            DeliveryStrategy::Auto,
+        ),
+        (
+            "wechat",
+            "微信",
+            "wechat.exe",
+            None,
+            DeliveryStrategy::ClipboardPaste,
+        ),
+        (
+            "weixin",
+            "微信（新版）",
+            "weixin.exe",
+            None,
+            DeliveryStrategy::ClipboardPaste,
+        ),
+        (
+            "feishu",
+            "飞书",
+            "feishu.exe",
+            Some(CodexMode::CopyOnly),
+            DeliveryStrategy::ClipboardPaste,
+        ),
+        (
+            "lark",
+            "Lark",
+            "lark.exe",
+            Some(CodexMode::CopyOnly),
+            DeliveryStrategy::ClipboardPaste,
+        ),
+        (
+            "slack",
+            "Slack",
+            "slack.exe",
+            Some(CodexMode::CopyOnly),
+            DeliveryStrategy::ClipboardPaste,
+        ),
+        (
+            "discord",
+            "Discord",
+            "discord.exe",
+            Some(CodexMode::CopyOnly),
+            DeliveryStrategy::ClipboardPaste,
+        ),
+        (
+            "telegram",
+            "Telegram",
+            "telegram.exe",
+            Some(CodexMode::CopyOnly),
+            DeliveryStrategy::ClipboardPaste,
+        ),
+        (
+            "notion",
+            "Notion",
+            "notion.exe",
+            None,
+            DeliveryStrategy::ClipboardPaste,
+        ),
         ("qq", "QQ", "qq.exe", None, DeliveryStrategy::ClipboardPaste),
-        ("dingtalk", "钉钉", "dingtalk.exe", None, DeliveryStrategy::ClipboardPaste),
-        ("teams", "Microsoft Teams", "ms-teams.exe", None, DeliveryStrategy::ClipboardPaste),
+        (
+            "dingtalk",
+            "钉钉",
+            "dingtalk.exe",
+            None,
+            DeliveryStrategy::ClipboardPaste,
+        ),
+        (
+            "teams",
+            "Microsoft Teams",
+            "ms-teams.exe",
+            None,
+            DeliveryStrategy::ClipboardPaste,
+        ),
     ] {
         push(id, name, MatchKind::Exe, exe, mode, strategy, false);
     }
     // 常见网页 AI 对话页（标题匹配优先于浏览器进程通用规则）。
     for (id, name, kw, strategy) in [
-        ("web-chatgpt", "网页版 ChatGPT", "ChatGPT -", DeliveryStrategy::ClipboardPaste),
-        ("web-claude", "网页版 Claude", "Claude", DeliveryStrategy::ClipboardPaste),
-        ("web-gemini", "网页版 Gemini", "Gemini", DeliveryStrategy::ClipboardPaste),
-        ("web-deepseek", "网页版 DeepSeek", "DeepSeek", DeliveryStrategy::ClipboardPaste),
-        ("web-kimi", "网页版 Kimi", "Kimi", DeliveryStrategy::ClipboardPaste),
-        ("web-doubao", "网页版豆包", "豆包", DeliveryStrategy::ClipboardPaste),
-        ("web-qwen", "网页版通义", "通义", DeliveryStrategy::ClipboardPaste),
+        (
+            "web-chatgpt",
+            "网页版 ChatGPT",
+            "ChatGPT -",
+            DeliveryStrategy::ClipboardPaste,
+        ),
+        (
+            "web-claude",
+            "网页版 Claude",
+            "Claude",
+            DeliveryStrategy::ClipboardPaste,
+        ),
+        (
+            "web-gemini",
+            "网页版 Gemini",
+            "Gemini",
+            DeliveryStrategy::ClipboardPaste,
+        ),
+        (
+            "web-deepseek",
+            "网页版 DeepSeek",
+            "DeepSeek",
+            DeliveryStrategy::ClipboardPaste,
+        ),
+        (
+            "web-kimi",
+            "网页版 Kimi",
+            "Kimi",
+            DeliveryStrategy::ClipboardPaste,
+        ),
+        (
+            "web-doubao",
+            "网页版豆包",
+            "豆包",
+            DeliveryStrategy::ClipboardPaste,
+        ),
+        (
+            "web-qwen",
+            "网页版通义",
+            "通义",
+            DeliveryStrategy::ClipboardPaste,
+        ),
     ] {
-        push(id, name, MatchKind::TitleContains, kw, Some(CodexMode::Attach), strategy, false);
+        push(
+            id,
+            name,
+            MatchKind::TitleContains,
+            kw,
+            Some(CodexMode::Attach),
+            strategy,
+            false,
+        );
     }
     // 常见浏览器进程兜底：无法精确定位输入框时安全复制到剪贴板并提示。
     for (id, exe) in [
@@ -123,7 +238,15 @@ pub fn builtin_profiles() -> Vec<AppProfile> {
         ("browser-brave", "brave.exe"),
         ("browser-arc", "arc.exe"),
     ] {
-        push(id, "浏览器", MatchKind::Exe, exe, None, DeliveryStrategy::ClipboardPaste, false);
+        push(
+            id,
+            "浏览器",
+            MatchKind::Exe,
+            exe,
+            None,
+            DeliveryStrategy::ClipboardPaste,
+            false,
+        );
     }
     // 会议软件：默认禁用全局录音热键，避免抢占会议快捷键。
     push(
@@ -192,7 +315,10 @@ pub fn resolve_profile(target: &TargetInfo, custom: &[AppProfile]) -> Option<App
         }
     }
     for p in builtin_profiles() {
-        if custom.iter().any(|c| !c.builtin && c.id == p.id && !c.enabled) {
+        if custom
+            .iter()
+            .any(|c| !c.builtin && c.id == p.id && !c.enabled)
+        {
             continue;
         }
         if profile_matches(&p, target) {
@@ -240,7 +366,11 @@ pub fn resolve_delivery(
                 mode = default_mode;
             }
             DeliveryPlan {
-                target_name: if p.name.is_empty() { fallback_name } else { p.name },
+                target_name: if p.name.is_empty() {
+                    fallback_name
+                } else {
+                    p.name
+                },
                 matched_profile: Some(p.id),
                 format: p.format.unwrap_or(default_format),
                 mode,
@@ -277,7 +407,10 @@ pub fn is_hotkey_disabled(target: &TargetInfo, custom: &[AppProfile]) -> bool {
         }
     }
     for p in builtin_profiles() {
-        if custom.iter().any(|c| !c.builtin && c.id == p.id && !c.enabled) {
+        if custom
+            .iter()
+            .any(|c| !c.builtin && c.id == p.id && !c.enabled)
+        {
             continue;
         }
         if profile_matches(&p, target) {
@@ -290,7 +423,10 @@ pub fn is_hotkey_disabled(target: &TargetInfo, custom: &[AppProfile]) -> bool {
 pub fn limit_warning(seconds: f64, estimated_bytes: u64, plan: &DeliveryPlan) -> Option<String> {
     let mut parts = Vec::new();
     if plan.max_seconds > 0 && seconds > f64::from(plan.max_seconds) {
-        parts.push(format!("时长 {:.0}s 超过 {}s 上限", seconds, plan.max_seconds));
+        parts.push(format!(
+            "时长 {:.0}s 超过 {}s 上限",
+            seconds, plan.max_seconds
+        ));
     }
     if plan.max_bytes > 0 && estimated_bytes > plan.max_bytes {
         parts.push(format!(
@@ -357,7 +493,12 @@ mod tests {
 
     #[test]
     fn limit_warning_reports_exceeded_thresholds() {
-        let mut p = resolve_delivery(&target("WeChat.exe", "", false), &[], AudioFormat::Mp3, CodexMode::CopyOnly);
+        let mut p = resolve_delivery(
+            &target("WeChat.exe", "", false),
+            &[],
+            AudioFormat::Mp3,
+            CodexMode::CopyOnly,
+        );
         p.max_seconds = 60;
         p.max_bytes = 10 * 1024 * 1024;
         assert!(limit_warning(30.0, 1024, &p).is_none());

@@ -1,11 +1,11 @@
 pub mod capture;
 pub mod decode;
+pub mod dsp;
 mod edit;
 mod encode;
+pub mod mixer;
 pub mod playback;
 pub mod render;
-pub mod dsp;
-pub mod mixer;
 pub(crate) mod wave;
 
 #[cfg(test)]

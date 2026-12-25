@@ -1,18 +1,31 @@
 use super::*;
-use std::time::Duration;
 use crate::settings::studio::precise;
+use std::time::Duration;
 
 impl View<'_> {
     pub(super) fn studio_top(&mut self) -> windows::core::Result<()> {
-        let Some(s) = &self.form.studio else { return Ok(()) };
-        let Some(row) = self.form.selected() else { return Ok(()) };
+        let Some(s) = &self.form.studio else {
+            return Ok(());
+        };
+        let Some(row) = self.form.selected() else {
+            return Ok(());
+        };
         let p = self.layout.page;
         let y = TOP - self.layout.offset;
         let right = LEFT + p.w;
         let pal = self.pal;
         if let Some(field) = self.layout.editors[crate::settings::TITLE] {
-            self.item(Edit(crate::settings::TITLE), field, "标题最多 80 个字符，留空恢复默认");
-            self.c.panel(field, 8., pal.well, self.border(Edit(crate::settings::TITLE)));
+            self.item(
+                Edit(crate::settings::TITLE),
+                field,
+                "标题最多 80 个字符，留空恢复默认",
+            );
+            self.c.panel(
+                field,
+                8.,
+                pal.well,
+                self.border(Edit(crate::settings::TITLE)),
+            );
         } else {
             let tools_left = right - 190.;
             self.c.text(
@@ -25,9 +38,16 @@ impl View<'_> {
             let edited = if s.doc.is_identity() {
                 String::new()
             } else {
-                format!(" → 剪辑后 {}", precise(Duration::from_secs_f64(out_secs.max(0.))))
+                format!(
+                    " → 剪辑后 {}",
+                    precise(Duration::from_secs_f64(out_secs.max(0.)))
+                )
             };
-            let format = if row.original { "原始 WAV" } else { row.format.name() };
+            let format = if row.original {
+                "原始 WAV"
+            } else {
+                row.format.name()
+            };
             self.c.text(
                 rect(LEFT, y + 28., (p.w - 16.).max(80.), 22.),
                 &format!(
@@ -39,17 +59,36 @@ impl View<'_> {
                 Font::Detail,
                 pal.sub,
             );
-            self.tool(Rename, rect(right - 188., y + 2., 28., 30.), "\u{e70f}", "编辑标题，F2");
-            self.tool(ZoomOut, rect(right - 154., y, 28., 32.), "\u{e71f}", "缩小波形，Ctrl + −");
+            self.tool(
+                Rename,
+                rect(right - 188., y + 2., 28., 30.),
+                "\u{e70f}",
+                "编辑标题，F2",
+            );
+            self.tool(
+                ZoomOut,
+                rect(right - 154., y, 28., 32.),
+                "\u{e71f}",
+                "缩小波形，Ctrl + −",
+            );
             let fit = rect(right - 124., y, 42., 32.);
             self.item(FitWave, fit, "恢复完整波形，Ctrl + 0");
             self.c.text(
                 fit,
                 &format!("{:.0}×", 1. / s.span()),
                 Font::Detail,
-                if self.focus == Some(FitWave) || self.hover == Some(FitWave) { pal.accent_ink } else { pal.sub },
+                if self.focus == Some(FitWave) || self.hover == Some(FitWave) {
+                    pal.accent_ink
+                } else {
+                    pal.sub
+                },
             );
-            self.tool(ZoomIn, rect(right - 80., y, 28., 32.), "\u{e8a3}", "放大波形，滚轮缩放");
+            self.tool(
+                ZoomIn,
+                rect(right - 80., y, 28., 32.),
+                "\u{e8a3}",
+                "放大波形，滚轮缩放",
+            );
             self.star(StarSelection, rect(right - 38., y, 34., 32.), row.favorite);
         }
         self.draw_wave();
@@ -82,10 +121,26 @@ impl View<'_> {
         .enumerate()
         {
             let area = rect(LEFT + i as f32 * (time_w + 16.), t + 2., time_w, 38.);
-            let point = if i == 0 { Boundary::Start } else { Boundary::End };
-            if let Some(field) = (i < 2).then(|| self.layout.editors[crate::settings::START + i]).flatten() {
-                self.item(Edit(crate::settings::START + i), field, "可用秒数或 分:秒.毫秒");
-                self.c.panel(field, 8., pal.well, self.border(Edit(crate::settings::START + i)));
+            let point = if i == 0 {
+                Boundary::Start
+            } else {
+                Boundary::End
+            };
+            if let Some(field) = (i < 2)
+                .then(|| self.layout.editors[crate::settings::START + i])
+                .flatten()
+            {
+                self.item(
+                    Edit(crate::settings::START + i),
+                    field,
+                    "可用秒数或 分:秒.毫秒",
+                );
+                self.c.panel(
+                    field,
+                    8.,
+                    pal.well,
+                    self.border(Edit(crate::settings::START + i)),
+                );
                 continue;
             }
             let id = SetTime(point);
@@ -93,7 +148,12 @@ impl View<'_> {
                 self.item(id, area, "点击输入精确时间，I / O 将光标设为起点或终点");
                 self.c.panel(area, 8., pal.well, self.border(id));
             }
-            self.c.text(rect(area.x + pad, area.y, 28., area.h), label, Font::Detail, pal.sub);
+            self.c.text(
+                rect(area.x + pad, area.y, 28., area.h),
+                label,
+                Font::Detail,
+                pal.sub,
+            );
             self.c.text(
                 rect(area.x + pad + 30., area.y, value_width, area.h),
                 &precise(s.time(time)),
@@ -106,13 +166,45 @@ impl View<'_> {
         let cy = t + 76.;
         let playing = self.form.preview.as_ref().is_some_and(|(_, p)| !p.paused);
         let play = rect(LEFT, cy - 20., 40., 40.);
-        self.item(PlayRange, play, "播放/暂停当前试听（空格）· A/B 可切换原始与处理后");
-        self.c.fill(play, 20., if self.hover == Some(PlayRange) { crate::settings::theme::mix(pal.accent, 0xffffff, 0.12) } else { pal.accent });
-        self.c.text(play, if playing { "\u{e769}" } else { "\u{e768}" }, Font::Glyph, pal.accent_text);
-        self.c.text(rect(LEFT + 48., cy - 15., 58., 30.), "试听", Font::Body, pal.ink);
+        self.item(
+            PlayRange,
+            play,
+            "播放/暂停当前试听（空格）· A/B 可切换原始与处理后",
+        );
+        self.c.fill(
+            play,
+            20.,
+            if self.hover == Some(PlayRange) {
+                crate::settings::theme::mix(pal.accent, 0xffffff, 0.12)
+            } else {
+                pal.accent
+            },
+        );
+        self.c.text(
+            play,
+            if playing { "\u{e769}" } else { "\u{e768}" },
+            Font::Glyph,
+            pal.accent_text,
+        );
+        self.c.text(
+            rect(LEFT + 48., cy - 15., 58., 30.),
+            "试听",
+            Font::Body,
+            pal.ink,
+        );
 
-        self.tool(Undo, rect(LEFT + 108., cy - 16., 30., 32.), "\u{e7a7}", "撤销（Ctrl+Z，含剪辑方案/增益/变速/标记快照）");
-        self.tool(Redo, rect(LEFT + 140., cy - 16., 30., 32.), "\u{e7a6}", "重做（Ctrl+Y）");
+        self.tool(
+            Undo,
+            rect(LEFT + 108., cy - 16., 30., 32.),
+            "\u{e7a7}",
+            "撤销（Ctrl+Z，含剪辑方案/增益/变速/标记快照）",
+        );
+        self.tool(
+            Redo,
+            rect(LEFT + 140., cy - 16., 30., 32.),
+            "\u{e7a6}",
+            "重做（Ctrl+Y）",
+        );
 
         self.draw_button(
             ResetRange,
@@ -135,7 +227,11 @@ impl View<'_> {
             rect(right - 226., cy - 17., 70., 34.),
             if s.boost { "提音量中" } else { "提音量" },
             "选区峰值提升音量（兼容旧版，另可在下方开启 EditDoc boost）",
-            if s.boost { plan::BtnStyle::Active } else { plan::BtnStyle::Normal },
+            if s.boost {
+                plan::BtnStyle::Active
+            } else {
+                plan::BtnStyle::Normal
+            },
             s.boost,
         );
         Ok(())
@@ -154,7 +250,11 @@ impl View<'_> {
         if !s.ready() {
             self.c.text(
                 track,
-                if s.wave.is_none() { "正在读取波形…" } else { "无法读取波形" },
+                if s.wave.is_none() {
+                    "正在读取波形…"
+                } else {
+                    "无法读取波形"
+                },
                 Font::Button,
                 pal.sub,
             );
@@ -173,11 +273,17 @@ impl View<'_> {
         let sel_l = a.max(track.x);
         let sel_r = b.min(track.x + track.w);
         if sel_r > sel_l {
-            self.c.fill_alpha(rect(sel_l, track.y, sel_r - sel_l, track.h), 3., pal.accent, 0.16);
+            self.c.fill_alpha(
+                rect(sel_l, track.y, sel_r - sel_l, track.h),
+                3.,
+                pal.accent,
+                0.16,
+            );
         }
 
         // 计算源轴上已被挖除（未被任何 span 覆盖）的区间并画上斜纹色带。
-        let mut covered: Vec<(f64, f64)> = s.doc.spans.iter().map(|sp| (sp.start, sp.end)).collect();
+        let mut covered: Vec<(f64, f64)> =
+            s.doc.spans.iter().map(|sp| (sp.start, sp.end)).collect();
         covered.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap_or(std::cmp::Ordering::Equal));
         let mut merged: Vec<(f64, f64)> = Vec::new();
         for (st, en) in covered {
@@ -204,10 +310,12 @@ impl View<'_> {
             let gx0 = x(g0 as f32).max(track.x);
             let gx1 = x(g1 as f32).min(track.x + track.w);
             if gx1 - gx0 > 0.5 {
-                self.c.fill_alpha(rect(gx0, track.y, gx1 - gx0, track.h), 0., pal.error, 0.14);
+                self.c
+                    .fill_alpha(rect(gx0, track.y, gx1 - gx0, track.h), 0., pal.error, 0.14);
                 let mut hx = gx0 + 4.;
                 while hx < gx1 {
-                    self.c.fill_alpha(rect(hx, track.y, 2., track.h), 0., pal.error, 0.26);
+                    self.c
+                        .fill_alpha(rect(hx, track.y, 2., track.h), 0., pal.error, 0.26);
                     hx += 10.;
                 }
                 if gx1 - gx0 > 48. {
@@ -229,8 +337,10 @@ impl View<'_> {
             let sx0 = x(sp.start as f32).max(track.x);
             let sx1 = x(sp.end as f32).min(track.x + track.w);
             if sx1 - sx0 > 0.5 {
-                self.c.fill_alpha(rect(sx0, track.y, sx1 - sx0, track.h), 2., 0xe6a23c, 0.32);
-                self.c.fill_alpha(rect(sx0, track.y, sx1 - sx0, 4.), 1., 0xf2b84b, 0.95);
+                self.c
+                    .fill_alpha(rect(sx0, track.y, sx1 - sx0, track.h), 2., 0xe6a23c, 0.32);
+                self.c
+                    .fill_alpha(rect(sx0, track.y, sx1 - sx0, 4.), 1., 0xf2b84b, 0.95);
                 if sx1 - sx0 > 36. {
                     self.c.text(
                         rect(sx0 + 3., track.y + 6., sx1 - sx0 - 6., 20.),
@@ -277,7 +387,12 @@ impl View<'_> {
                     let px0 = x(sp.start as f32).max(track.x);
                     let px1 = x(sp.end as f32).min(track.x + track.w);
                     if px1 - px0 > 0.5 {
-                        self.c.fill_alpha(rect(px0, track.y, px1 - px0, track.h), 2., 0xf5c26b, 0.22);
+                        self.c.fill_alpha(
+                            rect(px0, track.y, px1 - px0, track.h),
+                            2.,
+                            0xf5c26b,
+                            0.22,
+                        );
                     }
                 }
             }
@@ -294,11 +409,20 @@ impl View<'_> {
             } else {
                 format!("{:02}:{:02}", sec / 60, sec % 60)
             };
-            self.c.text(rect(pos - 28., track.y - 25., 56., 23.), &value, Font::Tick, pal.sub);
+            self.c.text(
+                rect(pos - 28., track.y - 25., 56., 23.),
+                &value,
+                Font::Tick,
+                pal.sub,
+            );
             self.c.fill(
                 rect(pos, track.y + 1., 1., track.h - 2.),
                 0.,
-                if pos < a || pos > b { pal.edge } else { crate::settings::theme::mix(pal.wave_bg, pal.accent, 0.25) },
+                if pos < a || pos > b {
+                    pal.edge
+                } else {
+                    crate::settings::theme::mix(pal.wave_bg, pal.accent, 0.25)
+                },
             );
         }
 
@@ -306,7 +430,8 @@ impl View<'_> {
         let gain = (10f32.powf(s.doc.gain_db / 20.)).min(3.0);
         let unit = track.w / count as f32;
         for i in 0..count {
-            let index = |i: usize| (s.fraction(i as f32 / count as f32) * peaks.len() as f32) as usize;
+            let index =
+                |i: usize| (s.fraction(i as f32 / count as f32) * peaks.len() as f32) as usize;
             let l = index(i).min(peaks.len() - 1);
             let r = index(i + 1).max(l + 1).min(peaks.len());
             let val = peaks[l..r].iter().copied().fold(0.0f32, f32::max);
@@ -321,24 +446,35 @@ impl View<'_> {
             } else {
                 pal.accent
             };
-            self.c.fill(rect(pos - 1., middle - h / 2., 2., h), 1., color);
+            self.c
+                .fill(rect(pos - 1., middle - h / 2., 2., h), 1., color);
         }
 
         // 标记旗标画在时间轴顶部，不拦截波形点击。
         let secs = s.source_secs();
         if secs > 0. {
             let mut marks = s.sorted_markers();
-            marks.sort_by(|a, b| a.position.partial_cmp(&b.position).unwrap_or(std::cmp::Ordering::Equal));
+            marks.sort_by(|a, b| {
+                a.position
+                    .partial_cmp(&b.position)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
             for (mi, m) in marks.iter().enumerate() {
                 let frac = (m.position / secs) as f32;
                 let mx = x(frac);
                 if mx >= track.x && mx <= track.x + track.w {
                     let selected = s.selected_marker_id.as_deref() == Some(m.id.as_str());
                     let col = if selected { pal.green } else { pal.warn };
-                    self.c.fill_alpha(rect(mx, track.y, 1.5, track.h), 0., col, 0.65);
+                    self.c
+                        .fill_alpha(rect(mx, track.y, 1.5, track.h), 0., col, 0.65);
                     self.c.fill(rect(mx - 1., track.y, 14., 12.), 2., col);
                     if mi < 10 {
-                        self.c.text(rect(mx - 1., track.y, 14., 12.), &format!("{}", mi + 1), Font::Detail, pal.accent_text);
+                        self.c.text(
+                            rect(mx - 1., track.y, 14., 12.),
+                            &format!("{}", mi + 1),
+                            Font::Detail,
+                            pal.accent_text,
+                        );
                     }
                 }
             }
@@ -349,37 +485,65 @@ impl View<'_> {
                 continue;
             }
             let id = Handle(side);
-            let active = self.hover == Some(id) || self.pressed == Some(id) || self.focus == Some(id);
+            let active =
+                self.hover == Some(id) || self.pressed == Some(id) || self.focus == Some(id);
             let color = if active { pal.ink } else { pal.accent };
             let dx = if side == Boundary::Start { -12. } else { 0. };
             let grip = rect(pos + dx, middle - 17., 12., 34.);
             let hit = if side == Boundary::Start {
-                rect(pos - 15., track.y - 4., 15. + ((b - a) / 2.).min(5.), track.h + 8.)
+                rect(
+                    pos - 15.,
+                    track.y - 4.,
+                    15. + ((b - a) / 2.).min(5.),
+                    track.h + 8.,
+                )
             } else {
                 let pad = ((b - a) / 2.).min(5.);
                 rect(pos - pad, track.y - 4., 15. + pad, track.h + 8.)
             };
-            self.item(id, hit, "拖动调整选区边界，方向键微调 10 毫秒，Shift 调整 1 秒");
-            self.c.fill(rect(pos - 1., track.y - 2., 2., track.h + 4.), 1., color);
+            self.item(
+                id,
+                hit,
+                "拖动调整选区边界，方向键微调 10 毫秒，Shift 调整 1 秒",
+            );
+            self.c
+                .fill(rect(pos - 1., track.y - 2., 2., track.h + 4.), 1., color);
             self.c.fill(grip, 4., color);
-            self.c.fill(rect(grip.x + 5., middle - 6., 2., 12.), 1., pal.accent_text);
+            self.c
+                .fill(rect(grip.x + 5., middle - 6., 2., 12.), 1., pal.accent_text);
         }
-        self.item(Wave, track, "点击定位光标，Shift+拖动选取片段，滚轮以鼠标位置为中心缩放（Shift+滚轮平移）");
+        self.item(
+            Wave,
+            track,
+            "点击定位光标，Shift+拖动选取片段，滚轮以鼠标位置为中心缩放（Shift+滚轮平移）",
+        );
         let playhead = x(s.cursor);
         if (track.x..=track.x + track.w).contains(&playhead) {
-            self.c.fill(rect(playhead - 1., track.y, 2., track.h + 5.), 0., pal.ink);
+            self.c
+                .fill(rect(playhead - 1., track.y, 2., track.h + 5.), 0., pal.ink);
         }
         let label_x = if s.span() < 1. {
             let bar = self.layout.overview();
             self.item(Pan, bar, "拖动查看其他位置，也可按住 Shift 滚动");
-            self.c.fill(rect(bar.x, bar.y + 9., bar.w, 4.), 2., pal.bar_muted);
+            self.c
+                .fill(rect(bar.x, bar.y + 9., bar.w, 4.), 2., pal.bar_muted);
             self.c.fill(
-                rect(bar.x + bar.w * s.range.start, bar.y + 9., bar.w * (s.range.end - s.range.start), 4.),
+                rect(
+                    bar.x + bar.w * s.range.start,
+                    bar.y + 9.,
+                    bar.w * (s.range.end - s.range.start),
+                    4.,
+                ),
                 2.,
                 pal.accent,
             );
             self.c.fill(
-                rect(bar.x + bar.w * s.viewport.start, bar.y + 7., bar.w * s.span(), 8.),
+                rect(
+                    bar.x + bar.w * s.viewport.start,
+                    bar.y + 7.,
+                    bar.w * s.span(),
+                    8.,
+                ),
                 4.,
                 pal.sub,
             );

@@ -135,11 +135,15 @@ impl ClipQuery {
         out.sort_by(|a, b| match self.sort {
             SortBy::TimeDesc => b.0.created_utc.cmp(&a.0.created_utc),
             SortBy::TimeAsc => a.0.created_utc.cmp(&b.0.created_utc),
-            SortBy::DurationDesc => b.1.total_cmp(&a.1).then(b.0.created_utc.cmp(&a.0.created_utc)),
+            SortBy::DurationDesc => {
+                b.1.total_cmp(&a.1)
+                    .then(b.0.created_utc.cmp(&a.0.created_utc))
+            }
             SortBy::DurationAsc => {
                 let sa = if a.1 < 0.0 { f64::INFINITY } else { a.1 };
                 let sb = if b.1 < 0.0 { f64::INFINITY } else { b.1 };
-                sa.total_cmp(&sb).then(b.0.created_utc.cmp(&a.0.created_utc))
+                sa.total_cmp(&sb)
+                    .then(b.0.created_utc.cmp(&a.0.created_utc))
             }
             SortBy::SizeDesc => b.2.cmp(&a.2).then(b.0.created_utc.cmp(&a.0.created_utc)),
             SortBy::SizeAsc => a.2.cmp(&b.2).then(b.0.created_utc.cmp(&a.0.created_utc)),
@@ -179,7 +183,11 @@ pub fn render_name(
     id: &str,
 ) -> String {
     let local = created_utc.with_timezone(&Local);
-    let app_safe = if app.trim().is_empty() { "VoiceDrop" } else { app.trim() };
+    let app_safe = if app.trim().is_empty() {
+        "VoiceDrop"
+    } else {
+        app.trim()
+    };
     let mut out = template
         .replace("{YYYYMMDD}", &local.format("%Y%m%d").to_string())
         .replace("{HHmm}", &local.format("%H%M").to_string())
@@ -234,10 +242,19 @@ pub struct StorageReport {
 pub fn free_space_bytes(path: &Path) -> Option<u64> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
-    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
     let mut free: u64 = 0;
     let ok = unsafe {
-        GetDiskFreeSpaceExW(wide.as_ptr(), &mut free as *mut u64, std::ptr::null_mut(), std::ptr::null_mut())
+        GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &mut free as *mut u64,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
     };
     if ok != 0 { Some(free) } else { None }
 }
@@ -247,7 +264,11 @@ pub fn storage_report(clips: &[Clip], folder: &Path) -> StorageReport {
     build_storage_report(clips, folder, free)
 }
 
-pub fn build_storage_report(clips: &[Clip], folder: &Path, free_bytes: Option<u64>) -> StorageReport {
+pub fn build_storage_report(
+    clips: &[Clip],
+    folder: &Path,
+    free_bytes: Option<u64>,
+) -> StorageReport {
     let mut total_files = 0usize;
     let mut total_bytes = 0u64;
     let mut trash_bytes = 0u64;
@@ -355,7 +376,10 @@ pub fn parse_bundle(text: &str) -> Result<Settings> {
     let clean = text.trim_start_matches('\u{feff}').trim();
     let value: serde_json::Value = serde_json::from_str(clean)?;
     let kind = value.get("Kind").and_then(|v| v.as_str()).unwrap_or("");
-    ensure!(kind == BUNDLE_KIND, "这不是 VoiceDrop 配置导出文件（缺少 Kind 标识）。");
+    ensure!(
+        kind == BUNDLE_KIND,
+        "这不是 VoiceDrop 配置导出文件（缺少 Kind 标识）。"
+    );
     let version = value.get("Version").and_then(|v| v.as_u64()).unwrap_or(0);
     ensure!(
         version >= 1 && version <= u64::from(BUNDLE_VERSION),
@@ -381,7 +405,11 @@ pub fn summarize_changes(old: &Settings, new: &Settings) -> Vec<String> {
         list.push("多场景快捷键方案已更新".to_string());
     }
     if old.format != new.format {
-        list.push(format!("默认音频格式：{} → {}", old.format.name(), new.format.name()));
+        list.push(format!(
+            "默认音频格式：{} → {}",
+            old.format.name(),
+            new.format.name()
+        ));
     }
     if old.codex_mode() != new.codex_mode() {
         list.push(format!(
@@ -401,7 +429,11 @@ pub fn summarize_changes(old: &Settings, new: &Settings) -> Vec<String> {
         ));
     }
     if old.export_presets != new.export_presets {
-        list.push(format!("导出预设：{} 套 → {} 套", old.export_presets.len(), new.export_presets.len()));
+        list.push(format!(
+            "导出预设：{} 套 → {} 套",
+            old.export_presets.len(),
+            new.export_presets.len()
+        ));
     }
     if old.theme != new.theme || old.accent != new.accent {
         list.push("主题外观与强调色已更新".to_string());

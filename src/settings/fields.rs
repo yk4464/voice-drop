@@ -234,12 +234,7 @@ impl HotkeySlot {
         }
     }
 
-    pub fn set(
-        self,
-        hotkeys: &mut HotkeySettings,
-        main: &mut Shortcut,
-        value: Option<Shortcut>,
-    ) {
+    pub fn set(self, hotkeys: &mut HotkeySettings, main: &mut Shortcut, value: Option<Shortcut>) {
         match self {
             Self::Main => {
                 if let Some(v) = value {
@@ -304,21 +299,10 @@ pub(super) struct QueueStatus {
     pub detail: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct OnboardingState {
     pub step: usize,
     pub hotkey_verified: bool,
     pub conflict_note: String,
     pub checked_hotkey: bool,
-}
-
-impl Default for OnboardingState {
-    fn default() -> Self {
-        Self {
-            step: 0,
-            hotkey_verified: false,
-            conflict_note: String::new(),
-            checked_hotkey: false,
-        }
-    }
 }

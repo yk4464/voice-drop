@@ -26,8 +26,8 @@ use anyhow::{Context, Result, bail, ensure};
 use voice_drop::{
     audio::{self, Device},
     config::{
-        AccentColor, AudioSourceMode, DeliveryStrategy, EndBehavior, ExportPreset, OverlaySettings,
-        SoundEvent, ThemeMode,
+        AccentColor, AudioSourceMode, EndBehavior, ExportPreset, OverlaySettings, SoundEvent,
+        ThemeMode,
     },
     delivery::{self, Guard, Session, profiles},
     diag::{self, DiagReport},
@@ -35,7 +35,7 @@ use voice_drop::{
     library2,
     model::{AudioFormat, CodexMode, TalkMode},
     overlay::{Overlay, OverlayEvent, Phase, PopoverSpec},
-    palette::{PaletteAction, PalettePage},
+    palette::PaletteAction,
     settings::{Action, Activity, Selection, SettingsWindow, StudioPlayRequest},
     sound,
     storage::{self, Library, Settings, remove_if_present},
@@ -136,7 +136,6 @@ struct JobTrack {
     guard_token: u64,
     base_mode: CodexMode,
     plan: voice_drop::delivery::profiles::DeliveryPlan,
-    open_studio: bool,
     popover: bool,
     deliver: bool,
     session: Option<Session>,
@@ -158,7 +157,6 @@ struct ActivePopover {
     clip_id: String,
     session: Option<Session>,
     mode: CodexMode,
-    strategy: DeliveryStrategy,
     interrupted: Arc<AtomicBool>,
     expected: u32,
     guard_token: u64,
@@ -199,6 +197,7 @@ struct Desktop {
     active_preset: Option<ExportPreset>,
     popover: Option<ActivePopover>,
     last_export_interrupt: Arc<AtomicBool>,
+    pending_studio_open: Option<String>,
     position_handle: Arc<Mutex<Option<[i32; 2]>>>,
 }
 
@@ -234,7 +233,11 @@ impl Desktop {
             move || finish.post(Event::Command(Command::Finish)),
         )?;
         let position_handle = overlay.position_handle();
-        overlay.configure(&OverlaySettings::default(), true, AccentColor::default().rgb());
+        overlay.configure(
+            &OverlaySettings::default(),
+            true,
+            AccentColor::default().rgb(),
+        );
         Ok((
             Self {
                 settings: Settings::default(),
@@ -268,7 +271,7 @@ impl Desktop {
                 active_preset: None,
                 popover: None,
                 last_export_interrupt: Arc::new(AtomicBool::new(false)),
-                position_handle,
+                pending_studio_open: None,
             },
             receiver,
         ))
@@ -320,7 +323,7 @@ impl Desktop {
         }
         self.apply_overlay_theme();
         self.overlay
-            .set_target("", &self.settings.codex_mode().label());
+            .set_target("", self.settings.codex_mode().label());
         self.sync_input();
         if !background {
             self.show();
@@ -465,7 +468,19 @@ impl Desktop {
                 self.close_popover(false);
                 self.keys.reset();
             }
-            Event::History(update) => return self.history.update(update, &mut self.window),
+            Event::History(update) => {
+                let is_rows = matches!(&update, history::Update::Rows(..));
+                let result = self.history.update(update, &mut self.window);
+                if is_rows
+                    && self.window.viewing_history()
+                    && let Some(id) = self.pending_studio_open.take()
+                {
+                    self.sync_input();
+                    self.window.open_studio_clip(&id);
+                    self.sync_input();
+                }
+                return result;
+            }
             Event::MonitorDone(token, result) => {
                 if self
                     .monitor
@@ -530,9 +545,7 @@ impl Desktop {
     }
 
     fn recording(&self) -> bool {
-        self.capture
-            .as_ref()
-            .is_some_and(|a| a.capture.recording())
+        self.capture.as_ref().is_some_and(|a| a.capture.recording())
     }
 
     fn worker_idle(&self) -> bool {
@@ -554,6 +567,11 @@ impl Desktop {
         };
         self.window
             .level(elapsed, f32::from_bits(level.swap(0, Ordering::Relaxed)));
+        if let Some(capture) = self.capture() {
+            let mic = f32::from_bits(capture.control.mic_level.load(Ordering::Relaxed));
+            let sys = f32::from_bits(capture.control.sys_level.load(Ordering::Relaxed));
+            self.window.dual_level(mic, sys);
+        }
     }
 
     fn stop_test(&mut self) {
@@ -609,8 +627,6 @@ impl Desktop {
             }
         } else if self.monitor.is_some() {
             Activity::Testing
-        } else if !self.worker_idle() {
-            Activity::Exporting
         } else {
             Activity::Idle
         };
@@ -750,18 +766,14 @@ impl Desktop {
                 }
             }
             HotkeyAction::Marker => {
-                if pressed
-                    && let Some(capture) = self.capture()
-                {
+                if pressed && let Some(capture) = self.capture() {
                     let count = capture.control.add_marker();
                     self.overlay.set_marker_count(count);
                     self.present(Phase::Recording, &format!("已打标记 #{count}"));
                 }
             }
             HotkeyAction::Restart => {
-                if pressed
-                    && let Some(capture) = self.capture()
-                {
+                if pressed && let Some(capture) = self.capture() {
                     if capture.recording() && capture.control.started.get().is_some() {
                         capture.control.restart.store(true, Ordering::Release);
                         self.overlay.set_marker_count(0);
@@ -792,11 +804,7 @@ impl Desktop {
                     self.overlay.set_target(&target, next.label());
                     self.present(
                         Phase::Recording,
-                        &format!(
-                            "本次投递改为：{} · {}",
-                            target_label(&target),
-                            next.label()
-                        ),
+                        &format!("本次投递改为：{} · {}", target_label(&target), next.label()),
                     );
                 }
             }
@@ -1059,7 +1067,11 @@ impl Desktop {
                 self.history.stop(&mut self.window);
                 self.submit_task(Task::Meta(MetaOp::EmptyTrash));
             }
-            Action::CleanupTrash => self.submit_cleanup(),
+            Action::CleanupTrash => {
+                self.submit_task(Task::Meta(MetaOp::CleanupTrash(
+                    self.settings.library_prefs.trash_keep_days,
+                )));
+            }
             Action::ImportAudioFiles(files) => {
                 if !files.is_empty() {
                     self.submit_task(Task::ImportAudio {
@@ -1077,17 +1089,13 @@ impl Desktop {
             }
             Action::RunDiagnostics => self.start_diagnostics(),
             Action::SimulateDelivery(text) => {
-                let hwnd = parse_hwnd(&text)
-                    .or_else(foreground_external)
-                    .unwrap_or(self.last_external_hwnd);
-                let report = diag::simulate_delivery_for(&self.settings, hwnd);
+                let report = self.simulate_delivery_report(&text);
                 self.window.set_diag_text(&report);
             }
             Action::RetryFailedJobs => {
                 if let Some(worker) = &self.worker {
                     worker.retry_failed();
-                    self.window
-                        .feedback("正在重新执行失败的后台任务…", false);
+                    self.window.feedback("正在重新执行失败的后台任务…", false);
                 }
             }
             Action::PaletteCommand(action) => self.palette_command(action)?,
@@ -1154,10 +1162,7 @@ impl Desktop {
             }
             items.extend([(Finish, true), (Cancel, true)]);
         } else {
-            items.push((
-                if self.paused { Resume } else { Pause },
-                self.available(),
-            ));
+            items.push((if self.paused { Resume } else { Pause }, self.available()));
         }
         let last = self.library.as_ref().and_then(Library::latest);
         items.push((
@@ -1227,7 +1232,7 @@ impl Desktop {
         }
         self.apply_overlay_theme();
         self.overlay
-            .set_target("", &self.settings.codex_mode().label());
+            .set_target("", self.settings.codex_mode().label());
         self.window.hide();
         Ok(())
     }
@@ -1237,6 +1242,7 @@ impl Desktop {
         if let Err(e) = self.settings.save(&self.root) {
             self.window.notice(&format!("保存配置失败：{e:#}"));
         }
+        self.window.sync_palette_settings(&self.settings);
         if let Some(worker) = &self.worker {
             worker.sync_settings(&self.settings);
         }
@@ -1362,6 +1368,42 @@ impl Desktop {
             .unwrap_or_default()
     }
 
+    fn simulate_delivery_report(&self, text: &str) -> String {
+        let q = text.trim();
+        if q.is_empty() {
+            let hwnd = foreground_external().unwrap_or(self.last_external_hwnd);
+            return diag::simulate_delivery_for(&self.settings, hwnd);
+        }
+        if let Some(hwnd) = parse_hwnd(q) {
+            return diag::simulate_delivery_for(&self.settings, hwnd);
+        }
+        let lower = q.to_lowercase();
+        let want_exe = if lower.ends_with(".exe") {
+            lower.clone()
+        } else {
+            format!("{lower}.exe")
+        };
+        if let Some(hwnd) = find_window_by_query(&lower, &want_exe) {
+            return diag::simulate_delivery_for(&self.settings, hwnd);
+        }
+        let exe = if lower.ends_with(".exe") {
+            q.to_string()
+        } else {
+            format!("{q}.exe")
+        };
+        let info = profiles::TargetInfo {
+            is_codex: exe.eq_ignore_ascii_case("Codex.exe"),
+            exe,
+            title: q.to_string(),
+            family: String::new(),
+            hwnd: 0,
+        };
+        let report = diag::simulate_delivery_for_target(&self.settings, &info);
+        format!(
+            "{report}\n提示：当前未找到匹配「{q}」的已打开窗口，以上为按进程名/标题关键词匹配的离线规则预演结果。"
+        )
+    }
+
     fn refresh_devices(&mut self) {
         self.devices_request += 1;
         let id = self.devices_request;
@@ -1426,9 +1468,7 @@ impl Desktop {
     fn new_guard_for_delivery(&mut self, anchor: Option<isize>) -> (Option<Session>, u64) {
         let hwnd = anchor
             .or_else(foreground_external)
-            .or_else(|| {
-                (self.last_external_hwnd != 0).then_some(self.last_external_hwnd)
-            })
+            .or_else(|| (self.last_external_hwnd != 0).then_some(self.last_external_hwnd))
             .unwrap_or(0);
         let guard = Guard::start(hwnd);
         let session = guard.session();
@@ -1476,6 +1516,7 @@ impl Desktop {
             return Ok(());
         }
         self.close_popover(true);
+        self.pending_studio_open = None;
         self.stop_test();
         self.history.stop(&mut self.window);
         let mut preview_workers = self.history.before_record(&mut self.window);
@@ -1517,11 +1558,9 @@ impl Desktop {
         }
         let base_mode = plan.mode;
         let deliver_default = plan.mode != CodexMode::Local && !open_studio;
-        let popover = deliver_default
-            && self.settings.overlay.end_behavior == EndBehavior::Popover;
+        let popover = deliver_default && self.settings.overlay.end_behavior == EndBehavior::Popover;
 
-        let guard =
-            (!local && plan.mode != CodexMode::Local).then(|| Guard::start(anchor));
+        let guard = (!local && plan.mode != CodexMode::Local).then(|| Guard::start(anchor));
         let session = guard.as_ref().map(Guard::session);
         let guard_token = if let Some(g) = guard {
             let token = self.alloc_guard_token();
@@ -1575,7 +1614,6 @@ impl Desktop {
                 guard_token,
                 base_mode,
                 plan: plan.clone(),
-                open_studio,
                 popover,
                 deliver: deliver_default,
                 session: session.clone(),
@@ -1616,7 +1654,6 @@ impl Desktop {
                         plan,
                         session_for_thread,
                         open_studio,
-                        local,
                         preset,
                         &peak,
                         &capture_queue,
@@ -1624,8 +1661,9 @@ impl Desktop {
                 }));
                 match result {
                     Ok(Ok(done)) => capture_queue.post(Event::CaptureDone(done)),
-                    Ok(Err(e)) => capture_queue
-                        .post(Event::CaptureFailed(job_id, format!("{e:#}"))),
+                    Ok(Err(e)) => {
+                        capture_queue.post(Event::CaptureFailed(job_id, format!("{e:#}")))
+                    }
                     Err(_) => capture_queue.post(Event::CaptureFailed(
                         job_id,
                         "录音线程异常退出，已录制的分段仍保留。".into(),
@@ -1658,7 +1696,6 @@ impl Desktop {
         let spec = worker::SegmentSpec {
             job_id,
             guard_token: track.guard_token,
-            index: piece.index,
             last: false,
             clip: piece.clip,
             duration: piece.duration,
@@ -1750,7 +1787,6 @@ impl Desktop {
             let spec = worker::SegmentSpec {
                 job_id: done.job_id,
                 guard_token: track.guard_token,
-                index: seg.index,
                 last,
                 clip,
                 duration: seg.duration,
@@ -1897,10 +1933,14 @@ impl Desktop {
                     } = tag
                     {
                         if open_studio {
-                            self.show();
-                            self.window.open_studio_clip(&clip_id);
+                            self.open_studio_when_ready(&clip_id);
                         } else if popover && !self.exiting && !self.recording() {
                             self.open_popover_for_clip(&clip_id);
+                        } else if !popover
+                            && self.window.is_visible()
+                            && self.window.showing_record()
+                        {
+                            self.window.show_new_recording(clip_id);
                         }
                     } else if self.window.is_visible()
                         && self.window.showing_record()
@@ -1910,26 +1950,26 @@ impl Desktop {
                     }
                 }
             }
-            TaskResult::Batch { message, .. } => {
+            TaskResult::Batch { message, folder } => {
                 self.window.feedback(&message, false);
                 self.window.notice(&message);
                 self.present(Phase::Success, "批量导出完成");
+                if let Some(folder) = folder {
+                    let _ = system::open_folder(&folder);
+                }
             }
             TaskResult::Imported { ids } => {
                 self.window
                     .feedback(&format!("已导入 {} 条音频", ids.len()), false);
                 if let Some(first) = ids.first() {
-                    self.show();
-                    self.window.open_studio_clip(first);
+                    self.open_studio_when_ready(first);
                 }
             }
             TaskResult::Merged { id, .. } => {
                 if matches!(tag, TaskTag::SaveEditAsNew { .. }) {
-                    self.show();
-                    self.window.open_studio_clip(&id);
+                    self.open_studio_when_ready(&id);
                 } else {
-                    self.window
-                        .feedback("合并完成，已加入录音库", false);
+                    self.window.feedback("合并完成，已加入录音库", false);
                     self.present(Phase::Success, "已合并为新录音");
                 }
             }
@@ -1953,9 +1993,7 @@ impl Desktop {
                 self.window.apply_imported_settings(&self.settings);
                 let mut text = format!("存储迁移完成：已迁移 {moved} 个文件");
                 if leftovers > 0 {
-                    text.push_str(&format!(
-                        "（{leftovers} 个旧文件正被占用，已保留在原目录）"
-                    ));
+                    text.push_str(&format!("（{leftovers} 个旧文件正被占用，已保留在原目录）"));
                 }
                 self.window.feedback(&text, false);
                 self.present(Phase::Success, "存储迁移完成");
@@ -2011,7 +2049,6 @@ impl Desktop {
             clip_id: clip.id,
             session: Some(session),
             mode: plan.mode,
-            strategy: plan.strategy,
             interrupted: Arc::new(AtomicBool::new(false)),
             expected: delivery::clipboard_sequence(),
             guard_token: token,
@@ -2132,8 +2169,7 @@ impl Desktop {
                         self.overlay.set_popover(None);
                         self.submit_task(Task::Meta(MetaOp::Complete(pop.clip_id.clone())));
                         self.release_guard(pop.guard_token);
-                        self.show();
-                        self.window.open_studio_clip(&pop.clip_id);
+                        self.open_studio_when_ready(&pop.clip_id);
                     }
                 }
                 OverlayEvent::PopoverDeliver | OverlayEvent::PopoverConfirm => {
@@ -2253,7 +2289,7 @@ impl Desktop {
             }
             PaletteAction::SetCodexMode(mode) => {
                 self.settings.set_codex_mode(mode);
-                self.overlay.set_target("", &mode.label());
+                self.overlay.set_target("", mode.label());
                 self.persist_runtime_settings();
             }
             PaletteAction::SetAudioFormat(format) => {
@@ -2322,10 +2358,16 @@ impl Desktop {
                     .cloned();
                 if let Some(preset) = found {
                     self.active_preset = Some(preset.clone());
-                    self.window.feedback(
-                        &format!("已选用导出预设：{}（下次录音生效）", preset.name),
-                        false,
-                    );
+                    if self.window.in_studio() {
+                        self.window.apply_preset_to_studio(&preset.id);
+                        self.window
+                            .feedback(&format!("已将预设「{}」套用到当前剪辑", preset.name), false);
+                    } else {
+                        self.window.feedback(
+                            &format!("已选用导出预设：{}（下次录音生效）", preset.name),
+                            false,
+                        );
+                    }
                     self.present(Phase::Success, &format!("预设：{}", preset.name));
                 } else {
                     self.window.feedback("未找到该导出预设", true);
@@ -2333,18 +2375,10 @@ impl Desktop {
             }
             PaletteAction::OpenPage(page) => {
                 self.show();
-                match page {
-                    PalettePage::Record => self.window.show_record_page(),
-                    PalettePage::Delivery => {}
-                    PalettePage::History => self.window.show_history(),
-                    PalettePage::Diagnostics => self.window.show_diagnostics(),
-                    PalettePage::Onboarding => self.window.show_onboarding(),
-                }
+                self.window.open_palette_page(page);
             }
             PaletteAction::OpenRecording(id) => {
-                self.show();
-                self.window.open_studio_clip(&id);
-                self.refresh_history();
+                self.open_studio_when_ready(&id);
             }
         }
         Ok(())
@@ -2371,6 +2405,19 @@ impl Desktop {
         if let Some(capture) = self.capture() {
             capture.control.interrupt();
         }
+    }
+
+    fn open_studio_when_ready(&mut self, id: &str) {
+        if !self
+            .library
+            .as_ref()
+            .is_some_and(|l| l.items().iter().any(|c| c.id == id))
+        {
+            return;
+        }
+        self.show();
+        self.pending_studio_open = Some(id.to_string());
+        self.refresh_history();
     }
 
     fn refresh_history(&mut self) {
@@ -2452,12 +2499,57 @@ fn anchor_or(anchor: isize, fallback: isize) -> isize {
 fn parse_hwnd(text: &str) -> Option<isize> {
     let t = text.trim();
     if let Some(hex) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
-        usize::from_str_radix(hex, 16)
-            .ok()
-            .map(|v| v as isize)
+        usize::from_str_radix(hex, 16).ok().map(|v| v as isize)
     } else {
         t.parse::<isize>().ok().filter(|v| *v != 0)
     }
+}
+
+fn window_match_score(info: &profiles::TargetInfo, lower: &str, want_exe: &str) -> u8 {
+    if info.exe.trim().is_empty() {
+        return 0;
+    }
+    let exe_l = info.exe.to_lowercase();
+    if exe_l == want_exe || exe_l == lower {
+        4
+    } else if info.title.to_lowercase().contains(lower) {
+        2
+    } else if exe_l.contains(lower) {
+        1
+    } else {
+        0
+    }
+}
+
+fn find_window_by_query(lower: &str, want_exe: &str) -> Option<isize> {
+    unsafe extern "system" fn collect(hwnd: HWND, lparam: isize) -> i32 {
+        unsafe {
+            if IsWindowVisible(hwnd) != 0 {
+                let list = &mut *(lparam as *mut Vec<isize>);
+                list.push(hwnd as isize);
+            }
+        }
+        1
+    }
+    let mut list: Vec<isize> = Vec::new();
+    unsafe {
+        EnumWindows(Some(collect), (&raw mut list) as isize);
+    }
+    let our_pid = std::process::id();
+    let mut best: Option<(u8, isize)> = None;
+    for hwnd in list {
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(hwnd as HWND, &mut pid) };
+        if pid == our_pid || pid == 0 {
+            continue;
+        }
+        let info = profiles::TargetInfo::from_hwnd(hwnd);
+        let score = window_match_score(&info, lower, want_exe);
+        if score > 0 && best.is_none_or(|(s, _)| score > s) {
+            best = Some((score, hwnd));
+        }
+    }
+    best.map(|(_, h)| h)
 }
 
 fn foreground_external() -> Option<isize> {
@@ -2523,6 +2615,41 @@ fn configure(listener: &mut Listener, settings: &Settings) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_match_score_prefers_exact_exe_over_title_and_filters_self() {
+        let info = |exe: &str, title: &str| profiles::TargetInfo {
+            exe: exe.into(),
+            title: title.into(),
+            family: String::new(),
+            is_codex: false,
+            hwnd: 1,
+        };
+        assert_eq!(
+            window_match_score(&info("WeChat.exe", "微信"), "wechat", "wechat.exe"),
+            4
+        );
+        assert_eq!(
+            window_match_score(
+                &info("chrome.exe", "ChatGPT 对话"),
+                "chatgpt",
+                "chatgpt.exe"
+            ),
+            2
+        );
+        assert_eq!(
+            window_match_score(&info("WeChatApp.exe", "其它"), "wechat", "wechat.exe"),
+            1
+        );
+        assert_eq!(
+            window_match_score(&info("notepad.exe", "无标题"), "wechat", "wechat.exe"),
+            0
+        );
+        assert_eq!(
+            window_match_score(&info("", "ChatGPT"), "chatgpt", "chatgpt.exe"),
+            0
+        );
+    }
 
     #[test]
     fn lock_interrupts_capture_before_the_event_loop_resumes() {

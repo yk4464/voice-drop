@@ -120,12 +120,24 @@ impl Form {
                     .total_cmp(&ra.duration_secs().unwrap_or(-1.))
                     .then(rb.created_utc.cmp(&ra.created_utc)),
                 SortBy::DurationAsc => {
-                    let da = ra.duration_secs().filter(|d| *d >= 0.).unwrap_or(f64::INFINITY);
-                    let db = rb.duration_secs().filter(|d| *d >= 0.).unwrap_or(f64::INFINITY);
+                    let da = ra
+                        .duration_secs()
+                        .filter(|d| *d >= 0.)
+                        .unwrap_or(f64::INFINITY);
+                    let db = rb
+                        .duration_secs()
+                        .filter(|d| *d >= 0.)
+                        .unwrap_or(f64::INFINITY);
                     da.total_cmp(&db).then(rb.created_utc.cmp(&ra.created_utc))
                 }
-                SortBy::SizeDesc => rb.bytes.cmp(&ra.bytes).then(rb.created_utc.cmp(&ra.created_utc)),
-                SortBy::SizeAsc => ra.bytes.cmp(&rb.bytes).then(rb.created_utc.cmp(&ra.created_utc)),
+                SortBy::SizeDesc => rb
+                    .bytes
+                    .cmp(&ra.bytes)
+                    .then(rb.created_utc.cmp(&ra.created_utc)),
+                SortBy::SizeAsc => ra
+                    .bytes
+                    .cmp(&rb.bytes)
+                    .then(rb.created_utc.cmp(&ra.created_utc)),
             };
             ord.then(a.cmp(&b))
         });

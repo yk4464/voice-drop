@@ -90,14 +90,23 @@ extern "system" fn ds_add_ref(this: *mut c_void) -> u32 {
     if this.is_null() {
         return 0;
     }
-    unsafe { (*(this as *const DsCom)).refs.fetch_add(1, Ordering::Relaxed) + 1 }
+    unsafe {
+        (*(this as *const DsCom))
+            .refs
+            .fetch_add(1, Ordering::Relaxed)
+            + 1
+    }
 }
 
 extern "system" fn ds_release(this: *mut c_void) -> u32 {
     if this.is_null() {
         return 0;
     }
-    let prev = unsafe { (*(this as *const DsCom)).refs.fetch_sub(1, Ordering::AcqRel) };
+    let prev = unsafe {
+        (*(this as *const DsCom))
+            .refs
+            .fetch_sub(1, Ordering::AcqRel)
+    };
     if prev == 1 {
         unsafe { drop(Box::from_raw(this as *mut DsCom)) };
         0
@@ -122,7 +131,11 @@ fn cursor_over_target(target_root: isize) -> bool {
     }
 }
 
-extern "system" fn ds_query_continue_drag(this: *mut c_void, fescape: BOOL, grfkey: u32) -> HRESULT {
+extern "system" fn ds_query_continue_drag(
+    this: *mut c_void,
+    fescape: BOOL,
+    grfkey: u32,
+) -> HRESULT {
     if this.is_null() {
         return DRAGDROP_S_CANCEL;
     }
@@ -183,11 +196,7 @@ fn shell_data_object(path: &Path) -> Result<IDataObject> {
     }
 }
 
-pub fn drag_drop_file(
-    file: &Path,
-    target_hwnd: isize,
-    safe: Arc<SafetyFn>,
-) -> Result<DragResult> {
+pub fn drag_drop_file(file: &Path, target_hwnd: isize, safe: Arc<SafetyFn>) -> Result<DragResult> {
     ensure!(file.try_exists()?, "待拖拽的录音文件不存在。");
     ensure!(target_hwnd != 0, "目标窗口句柄无效。");
     let target = HWND(target_hwnd as *mut _);
@@ -228,7 +237,10 @@ pub fn drag_drop_file(
             }
         }
     }
-    ensure!(unsafe { SetCursorPos(point.x, point.y) }.is_ok(), "无法移动光标到目标窗口。");
+    ensure!(
+        unsafe { SetCursorPos(point.x, point.y) }.is_ok(),
+        "无法移动光标到目标窗口。"
+    );
 
     let data = match shell_data_object(file) {
         Ok(d) => d,

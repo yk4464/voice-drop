@@ -5,13 +5,13 @@ use chrono::{DateTime, Local, TimeDelta, TimeZone, Utc};
 use serde_json::json;
 
 use crate::config::{
-    AppProfile, ExportPreset, OverlayStyle, ThemeMode, AccentColor, builtin_presets,
+    AccentColor, AppProfile, ExportPreset, OverlayStyle, ThemeMode, builtin_presets,
 };
 use crate::input::Shortcut;
 use crate::library2::{
-    BUNDLE_KIND, BUNDLE_VERSION, ClipQuery, DateFilter, DurationFilter, SortBy, apply_config_bundle,
-    build_storage_report, collect_tags, collect_target_apps, export_bundle, parse_bundle,
-    render_name, storage_report, summarize_changes,
+    BUNDLE_KIND, BUNDLE_VERSION, ClipQuery, DateFilter, DurationFilter, SortBy,
+    apply_config_bundle, build_storage_report, collect_tags, collect_target_apps, export_bundle,
+    parse_bundle, render_name, storage_report, summarize_changes,
 };
 use crate::model::{AudioFormat, CodexMode};
 use crate::storage::{Clip, Settings};
@@ -38,7 +38,9 @@ fn clip(id: &str, created_utc: DateTime<Utc>) -> Clip {
 }
 
 fn fixed_now() -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 12, 25, 12, 0, 0).single().unwrap()
+    Utc.with_ymd_and_hms(2026, 12, 25, 12, 0, 0)
+        .single()
+        .unwrap()
 }
 
 fn ids(list: &[&Clip]) -> Vec<String> {
@@ -65,23 +67,24 @@ fn clip_query_trash_favorite_tags_format_and_app_filters() {
         ..ClipQuery::default()
     };
     assert!(!trash_q.matches(&normal, None, now));
-    assert!(trash_q.matches(&trash, None, now), "回收站查询只返回已删除条目");
+    assert!(
+        trash_q.matches(&trash, None, now),
+        "回收站查询只返回已删除条目"
+    );
 
     let fav_q = ClipQuery {
         favorites_only: true,
         ..ClipQuery::default()
     };
     assert!(!fav_q.matches(&normal, None, now));
-    assert!(
-        fav_q.matches(
-            &Clip {
-                favorite: true,
-                ..base.clone()
-            },
-            None,
-            now
-        )
-    );
+    assert!(fav_q.matches(
+        &Clip {
+            favorite: true,
+            ..base.clone()
+        },
+        None,
+        now
+    ));
 
     // 多标签 AND 且忽略 ASCII 大小写
     let tagged = Clip {
@@ -89,7 +92,9 @@ fn clip_query_trash_favorite_tags_format_and_app_filters() {
         ..base.clone()
     };
     let tag_q = ClipQuery {
-        tags: ["需求".to_string(), "bUG".to_string()].into_iter().collect::<BTreeSet<_>>(),
+        tags: ["需求".to_string(), "bUG".to_string()]
+            .into_iter()
+            .collect::<BTreeSet<_>>(),
         ..ClipQuery::default()
     };
     assert!(tag_q.matches(&tagged, None, now));
@@ -106,16 +111,14 @@ fn clip_query_trash_favorite_tags_format_and_app_filters() {
         ..ClipQuery::default()
     };
     assert!(!format_q.matches(&tagged, None, now));
-    assert!(
-        format_q.matches(
-            &Clip {
-                format: AudioFormat::Ogg,
-                ..base.clone()
-            },
-            None,
-            now
-        )
-    );
+    assert!(format_q.matches(
+        &Clip {
+            format: AudioFormat::Ogg,
+            ..base.clone()
+        },
+        None,
+        now
+    ));
 
     // target_app 是忽略大小写的精确相等，不是子串匹配
     let app_clip = Clip {
@@ -173,7 +176,10 @@ fn clip_query_duration_filter_boundaries_and_unknown_duration() {
 
 #[test]
 fn clip_query_date_filters_today_and_relative_windows() {
-    let now = Utc.with_ymd_and_hms(2026, 12, 25, 12, 0, 0).single().unwrap();
+    let now = Utc
+        .with_ymd_and_hms(2026, 12, 25, 12, 0, 0)
+        .single()
+        .unwrap();
     let today_q = ClipQuery {
         date: DateFilter::Today,
         ..ClipQuery::default()
@@ -198,7 +204,11 @@ fn clip_query_date_filters_today_and_relative_windows() {
         ..ClipQuery::default()
     };
     assert!(d7.matches(&clip("w1", now - TimeDelta::days(7)), None, now));
-    assert!(!d7.matches(&clip("w2", now - TimeDelta::days(7) - TimeDelta::seconds(1)), None, now));
+    assert!(!d7.matches(
+        &clip("w2", now - TimeDelta::days(7) - TimeDelta::seconds(1)),
+        None,
+        now
+    ));
     assert!(d7.matches(&clip("w3", now), None, now));
     // 代码不拒绝未来时间，只按 < now - days 过滤
     assert!(d7.matches(&clip("w4", now + TimeDelta::days(1)), None, now));
@@ -208,15 +218,27 @@ fn clip_query_date_filters_today_and_relative_windows() {
         ..ClipQuery::default()
     };
     assert!(d30.matches(&clip("m1", now - TimeDelta::days(30)), None, now));
-    assert!(!d30.matches(&clip("m2", now - TimeDelta::days(30) - TimeDelta::seconds(1)), None, now));
-    assert!(d30.matches(&clip("m3", now - TimeDelta::days(8)), None, now), "8 天前在 30 天范围内");
-    assert!(!d7.matches(&clip("m3", now - TimeDelta::days(8)), None, now), "8 天前超出 7 天范围");
+    assert!(!d30.matches(
+        &clip("m2", now - TimeDelta::days(30) - TimeDelta::seconds(1)),
+        None,
+        now
+    ));
+    assert!(
+        d30.matches(&clip("m3", now - TimeDelta::days(8)), None, now),
+        "8 天前在 30 天范围内"
+    );
+    assert!(
+        !d7.matches(&clip("m3", now - TimeDelta::days(8)), None, now),
+        "8 天前超出 7 天范围"
+    );
 
-    assert!(ClipQuery {
-        date: DateFilter::All,
-        ..ClipQuery::default()
-    }
-    .matches(&clip("all", now - TimeDelta::days(365 * 5)), None, now));
+    assert!(
+        ClipQuery {
+            date: DateFilter::All,
+            ..ClipQuery::default()
+        }
+        .matches(&clip("all", now - TimeDelta::days(365 * 5)), None, now)
+    );
 }
 
 #[test]
@@ -299,7 +321,10 @@ fn filter_and_sort_all_modes_tiebreak_and_unknown_duration_last() {
         sort: SortBy::SizeDesc,
         ..ClipQuery::default()
     };
-    assert_eq!(ids(&q_desc.filter_and_sort(&entries_tie_size, now)), vec!["c", "a"]);
+    assert_eq!(
+        ids(&q_desc.filter_and_sort(&entries_tie_size, now)),
+        vec!["c", "a"]
+    );
 
     // in_trash = true 时只看回收站条目
     let trash_q = ClipQuery {
@@ -360,7 +385,11 @@ fn collect_target_apps_excludes_trash_and_blank_dedups_sorts() {
     ];
     assert_eq!(
         collect_target_apps(&clips),
-        vec!["Codex".to_string(), "chrome.exe".to_string(), "codex".to_string()]
+        vec![
+            "Codex".to_string(),
+            "chrome.exe".to_string(),
+            "codex".to_string()
+        ]
     );
     assert!(collect_target_apps(&[]).is_empty());
 }
@@ -375,11 +404,25 @@ fn render_name_placeholders_sanitization_truncation_and_fallback() {
     assert_eq!(hm.len(), 4);
 
     assert_eq!(
-        render_name("{YYYYMMDD}_{HHmm}_{app}", &created, "Codex", AudioFormat::Ogg, "标签", "id1"),
+        render_name(
+            "{YYYYMMDD}_{HHmm}_{app}",
+            &created,
+            "Codex",
+            AudioFormat::Ogg,
+            "标签",
+            "id1"
+        ),
         format!("{ymd}_{hm}_Codex")
     );
     assert_eq!(
-        render_name("{app}_{format}_{label}_{id}", &created, "", AudioFormat::Ogg, "会议", "abc"),
+        render_name(
+            "{app}_{format}_{label}_{id}",
+            &created,
+            "",
+            AudioFormat::Ogg,
+            "会议",
+            "abc"
+        ),
         "VoiceDrop_ogg_会议_abc"
     );
     assert_eq!(
@@ -387,7 +430,14 @@ fn render_name_placeholders_sanitization_truncation_and_fallback() {
         "VoiceDrop"
     );
     assert_eq!(
-        render_name("{app}", &created, "  Codex  ", AudioFormat::M4a, "标签", "id"),
+        render_name(
+            "{app}",
+            &created,
+            "  Codex  ",
+            AudioFormat::M4a,
+            "标签",
+            "id"
+        ),
         "Codex"
     );
     // 音频格式替换使用扩展名（小写 m4a 等）
@@ -397,25 +447,60 @@ fn render_name_placeholders_sanitization_truncation_and_fallback() {
     );
 
     assert_eq!(
-        render_name(r#"a<b>c:d"e/f\g|h?i*j"#, &created, "Codex", AudioFormat::M4a, "l", "i"),
+        render_name(
+            r#"a<b>c:d"e/f\g|h?i*j"#,
+            &created,
+            "Codex",
+            AudioFormat::M4a,
+            "l",
+            "i"
+        ),
         "a-b-c-d-e-f-g-h-i-j"
     );
     // label 里的非法字符在替换后同样被清洗
     assert_eq!(
-        render_name("{label}", &created, "Codex", AudioFormat::M4a, "需求/排期:2026", "i"),
+        render_name(
+            "{label}",
+            &created,
+            "Codex",
+            AudioFormat::M4a,
+            "需求/排期:2026",
+            "i"
+        ),
         "需求-排期-2026"
     );
 
     assert_eq!(
-        render_name("  我的录音.  ", &created, "Codex", AudioFormat::M4a, "回退", "i"),
+        render_name(
+            "  我的录音.  ",
+            &created,
+            "Codex",
+            AudioFormat::M4a,
+            "回退",
+            "i"
+        ),
         "我的录音"
     );
     assert_eq!(
-        render_name("名字...", &created, "Codex", AudioFormat::M4a, "回退标签", "i"),
+        render_name(
+            "名字...",
+            &created,
+            "Codex",
+            AudioFormat::M4a,
+            "回退标签",
+            "i"
+        ),
         "名字"
     );
     assert_eq!(
-        render_name("  .  ", &created, "Codex", AudioFormat::M4a, "回退标签", "i"),
+        render_name(
+            "  .  ",
+            &created,
+            "Codex",
+            AudioFormat::M4a,
+            "回退标签",
+            "i"
+        ),
         "回退标签"
     );
     assert_eq!(
@@ -424,7 +509,14 @@ fn render_name_placeholders_sanitization_truncation_and_fallback() {
     );
 
     let long_label = "字".repeat(100);
-    let truncated = render_name("{label}", &created, "Codex", AudioFormat::M4a, &long_label, "i");
+    let truncated = render_name(
+        "{label}",
+        &created,
+        "Codex",
+        AudioFormat::M4a,
+        &long_label,
+        "i",
+    );
     assert_eq!(truncated.chars().count(), 80);
     assert_eq!(truncated, "字".repeat(80));
 }
@@ -434,11 +526,37 @@ fn storage_report_totals_formats_trash_pending_and_suggestions() {
     let folder = Path::new(r"C:\TestRecordings");
     let now = fixed_now();
     let clips = vec![
-        Clip { format: AudioFormat::M4a, size: 100, pending: false, ..clip("a", now) },
-        Clip { format: AudioFormat::Ogg, size: 200, pending: true, ..clip("b", now) },
-        Clip { format: AudioFormat::Ogg, size: 300, pending: false, ..clip("c", now) },
-        Clip { format: AudioFormat::Mp3, size: 400, pending: false, ..clip("d", now) },
-        Clip { format: AudioFormat::Wav, size: 9999, pending: true, deleted_at: Some(now), ..clip("trash", now) },
+        Clip {
+            format: AudioFormat::M4a,
+            size: 100,
+            pending: false,
+            ..clip("a", now)
+        },
+        Clip {
+            format: AudioFormat::Ogg,
+            size: 200,
+            pending: true,
+            ..clip("b", now)
+        },
+        Clip {
+            format: AudioFormat::Ogg,
+            size: 300,
+            pending: false,
+            ..clip("c", now)
+        },
+        Clip {
+            format: AudioFormat::Mp3,
+            size: 400,
+            pending: false,
+            ..clip("d", now)
+        },
+        Clip {
+            format: AudioFormat::Wav,
+            size: 9999,
+            pending: true,
+            deleted_at: Some(now),
+            ..clip("trash", now)
+        },
     ];
     let two_gib = 2 * 1024 * 1024 * 1024u64;
     let report = build_storage_report(&clips, folder, Some(two_gib));
@@ -446,25 +564,48 @@ fn storage_report_totals_formats_trash_pending_and_suggestions() {
     assert_eq!(report.total_bytes, 1000);
     assert_eq!(report.trash_count, 1);
     assert_eq!(report.trash_bytes, 9999);
-    assert_eq!(report.pending_count, 1, "回收站里的 pending 不计入 pending_count");
+    assert_eq!(
+        report.pending_count, 1,
+        "回收站里的 pending 不计入 pending_count"
+    );
     assert_eq!(report.pending_bytes, 200);
     assert_eq!(report.folder, folder);
     assert_eq!(report.free_bytes, Some(two_gib));
 
     assert_eq!(report.by_format.len(), 3);
     assert_eq!(
-        report.by_format.iter().map(|s| s.format).collect::<Vec<_>>(),
+        report
+            .by_format
+            .iter()
+            .map(|s| s.format)
+            .collect::<Vec<_>>(),
         vec![AudioFormat::M4a, AudioFormat::Ogg, AudioFormat::Mp3]
     );
-    assert_eq!(report.by_format.iter().map(|s| s.count).collect::<Vec<_>>(), vec![1, 2, 1]);
-    assert_eq!(report.by_format.iter().map(|s| s.bytes).collect::<Vec<_>>(), vec![100, 500, 400]);
+    assert_eq!(
+        report.by_format.iter().map(|s| s.count).collect::<Vec<_>>(),
+        vec![1, 2, 1]
+    );
+    assert_eq!(
+        report.by_format.iter().map(|s| s.bytes).collect::<Vec<_>>(),
+        vec![100, 500, 400]
+    );
     let share_sum: f32 = report.by_format.iter().map(|s| s.share).sum();
     assert!((share_sum - 1.0).abs() < 1e-5);
     assert!((report.by_format[1].share - 0.5).abs() < 1e-6);
 
     assert_eq!(report.suggestions.len(), 2);
-    assert!(report.suggestions.iter().any(|s| s.contains("回收站有 1 条")));
-    assert!(report.suggestions.iter().any(|s| s.contains("待处理原始 WAV")));
+    assert!(
+        report
+            .suggestions
+            .iter()
+            .any(|s| s.contains("回收站有 1 条"))
+    );
+    assert!(
+        report
+            .suggestions
+            .iter()
+            .any(|s| s.contains("待处理原始 WAV"))
+    );
     assert!(!report.suggestions.iter().any(|s| s.contains("不足 1 GB")));
 
     // 磁盘剩余空间阈值：严格小于 1 GiB 才提示
@@ -473,13 +614,19 @@ fn storage_report_totals_formats_trash_pending_and_suggestions() {
     assert!(low.suggestions[0].contains("剩余空间不足 1 GB"));
 
     let exact_one_gib = build_storage_report(&[], folder, Some(1024 * 1024 * 1024));
-    assert_eq!(exact_one_gib.suggestions, vec!["存储状态健康，无需立即清理。".to_string()]);
+    assert_eq!(
+        exact_one_gib.suggestions,
+        vec!["存储状态健康，无需立即清理。".to_string()]
+    );
 
     let empty = build_storage_report(&[], folder, None);
     assert_eq!(empty.total_files, 0);
     assert_eq!(empty.total_bytes, 0);
     assert!(empty.by_format.is_empty());
-    assert_eq!(empty.suggestions, vec!["存储状态健康，无需立即清理。".to_string()]);
+    assert_eq!(
+        empty.suggestions,
+        vec!["存储状态健康，无需立即清理。".to_string()]
+    );
 
     // 真实目录的 storage_report 包装会查询磁盘剩余空间（只读系统调用，不写文件）
     let tmp = tempfile::tempdir().unwrap();
@@ -492,11 +639,17 @@ fn storage_report_totals_formats_trash_pending_and_suggestions() {
 fn sample_settings(dir: &Path) -> Settings {
     let mut s = Settings {
         folder: dir.join("Recordings"),
-        hotkey: Shortcut { key: 0x71, modifiers: 3 },
+        hotkey: Shortcut {
+            key: 0x71,
+            modifiers: 3,
+        },
         onboarded: false,
         ..Settings::default()
     };
-    s.hotkeys.studio = Some(Shortcut { key: 0x72, modifiers: 2 });
+    s.hotkeys.studio = Some(Shortcut {
+        key: 0x72,
+        modifiers: 2,
+    });
     s.profiles.push(AppProfile {
         id: "custom-ai".to_string(),
         name: "自定义 AI".to_string(),
@@ -527,7 +680,10 @@ fn config_bundle_roundtrip_preserves_fields_and_forces_onboarded() {
     let json = export_bundle(&s).unwrap();
     let parsed = parse_bundle(&json).unwrap();
     s.onboarded = true;
-    assert_eq!(parsed, s, "导出再解析后除 onboarded 强制为 true 外所有字段应完全相等");
+    assert_eq!(
+        parsed, s,
+        "导出再解析后除 onboarded 强制为 true 外所有字段应完全相等"
+    );
 
     // 带 BOM 和首尾空白的 JSON 也可解析
     assert_eq!(parse_bundle(&format!("\u{feff}\r\n  {json}\n")).unwrap(), s);
@@ -552,7 +708,10 @@ fn parse_bundle_rejects_bad_kind_version_json_and_invalid_settings() {
     for version in [0u64, 3, 999, u64::from(u32::MAX) + 1] {
         let mut v = value.clone();
         v["Version"] = json!(version);
-        assert!(parse_bundle(&v.to_string()).is_err(), "Version={version} 应拒绝");
+        assert!(
+            parse_bundle(&v.to_string()).is_err(),
+            "Version={version} 应拒绝"
+        );
     }
     assert_eq!(BUNDLE_KIND, "VoiceDropConfig");
     assert_eq!(BUNDLE_VERSION, 2);
@@ -631,7 +790,10 @@ fn summarize_changes_reports_diff_lines_or_no_diff_message() {
     let mut new = old.clone();
     new.format = AudioFormat::Ogg;
     new.theme = ThemeMode::System;
-    new.hotkey = Shortcut { key: 0x74, modifiers: 2 };
+    new.hotkey = Shortcut {
+        key: 0x74,
+        modifiers: 2,
+    };
     new.profiles.push(AppProfile {
         id: "another".to_string(),
         name: "另一条".to_string(),
@@ -641,8 +803,16 @@ fn summarize_changes_reports_diff_lines_or_no_diff_message() {
     let lines = summarize_changes(&old, &new);
     assert_eq!(lines.len(), 5, "4 条变更 + 1 条目录不变提示：{lines:?}");
     assert!(lines.iter().any(|l| l.contains("主热键")));
-    assert!(lines.iter().any(|l| l.contains("默认音频格式") && l.contains("M4A") && l.contains("Opus")));
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("默认音频格式") && l.contains("M4A") && l.contains("Opus"))
+    );
     assert!(lines.iter().any(|l| l.contains("主题外观")));
-    assert!(lines.iter().any(|l| l.contains("应用投递规则：1 条 → 2 条")));
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("应用投递规则：1 条 → 2 条"))
+    );
     assert!(lines.last().unwrap().contains("不会改变当前录音保存目录"));
 }

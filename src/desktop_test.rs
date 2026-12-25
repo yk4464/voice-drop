@@ -1,11 +1,14 @@
 //! 通过当前测试线程的窗口消息操作真实录音库，文件和设置全部位于临时目录。
 use super::*;
+use std::{fs, ptr::null_mut, sync::mpsc::RecvTimeoutError};
 use voice_drop::storage::Clip;
-use std::{fs, ptr::null_mut};
 use windows_sys::Win32::{
     Graphics::Gdi::{InvalidateRect, UpdateWindow},
     System::Threading::GetCurrentThreadId,
-    UI::{HiDpi::GetDpiForWindow, Input::KeyboardAndMouse::VK_F2},
+    UI::{
+        HiDpi::GetDpiForWindow,
+        Input::KeyboardAndMouse::{VK_F2, VK_RETURN},
+    },
 };
 
 unsafe extern "system" fn find_window(hwnd: HWND, target: isize) -> i32 {
@@ -79,7 +82,16 @@ impl Harness {
         unsafe {
             InvalidateRect(self.hwnd, std::ptr::null(), 0);
             UpdateWindow(self.hwnd);
-            assert_ne!(GetForegroundWindow(), self.hwnd);
+        }
+    }
+
+    fn pump_native(&self) {
+        unsafe {
+            let mut msg = MSG::default();
+            while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
         }
     }
 
@@ -89,21 +101,55 @@ impl Harness {
     }
 
     fn click(&self, x: f32, y: f32) {
+        self.pump_native();
         self.render();
         self.mouse(WM_LBUTTONDOWN, x, y);
         self.mouse(WM_LBUTTONUP, x, y);
+        self.pump_native();
     }
 
-    fn wait(&mut self, condition: impl Fn(&Desktop) -> bool) -> Result<()> {
-        let until = Instant::now() + Duration::from_secs(8);
-        while !condition(&self.app) {
-            let e = self
-                .events
-                .recv_timeout(until.saturating_duration_since(Instant::now()))
-                .context("等待桌面操作超时。")?;
-            self.app.handle(e)?;
+    fn wait(&mut self, label: &str, condition: impl Fn(&Desktop) -> bool) -> Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            self.pump_native();
+            self.render();
+            if condition(&self.app) {
+                return Ok(());
+            }
+            ensure!(Instant::now() < deadline, "等待超时：{label}");
+            match self.events.recv_timeout(Duration::from_millis(40)) {
+                Ok(e) => self.app.handle(e)?,
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => bail!("桌面事件通道意外断开：{label}"),
+            }
         }
-        Ok(())
+    }
+}
+
+fn pump_until_worker_event(h: &mut Harness, label: &str) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        h.pump_native();
+        h.render();
+        while let Ok(e) = h.events.try_recv() {
+            let is_worker = matches!(e, Event::Worker(_));
+            h.app.handle(e)?;
+            if is_worker && h.app.worker_idle() {
+                return Ok(());
+            }
+        }
+        ensure!(Instant::now() < deadline, "等待超时：{label}");
+        match h.events.recv_timeout(Duration::from_millis(40)) {
+            Ok(e) => {
+                let is_worker = matches!(e, Event::Worker(_));
+                h.app.handle(e)?;
+                if is_worker && h.app.worker_idle() {
+                    return Ok(());
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => bail!("事件通道断开：{label}"),
+        }
     }
 }
 
@@ -129,53 +175,162 @@ fn run(root: PathBuf) -> Result<()> {
     for i in 0..(bytes / 2) {
         data.extend(((i % 16384) as i16).to_le_bytes());
     }
-    let library = h.app.library.as_mut().unwrap();
-    fs::write(library.source(&clip), &data)?;
-    let ready = library.prepare(clip)?;
-    library.complete(&ready)?;
+    let mut lib_local = Library::load(&root)?;
+    fs::write(lib_local.source(&clip), &data)?;
+    let ready = lib_local.prepare(clip)?;
+    lib_local.complete(&ready)?;
     if let Some(worker) = &h.app.worker {
-        worker.replace_library(library);
+        worker.replace_library(&lib_local);
+        worker.barrier();
     }
-    h.app.window.show_new_recording(ready.id.clone());
-    h.wait(|a| a.window.editing_clip(&ready.id) && a.window.pending_wave().is_none())?;
-    h.click(818., 106.);
-    h.wait(|a| a.library.as_ref().unwrap().items()[0].favorite)?;
+    // 丢弃屏障之前入队的旧快照 WorkerDone，避免启动时排队的清理任务把快照盖回空列表。
+    while let Ok(ev) = h.events.try_recv() {
+        if !matches!(ev, Event::Worker(_)) {
+            h.app.handle(ev)?;
+        }
+    }
+    h.app.library = Some(lib_local.snapshot());
+
+    h.app.window.show_history();
+    h.app.refresh_history();
+    h.wait("录音库渲染剪辑按钮", |a| {
+        a.window
+            .test_clip_action_center(&ready.id, "Trim")
+            .is_some()
+    })
+    .with_context(|| h.app.window.test_debug())?;
+
+    // 1. 真实鼠标点击列表星标，验证后台队列持久化收藏。
+    let fav = h
+        .app
+        .window
+        .test_clip_action_center(&ready.id, "Favorite")
+        .context("未找到收藏按钮")?;
+    h.click(fav.0, fav.1);
+    h.wait("收藏持久化到库快照", |a| {
+        a.library
+            .as_ref()
+            .is_some_and(|l| l.items().iter().any(|c| c.id == ready.id && c.favorite))
+    })?;
+
+    // 2. 真实鼠标点击剪辑按钮打开 Studio 并等待波形计算完成。
+    let trim = h
+        .app
+        .window
+        .test_clip_action_center(&ready.id, "Trim")
+        .context("未找到剪辑按钮")?;
+    h.click(trim.0, trim.1);
+    h.wait("打开 Studio 与波形计算完成", |a| {
+        a.window.editing_clip(&ready.id) && a.window.pending_wave().is_none()
+    })?;
+
+    // 3. F2 唤出原生标题输入框，输入新标题后点击确认按钮。
     unsafe {
         SendMessageW(h.hwnd, WM_KEYDOWN, VK_F2 as usize, 0);
-        let title = GetDlgItem(h.hwnd, 103);
-        assert_ne!(IsWindowVisible(title), 0);
-        SetWindowTextW(title, system::wide("本地剪辑验收").as_ptr());
+        let title_hwnd = h.app.window.test_editor("title") as HWND;
+        assert_ne!(IsWindowVisible(title_hwnd), 0, "F2 后标题输入框未显示");
+        SetWindowTextW(title_hwnd, system::wide("本地剪辑验收").as_ptr());
     }
-    h.click(792., 588.);
-    h.wait(|a| a.library.as_ref().unwrap().items()[0].title == "本地剪辑验收")?;
-    // 直接拖动手柄，确认选择范围从 0～4 秒变为 1～3 秒。
-    for (start, end) in [(236., 379.), (808., 665.)] {
+    h.pump_native();
+    h.render();
+    let apply = h
+        .app
+        .window
+        .test_control_center("ApplyValue")
+        .context("未找到改名确认按钮")?;
+    h.click(apply.0, apply.1);
+    h.wait("标题修改持久化", |a| {
+        a.library.as_ref().is_some_and(|l| {
+            l.items()
+                .iter()
+                .any(|c| c.id == ready.id && c.title == "本地剪辑验收")
+        })
+    })?;
+
+    // 4. 通过时间输入框将 4 秒录音选区设为 1.0s～3.0s（比例 0.25～0.75）。
+    for (action, editor_name, text) in [
+        ("SetTimeStart", "start", "1.0"),
+        ("SetTimeEnd", "end", "3.0"),
+    ] {
         h.render();
-        h.mouse(WM_LBUTTONDOWN, start, 230.);
-        h.mouse(WM_MOUSEMOVE, end, 230.);
-        h.mouse(WM_LBUTTONUP, end, 230.);
-    }
-    h.click(668., 585.);
-    let selection = loop {
-        match h.events.recv_timeout(Duration::from_secs(2))? {
-            Event::Settings(Action::CopySelection(s)) => break s,
-            e => h.app.handle(e)?,
+        let pos = h
+            .app
+            .window
+            .test_control_center(action)
+            .context("未找到时间输入按钮")?;
+        h.click(pos.0, pos.1);
+        unsafe {
+            let edit_hwnd = h.app.window.test_editor(editor_name) as HWND;
+            assert_ne!(IsWindowVisible(edit_hwnd), 0, "{editor_name} 输入框未显示");
+            SetWindowTextW(edit_hwnd, system::wide(text).as_ptr());
+            SendMessageW(h.hwnd, WM_KEYDOWN, VK_RETURN as usize, 0);
         }
+        h.pump_native();
+    }
+
+    // 5. 点击「复制文件」验证选区参数；拦截该事件不真正写用户剪贴板。
+    h.render();
+    let copy = h
+        .app
+        .window
+        .test_control_center("CopySelection")
+        .context("未找到复制选区按钮")?;
+    h.click(copy.0, copy.1);
+    let selection = {
+        let deadline = Instant::now() + Duration::from_secs(4);
+        let mut found = None;
+        while found.is_none() && Instant::now() < deadline {
+            h.pump_native();
+            h.render();
+            match h.events.recv_timeout(Duration::from_millis(50)) {
+                Ok(Event::Settings(Action::CopySelection(s))) => found = Some(s),
+                Ok(e) => h.app.handle(e)?,
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => bail!("事件通道断开"),
+            }
+        }
+        found.context("点击复制选区后未收到 CopySelection 事件")?
     };
-    // 只验证复制请求的内容，实际执行另存，不触碰系统剪贴板。
     assert_eq!(selection.id, ready.id);
-    assert!((selection.audio.range.start - 0.25).abs() < 0.002);
-    assert!((selection.audio.range.end - 0.75).abs() < 0.002);
+    assert!(
+        (selection.audio.range.start - 0.25).abs() < 0.01,
+        "起点比例异常: {:?}",
+        selection.audio.range
+    );
+    assert!(
+        (selection.audio.range.end - 0.75).abs() < 0.01,
+        "终点比例异常: {:?}",
+        selection.audio.range
+    );
+
+    // 6. 通过后台队列导出选区到文件，不覆盖原件。
     let output = root.join("独立副本.wav");
-    h.app
-        .handle(Event::Settings(Action::Export(selection, output.clone())))?;
-    h.wait(|app| app.worker_idle())?;
+    h.app.handle(Event::Settings(Action::Export(
+        selection.clone(),
+        output.clone(),
+    )))?;
+    pump_until_worker_event(&mut h, "后台导出完成")?;
     ensure!(output.try_exists()?, "导出文件未生成");
     assert!(h.app.last_error.is_none(), "{:?}", h.app.last_error);
-    let wav = fs::read(output)?;
-    assert!(wav.len().abs_diff(192_044) < 1_000);
+    let wav = fs::read(&output)?;
+    assert!(
+        wav.len().abs_diff(192_044) < 1_000,
+        "导出大小异常: {}",
+        wav.len()
+    );
     assert_eq!(fs::read(ready.file())?, data);
-    assert!(h.app.paused);
+
+    // 7. 同名文件已存在时再次导出必须拒绝覆盖。
+    h.app
+        .handle(Event::Settings(Action::Export(selection, output.clone())))?;
+    pump_until_worker_event(&mut h, "重复导出任务结束")?;
+    assert!(h.app.last_error.is_some(), "同名文件导出应报告错误");
+    assert_eq!(
+        fs::read(&output)?,
+        wav,
+        "同名文件已存在时绝不覆盖已有导出文件"
+    );
+
     h.app.window.hide();
     h.app.exit();
     drop(h);

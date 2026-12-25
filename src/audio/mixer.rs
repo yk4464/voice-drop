@@ -17,7 +17,11 @@ use windows::core::{HSTRING, Owned};
 
 use super::dsp::Preprocess;
 use super::encode::LiveOpus;
-use super::{Apartment, RATE, capture::{Device, devices, enumerator}, wave};
+use super::{
+    Apartment, RATE,
+    capture::{Device, devices, enumerator},
+    wave,
+};
 use crate::config::{AudioSourceMode, DspConfig};
 
 const MAX_TICK_FRAMES: usize = (RATE as usize) / 25; // 单次最多补写 40ms
@@ -107,7 +111,11 @@ fn read_format(ptr: *const WAVEFORMATEX) -> Result<AlignedFormat> {
     let mut extra = [0u8; 64];
     if extra_len > 0 {
         unsafe {
-            std::ptr::copy_nonoverlapping((ptr as *const u8).add(18), extra.as_mut_ptr(), extra_len);
+            std::ptr::copy_nonoverlapping(
+                (ptr as *const u8).add(18),
+                extra.as_mut_ptr(),
+                extra_len,
+            );
         }
     }
     Ok(AlignedFormat { header, extra })
@@ -130,7 +138,12 @@ fn is_float(format: &AlignedFormat) -> bool {
     // WAVEFORMATEX 为 18 字节，其后 cbSize 已计入 header（header.cbSize 即偏移 16..18），
     // 偏移 18..20 为 wValidBitsPerSample、20..24 为 dwChannelMask、24..28 为 SubFormat.Data1。
     if format.header.wFormatTag == 0xfffe {
-        let data1 = u32::from_le_bytes([format.extra[6], format.extra[7], format.extra[8], format.extra[9]]);
+        let data1 = u32::from_le_bytes([
+            format.extra[6],
+            format.extra[7],
+            format.extra[8],
+            format.extra[9],
+        ]);
         return data1 == 3;
     }
     false
@@ -308,12 +321,7 @@ impl InputStream {
             return Ok(s);
         }
         let mix = format_from_mix(&Self::activate(device)?)?;
-        Self::init(
-            device,
-            &mix.header,
-            AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-            mix,
-        )
+        Self::init(device, &mix.header, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, mix)
     }
 
     fn open_loopback() -> Result<Self> {
@@ -373,7 +381,10 @@ impl InputStream {
             let mut data = std::ptr::null_mut();
             let mut frames = 0u32;
             let mut flags = 0u32;
-            unsafe { self.capture.GetBuffer(&mut data, &mut frames, &mut flags, None, None)? };
+            unsafe {
+                self.capture
+                    .GetBuffer(&mut data, &mut frames, &mut flags, None, None)?
+            };
             if frames == 0 {
                 let _ = unsafe { self.capture.ReleaseBuffer(0) };
                 break;
@@ -386,7 +397,14 @@ impl InputStream {
                 unsafe { std::ptr::copy_nonoverlapping(data, buf.as_mut_ptr(), byte_len) };
             }
             unsafe { self.capture.ReleaseBuffer(frames)? };
-            mono_from_bytes(&buf, &self.format, frames as usize, silent, &mut self.resampler, out)?;
+            mono_from_bytes(
+                &buf,
+                &self.format,
+                frames as usize,
+                silent,
+                &mut self.resampler,
+                out,
+            )?;
             any = true;
         }
         if any {
@@ -494,7 +512,12 @@ fn peak_of(pcm: &[i16]) -> f32 {
 }
 
 fn pcm_bytes(samples: &[i16]) -> &[u8] {
-    unsafe { std::slice::from_raw_parts(samples.as_ptr() as *const u8, std::mem::size_of_val(samples)) }
+    unsafe {
+        std::slice::from_raw_parts(
+            samples.as_ptr() as *const u8,
+            std::mem::size_of_val(samples),
+        )
+    }
 }
 
 fn apply_fade_in(samples: &mut [i16], total_elapsed_fade: &mut usize) {
@@ -517,7 +540,11 @@ struct SegmentWriter {
 }
 
 impl SegmentWriter {
-    fn open(paths: &mut dyn FnMut(u32) -> Result<PathBuf>, index: u32, live_opus: bool) -> Result<Self> {
+    fn open(
+        paths: &mut dyn FnMut(u32) -> Result<PathBuf>,
+        index: u32,
+        live_opus: bool,
+    ) -> Result<Self> {
         let path = paths(index)?;
         ensure!(
             !path.try_exists()?,
@@ -665,7 +692,10 @@ pub fn record_sources(
                 break;
             }
             // 一键重录：丢弃当前未封口段（删除临时文件，不影响已交付分段），重开新一段。
-            let restart_flag = options.restart.as_ref().is_some_and(|r| r.swap(false, Ordering::AcqRel));
+            let restart_flag = options
+                .restart
+                .as_ref()
+                .is_some_and(|r| r.swap(false, Ordering::AcqRel));
             if restart_flag {
                 if let Some(cur) = segment.take() {
                     let path = cur.path.clone();
@@ -707,9 +737,11 @@ pub fn record_sources(
                 } else {
                     None
                 };
-                if let Some((id, name, mut stream)) =
-                    pick_microphone(&options.preferred_devices, options.device_id.as_deref(), skip)
-                {
+                if let Some((id, name, mut stream)) = pick_microphone(
+                    &options.preferred_devices,
+                    options.device_id.as_deref(),
+                    skip,
+                ) {
                     if clock.paused() {
                         stream.stop_reset();
                     } else {
@@ -750,7 +782,8 @@ pub fn record_sources(
 
             let paused = clock.paused();
             // 麦克风断开且纯麦克风模式下自动安全暂停（不写入空音频，恢复后续写同一 WAV）。
-            let mic_auto_paused = use_mic && mic_info.is_none() && options.source_mode == AudioSourceMode::Mic;
+            let mic_auto_paused =
+                use_mic && mic_info.is_none() && options.source_mode == AudioSourceMode::Mic;
 
             if !paused && !mic_auto_paused {
                 let need_start = mic_info.as_ref().is_some_and(|(_, _, s)| !s.running)
@@ -778,7 +811,10 @@ pub fn record_sources(
                         Err(_) => {
                             // 设备失效：关闭失效句柄，进入自动切换流程，保留已录 WAV。
                             s.stop_reset();
-                            let name = mic_info.as_ref().map(|(_, n, _)| n.clone()).unwrap_or_default();
+                            let name = mic_info
+                                .as_ref()
+                                .map(|(_, n, _)| n.clone())
+                                .unwrap_or_default();
                             mic_info = None;
                             had_device_outage = true;
                             mic_retry_at = Instant::now() + MIC_RETRY_INTERVAL;
@@ -792,9 +828,9 @@ pub fn record_sources(
                     false
                 };
                 // 麦克风长时间无数据（例如被系统禁用或驱动卡死）也按设备中断处理。
-                let mic_stalled = mic_info
-                    .as_ref()
-                    .is_some_and(|(_, _, s)| s.running && s.last_packet.elapsed() > MIC_IDLE_TIMEOUT);
+                let mic_stalled = mic_info.as_ref().is_some_and(|(_, _, s)| {
+                    s.running && s.last_packet.elapsed() > MIC_IDLE_TIMEOUT
+                });
                 if mic_stalled {
                     if let Some((_, _, mut s)) = mic_info.take() {
                         s.stop_reset();
@@ -835,7 +871,9 @@ pub fn record_sources(
                 }
                 if use_sys {
                     for &v in &sys_raw {
-                        sys_queue.push_back(((soft_limit(v * options.system_gain)) * 32768.0).round() as i16);
+                        sys_queue.push_back(
+                            ((soft_limit(v * options.system_gain)) * 32768.0).round() as i16,
+                        );
                     }
                 }
 
@@ -851,7 +889,11 @@ pub fn record_sources(
                     if !use_sys {
                         avail = mic_queue.len();
                     }
-                    target.min(MAX_TICK_FRAMES).max(if avail > 0 { 1 } else { target.min(TICK_FALLBACK) })
+                    target.min(MAX_TICK_FRAMES).max(if avail > 0 {
+                        1
+                    } else {
+                        target.min(TICK_FALLBACK)
+                    })
                 };
                 if n > 0 {
                     last_tick_wall = Instant::now();
@@ -927,9 +969,7 @@ pub fn record_sources(
                 clock
                     .millis
                     .store((completed + seg_dur).as_millis() as u32, Ordering::Relaxed);
-                if !options.max_duration.is_zero()
-                    && completed + seg_dur >= options.max_duration
-                {
+                if !options.max_duration.is_zero() && completed + seg_dur >= options.max_duration {
                     limit_reached = true;
                     on_event(MixEvent::LimitReached);
                     break;
@@ -1003,10 +1043,9 @@ const TICK_FALLBACK: usize = (RATE as usize) / 100;
 pub fn rank_device_names(preferred: &[String], devices: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for pref in preferred {
-        if let Some(found) = devices
-            .iter()
-            .find(|d| d.eq_ignore_ascii_case(pref) || d.to_lowercase().contains(&pref.to_lowercase()))
-            && !out.contains(found)
+        if let Some(found) = devices.iter().find(|d| {
+            d.eq_ignore_ascii_case(pref) || d.to_lowercase().contains(&pref.to_lowercase())
+        }) && !out.contains(found)
         {
             out.push(found.clone());
         }
@@ -1066,7 +1105,10 @@ mod tests {
             wBitsPerSample: 16,
             cbSize: 0,
         };
-        let fmt = AlignedFormat { header: stereo, extra: [0; 64] };
+        let fmt = AlignedFormat {
+            header: stereo,
+            extra: [0; 64],
+        };
         let mut bytes = Vec::new();
         for s in [(10_000i16, -10_000i16), (20_000, 20_000), (-32_768, 0)] {
             bytes.extend_from_slice(&s.0.to_le_bytes());
@@ -1089,12 +1131,20 @@ mod tests {
         let mut out = Vec::new();
         rs.drain_into(&mut out);
         let expected = 48000.0;
-        assert!((out.len() as f64 - expected).abs() < 4.0, "got {}", out.len());
+        assert!(
+            (out.len() as f64 - expected).abs() < 4.0,
+            "got {}",
+            out.len()
+        );
     }
 
     #[test]
     fn rank_devices_respects_preferred_then_fills_remaining() {
-        let devices = vec!["内置麦克风".to_string(), "USB 麦克风".to_string(), "蓝牙耳机".to_string()];
+        let devices = vec![
+            "内置麦克风".to_string(),
+            "USB 麦克风".to_string(),
+            "蓝牙耳机".to_string(),
+        ];
         let ranked = rank_device_names(&["USB".to_string()], &devices);
         assert_eq!(ranked[0], "USB 麦克风");
         assert_eq!(ranked.len(), 3);
@@ -1106,7 +1156,10 @@ mod tests {
         let mut extra = [0u8; 64];
         extra[6..10].copy_from_slice(&3u32.to_le_bytes());
         let fmt = AlignedFormat {
-            header: WAVEFORMATEX { wFormatTag: 0xfffe, ..pcm_format().header },
+            header: WAVEFORMATEX {
+                wFormatTag: 0xfffe,
+                ..pcm_format().header
+            },
             extra,
         };
         assert!(is_float(&fmt));

@@ -8,6 +8,7 @@ use std::cell::Cell;
 fn measure_frame_pacing() -> Result<()> {
     let peak = Arc::new(AtomicU32::new(0));
     let mut overlay = Overlay::new(peak.clone(), || (), || ())?;
+    overlay.set_real_input_poll(false);
     let clock = Arc::new(crate::audio::CaptureClock::default());
     let control = clock.clone();
     overlay.set_clock(clock.clone(), move || control.toggle());
@@ -109,6 +110,7 @@ fn motion_is_independent_of_frame_rate() {
 #[test]
 fn settled_status_sleeps_then_closes_without_a_jump() -> Result<()> {
     let overlay = Overlay::new(Arc::default(), || (), || ())?;
+    overlay.set_real_input_poll(false);
     let hwnd = overlay.hwnd;
     let mut window = overlay.window.borrow_mut();
     window.origin = POINT {
@@ -403,6 +405,7 @@ fn moving_between_actions_reverses_the_highlight_without_switching_the_held_acti
 #[test]
 fn layered_window_stays_hidden_and_never_activates() -> Result<()> {
     let overlay = Overlay::new(Arc::default(), || (), || ())?;
+    overlay.set_real_input_poll(false);
     let clock = Arc::new(crate::audio::CaptureClock::default());
     let control = clock.clone();
     overlay.set_clock(clock.clone(), move || control.toggle());
@@ -600,10 +603,12 @@ fn ensure_visible_pos_handles_monitors_fallback_and_negative_coords() {
     assert_eq!(fallback, [860, 956]);
     let w = 200;
     let h = 60;
-    assert!(fallback[0] >= primary.0
-        && fallback[1] >= primary.1
-        && fallback[0] + w <= primary.2
-        && fallback[1] + h <= primary.3);
+    assert!(
+        fallback[0] >= primary.0
+            && fallback[1] >= primary.1
+            && fallback[0] + w <= primary.2
+            && fallback[1] + h <= primary.3
+    );
 
     // 负坐标主屏（主屏在左侧）回落位置也在主屏内。
     let neg_primary = (-1920, 0, 0, 1040);
@@ -632,7 +637,10 @@ fn snap_position_snaps_edges_respects_disabled_and_negative_work() {
     // 靠近左/上边缘。
     assert_eq!(snap_position([-6, -4], size, work, 12, 30, true), [12, 12]);
     // 远离边缘不吸附。
-    assert_eq!(snap_position([600, 400], size, work, 12, 30, true), [600, 400]);
+    assert_eq!(
+        snap_position([600, 400], size, work, 12, 30, true),
+        [600, 400]
+    );
     // enabled = false 不吸附，即使紧贴边缘也原样返回。
     assert_eq!(
         snap_position([1705, 1030], size, work, 12, 30, false),
@@ -656,6 +664,7 @@ fn snap_position_snaps_edges_respects_disabled_and_negative_work() {
 #[test]
 fn outline_sizes_differ_by_style_and_target_text_stays_inside_capsule() -> Result<()> {
     let mut overlay = Overlay::new(Arc::default(), || (), || ())?;
+    overlay.set_real_input_poll(false);
     let hwnd = overlay.hwnd;
     overlay.set_clock(Arc::new(crate::audio::CaptureClock::default()), || {});
     {
@@ -701,7 +710,10 @@ fn outline_sizes_differ_by_style_and_target_text_stays_inside_capsule() -> Resul
         assert!(srect.inside_of(&layout.capsule));
     }
 
-    overlay.set_target(&"飞书目标应用名称超长重复".repeat(20), "本次临时改道投递策略：文件剪贴板粘贴并自动发送");
+    overlay.set_target(
+        &"飞书目标应用名称超长重复".repeat(20),
+        "本次临时改道投递策略：文件剪贴板粘贴并自动发送",
+    );
     overlay.set_marker_count(12);
     for style in [OverlayStyle::Standard, OverlayStyle::Compact] {
         opts.style = style;
@@ -755,11 +767,15 @@ fn opacity_clamps_and_source_constant_alpha_applies_on_every_draw() -> Result<()
     assert_eq!(constant_alpha(0.5, 0.5), 64);
 
     let mut overlay = Overlay::new(Arc::default(), || (), || ())?;
+    overlay.set_real_input_poll(false);
     let hwnd = overlay.hwnd;
     overlay.set_clock(Arc::new(crate::audio::CaptureClock::default()), || {});
     {
         let mut w = overlay.window.borrow_mut();
-        w.origin = POINT { x: -14000, y: -14000 };
+        w.origin = POINT {
+            x: -14000,
+            y: -14000,
+        };
         w.set_phase(hwnd, Phase::Recording, "正在录音")?;
         w.pill.alpha = 1.0;
     }
@@ -811,6 +827,7 @@ fn new_buttons_push_events_while_legacy_buttons_keep_callbacks() -> Result<()> {
         move || c1.set(c1.get() + 1),
         move || f1.set(f1.get() + 1),
     )?;
+    overlay.set_real_input_poll(false);
     let clock = Arc::new(crate::audio::CaptureClock::default());
     let control_clock = clock.clone();
     let t1 = toggle_calls.clone();
@@ -823,7 +840,10 @@ fn new_buttons_push_events_while_legacy_buttons_keep_callbacks() -> Result<()> {
     // 移到离屏位置，避免真实鼠标位置干扰本测试的 hover 计算。
     {
         let mut w = overlay.window.borrow_mut();
-        w.origin = POINT { x: -14000, y: -14000 };
+        w.origin = POINT {
+            x: -14000,
+            y: -14000,
+        };
         w.anchor_synced = true;
         w.view.hovering_body = true;
         w.view.expansion.reset(1.0);
@@ -832,13 +852,13 @@ fn new_buttons_push_events_while_legacy_buttons_keep_callbacks() -> Result<()> {
     {
         let mut w = overlay.window.borrow_mut();
         // present 可能重新锚定，再次固定离屏与展开态。
-        w.origin = POINT { x: -14000, y: -14000 };
+        w.origin = POINT {
+            x: -14000,
+            y: -14000,
+        };
         w.anchor_synced = true;
         w.view.hovering_body = true;
         w.view.expansion.reset(1.0);
-        unsafe {
-            let _ = SetCursorPos(-13000, -13000);
-        }
     }
 
     let click_logical = |ov: &Overlay, control: Control| {
@@ -848,7 +868,10 @@ fn new_buttons_push_events_while_legacy_buttons_keep_callbacks() -> Result<()> {
             w.view.expansion.reset(1.0);
             let layout = w.compute_layout();
             let (rect, _) = layout.hit_rect(control).expect("按钮命中框存在");
-            assert_eq!(layout.control_at(rect.center_x(), rect.center_y()), Some(control));
+            assert_eq!(
+                layout.control_at(rect.center_x(), rect.center_y()),
+                Some(control)
+            );
             (rect.center_x(), rect.center_y(), w.canvas.scale)
         };
         let (px, py) = client_lparam_point(hwnd, cx, cy, scale);
@@ -862,7 +885,11 @@ fn new_buttons_push_events_while_legacy_buttons_keep_callbacks() -> Result<()> {
     click_logical(&overlay, Control::Reroute);
     assert_eq!(
         overlay.take_events(),
-        vec![OverlayEvent::Marker, OverlayEvent::Restart, OverlayEvent::Reroute]
+        vec![
+            OverlayEvent::Marker,
+            OverlayEvent::Restart,
+            OverlayEvent::Reroute
+        ]
     );
     assert!(overlay.take_events().is_empty());
     assert_eq!(cancel_calls.get(), 0);
@@ -908,6 +935,7 @@ fn popover_lifecycle_hit_rects_and_button_clicks_work_without_transparency() -> 
     let cancel_calls = Rc::new(Cell::new(0));
     let c1 = cancel_calls.clone();
     let mut overlay = Overlay::new(Arc::default(), move || c1.set(c1.get() + 1), || {})?;
+    overlay.set_real_input_poll(false);
     let hwnd = overlay.hwnd;
     assert!(!overlay.is_popover_open());
 
@@ -937,9 +965,10 @@ fn popover_lifecycle_hit_rects_and_button_clicks_work_without_transparency() -> 
             (r, w.origin, w.canvas.scale)
         };
         let (px, py) = client_lparam_point(hwnd, rect.center_x(), rect.center_y(), scale);
-        let lparam = (((origin.y + py) as isize & 0xffff) << 16)
-            | ((origin.x + px) as isize & 0xffff);
-        let hit = unsafe { SendMessageW(hwnd, WM_NCHITTEST, Some(WPARAM(0)), Some(LPARAM(lparam))).0 };
+        let lparam =
+            (((origin.y + py) as isize & 0xffff) << 16) | ((origin.x + px) as isize & 0xffff);
+        let hit =
+            unsafe { SendMessageW(hwnd, WM_NCHITTEST, Some(WPARAM(0)), Some(LPARAM(lparam))).0 };
         assert_eq!(hit, HTCLIENT as isize, "{control:?} 必须可被鼠标命中");
         send_mouse(hwnd, WM_LBUTTONDOWN, px, py);
         send_mouse(hwnd, WM_LBUTTONUP, px, py);
@@ -990,8 +1019,12 @@ fn popover_lifecycle_hit_rects_and_button_clicks_work_without_transparency() -> 
 #[test]
 fn dot_click_expands_below_four_px_and_drag_moves_with_snap_and_fallback() -> Result<()> {
     let (work_left, work_top, work_right, work_bottom) = primary_work_area();
-    let start = [work_left + (work_right - work_left) / 2 - 100, work_top + 260];
+    let start = [
+        work_left + (work_right - work_left) / 2 - 100,
+        work_top + 260,
+    ];
     let mut overlay = Overlay::new(Arc::default(), || (), || {})?;
+    overlay.set_real_input_poll(false);
     let hwnd = overlay.hwnd;
     let mut opts = OverlaySettings {
         style: OverlayStyle::Dot,
@@ -1003,7 +1036,10 @@ fn dot_click_expands_below_four_px_and_drag_moves_with_snap_and_fallback() -> Re
     {
         let mut w = overlay.window.borrow_mut();
         w.set_phase(hwnd, Phase::Recording, "正在录音")?;
-        w.origin = POINT { x: start[0], y: start[1] };
+        w.origin = POINT {
+            x: start[0],
+            y: start[1],
+        };
         w.anchor_synced = true;
         w.pill.can_pause = true;
     }
@@ -1012,7 +1048,11 @@ fn dot_click_expands_below_four_px_and_drag_moves_with_snap_and_fallback() -> Re
         let w = overlay.window.borrow();
         let layout = w.compute_layout();
         let s = w.canvas.scale;
-        ((layout.capsule.center_x() * s).round() as i32, (layout.capsule.center_y() * s).round() as i32, s)
+        (
+            (layout.capsule.center_x() * s).round() as i32,
+            (layout.capsule.center_y() * s).round() as i32,
+            s,
+        )
     };
     let (cx, cy, _) = dot_client;
 
@@ -1084,10 +1124,7 @@ fn dot_click_expands_below_four_px_and_drag_moves_with_snap_and_fallback() -> Re
     opts.pos = Some(moved);
     overlay.configure(&opts, true, 0xff8067);
     assert_eq!(overlay.window.borrow().origin.x, moved[0]);
-    assert_eq!(
-        lock_handle(&overlay.position_handle()).clone(),
-        Some(moved)
-    );
+    assert_eq!(lock_handle(&overlay.position_handle()).clone(), Some(moved));
 
     // 手动模拟拖动靠近工作区右边缘 → 自动吸附并写回句柄。
     let scale = overlay.window.borrow().canvas.scale;
@@ -1116,10 +1153,12 @@ fn dot_click_expands_below_four_px_and_drag_moves_with_snap_and_fallback() -> Re
         let w = overlay.window.borrow();
         let handle_pos = lock_handle(&w.position_handle).unwrap();
         assert_eq!(handle_pos, [w.origin.x, w.origin.y]);
-        assert!(w.origin.x >= work_left
-            && w.origin.x + pw <= work_right
-            && w.origin.y >= work_top
-            && w.origin.y <= work_bottom);
+        assert!(
+            w.origin.x >= work_left
+                && w.origin.x + pw <= work_right
+                && w.origin.y >= work_top
+                && w.origin.y <= work_bottom
+        );
     }
 
     // WM_DISPLAYCHANGE 时窗口完全脱离显示器也会回落主屏并更新句柄。
@@ -1151,6 +1190,7 @@ fn audio_status_controls_silent_disconnect_and_health_feedback() -> Result<()> {
     assert_eq!(level_health(1.0), LevelHealth::Overload);
 
     let mut overlay = Overlay::new(Arc::default(), || (), || ())?;
+    overlay.set_real_input_poll(false);
     let clock = Arc::new(crate::audio::CaptureClock::default());
     let control = clock.clone();
     overlay.set_clock(clock, move || control.toggle());
@@ -1164,7 +1204,10 @@ fn audio_status_controls_silent_disconnect_and_health_feedback() -> Result<()> {
         let (_, sub) = layout.subtitle.as_ref().unwrap();
         assert_eq!(sub.tone, Tone::Silent);
         assert_eq!(sub.text, "未检测到声音，请检查麦克风");
-        assert!(layout.level_bars.is_some(), "Standard 应画麦/系统双细电平条");
+        assert!(
+            layout.level_bars.is_some(),
+            "Standard 应画麦/系统双细电平条"
+        );
 
         // 暂停态同样显示断连优先提示。
         w.pill.paused = true;
@@ -1275,10 +1318,18 @@ fn assert_not_solid(frame: &RenderedFrame, label: &str) {
         }
     }
     assert!(visible > 300, "{label}: 可见像素太少 ({visible})");
-    assert!(colors.len() > 20, "{label}: 画面近似纯色 ({})", colors.len());
+    assert!(
+        colors.len() > 20,
+        "{label}: 画面近似纯色 ({})",
+        colors.len()
+    );
 }
 
-fn save_preview_png(dir: &std::path::Path, name: &str, frame: &RenderedFrame) -> Result<std::path::PathBuf> {
+fn save_preview_png(
+    dir: &std::path::Path,
+    name: &str,
+    frame: &RenderedFrame,
+) -> Result<std::path::PathBuf> {
     // 叠加柔和的中性灰桌面渐变背景（原始像素已非预乘 RGBA），方便直接查看深色玻璃与浅色边框。
     let mut composited = vec![0u8; frame.rgba.len()];
     for (i, p) in frame.rgba.as_chunks::<4>().0.iter().enumerate() {
@@ -1357,24 +1408,39 @@ fn offscreen_multidpi_dual_theme_render_and_previews() -> Result<()> {
             }
 
             // Dot 含实时电平圆弧。
-            let dot = render_offscreen(scale, dark, OverlayStyle::Dot, Phase::Recording, |view, _| {
-                view.mic_peak = 0.55;
-                view.sys_peak = 0.3;
-                view.audio_status_set = true;
-            })?;
+            let dot = render_offscreen(
+                scale,
+                dark,
+                OverlayStyle::Dot,
+                Phase::Recording,
+                |view, _| {
+                    view.mic_peak = 0.55;
+                    view.sys_peak = 0.3;
+                    view.audio_status_set = true;
+                },
+            )?;
             assert_not_solid(&dot, "Dot");
             let (cx, cy) = dot.layout.dot_pos;
             let ring_x = (cx * scale).round() as i32;
             let ring_y = ((cy - 29.0) * scale).round() as i32;
             let ring_px = pixel_rgba(&dot, ring_x, ring_y);
-            assert!(ring_px[3] > 150, "{scale} 倍率下 Dot 电平环应可见: {ring_px:?}");
+            assert!(
+                ring_px[3] > 150,
+                "{scale} 倍率下 Dot 电平环应可见: {ring_px:?}"
+            );
 
             // 录音无声琥珀预警。
-            let silent = render_offscreen(scale, dark, OverlayStyle::Standard, Phase::Recording, |view, _| {
-                view.silent = true;
-                view.mic_peak = 0.005;
-                view.audio_status_set = true;
-            })?;
+            let silent = render_offscreen(
+                scale,
+                dark,
+                OverlayStyle::Standard,
+                Phase::Recording,
+                |view, _| {
+                    view.silent = true;
+                    view.mic_peak = 0.005;
+                    view.audio_status_set = true;
+                },
+            )?;
             assert_not_solid(&silent, "silent 预警");
             assert_eq!(
                 silent.layout.subtitle.as_ref().unwrap().1.tone,
@@ -1382,11 +1448,17 @@ fn offscreen_multidpi_dual_theme_render_and_previews() -> Result<()> {
             );
 
             // 过载红峰值。
-            let overload = render_offscreen(scale, dark, OverlayStyle::Standard, Phase::Recording, |view, _| {
-                view.mic_peak = 0.99;
-                view.sys_peak = 0.98;
-                view.audio_status_set = true;
-            })?;
+            let overload = render_offscreen(
+                scale,
+                dark,
+                OverlayStyle::Standard,
+                Phase::Recording,
+                |view, _| {
+                    view.mic_peak = 0.99;
+                    view.sys_peak = 0.98;
+                    view.audio_status_set = true;
+                },
+            )?;
             assert_not_solid(&overload, "过载红");
             let has_overload_red = overload
                 .rgba
@@ -1398,20 +1470,29 @@ fn offscreen_multidpi_dual_theme_render_and_previews() -> Result<()> {
 
             // Popover 展开（remaining_secs = 5），深/浅、can_preview 两态。
             for can_preview in [true, false] {
-                let pop = render_offscreen(scale, dark, OverlayStyle::Standard, Phase::Success, |view, _| {
-                    view.popover = Some(PopoverSpec {
-                        title: "录音已就绪 · 12.4 秒".into(),
-                        default_label: "仅附加".into(),
-                        remaining_secs: 5,
-                        can_preview,
-                    });
-                })?;
+                let pop = render_offscreen(
+                    scale,
+                    dark,
+                    OverlayStyle::Standard,
+                    Phase::Success,
+                    |view, _| {
+                        view.popover = Some(PopoverSpec {
+                            title: "录音已就绪 · 12.4 秒".into(),
+                            default_label: "仅附加".into(),
+                            remaining_secs: 5,
+                            can_preview,
+                        });
+                    },
+                )?;
                 assert_not_solid(&pop, "Popover");
                 let client = view::Rect::new(0.0, 0.0, pop.layout.win_w, pop.layout.win_h);
                 assert_eq!(pop.layout.hits.len(), 8);
                 for h in &pop.layout.hits {
                     assert!(h.rect.inside_of(&client), "Popover 按钮越出客户区: {h:?}");
-                    assert!(h.rect.inside_of(&pop.layout.panel), "Popover 按钮越出面板: {h:?}");
+                    assert!(
+                        h.rect.inside_of(&pop.layout.panel),
+                        "Popover 按钮越出面板: {h:?}"
+                    );
                     let px_r = (h.rect.right() * scale).round() as i32;
                     let py_b = (h.rect.bottom() * scale).round() as i32;
                     assert!(
@@ -1422,24 +1503,87 @@ fn offscreen_multidpi_dual_theme_render_and_previews() -> Result<()> {
                         "物理像素命中框越出窗口位图: {h:?}"
                     );
                 }
-                assert_eq!(pop.layout.control_at(
-                    pop.layout.hit_rect(Control::PopPlay).unwrap().0.center_x(),
-                    pop.layout.hit_rect(Control::PopPlay).unwrap().0.center_y(),
-                ), if can_preview { Some(Control::PopPlay) } else { None });
+                assert_eq!(
+                    pop.layout.control_at(
+                        pop.layout.hit_rect(Control::PopPlay).unwrap().0.center_x(),
+                        pop.layout.hit_rect(Control::PopPlay).unwrap().0.center_y(),
+                    ),
+                    if can_preview {
+                        Some(Control::PopPlay)
+                    } else {
+                        None
+                    }
+                );
             }
         }
     }
 
     // 代表性预览图（8 张，宽度均落在 256~900px 区间）。
     let previews = [
-        ("01_standard_dark_target", 1.5, true, OverlayStyle::Standard, Phase::Recording, 0),
-        ("02_standard_light_toolbar", 1.5, false, OverlayStyle::Standard, Phase::Recording, 1),
-        ("03_compact_dark", 1.5, true, OverlayStyle::Compact, Phase::Recording, 2),
-        ("04_compact_light", 1.5, false, OverlayStyle::Compact, Phase::Recording, 3),
-        ("05_dot_level_ring", 2.0, true, OverlayStyle::Dot, Phase::Recording, 4),
-        ("06_silent_warning_150", 1.5, true, OverlayStyle::Standard, Phase::Recording, 5),
-        ("07_overload_peak", 1.5, true, OverlayStyle::Standard, Phase::Recording, 6),
-        ("08_popover_light", 1.5, false, OverlayStyle::Standard, Phase::Success, 7),
+        (
+            "01_standard_dark_target",
+            1.5,
+            true,
+            OverlayStyle::Standard,
+            Phase::Recording,
+            0,
+        ),
+        (
+            "02_standard_light_toolbar",
+            1.5,
+            false,
+            OverlayStyle::Standard,
+            Phase::Recording,
+            1,
+        ),
+        (
+            "03_compact_dark",
+            1.5,
+            true,
+            OverlayStyle::Compact,
+            Phase::Recording,
+            2,
+        ),
+        (
+            "04_compact_light",
+            1.5,
+            false,
+            OverlayStyle::Compact,
+            Phase::Recording,
+            3,
+        ),
+        (
+            "05_dot_level_ring",
+            2.0,
+            true,
+            OverlayStyle::Dot,
+            Phase::Recording,
+            4,
+        ),
+        (
+            "06_silent_warning_150",
+            1.5,
+            true,
+            OverlayStyle::Standard,
+            Phase::Recording,
+            5,
+        ),
+        (
+            "07_overload_peak",
+            1.5,
+            true,
+            OverlayStyle::Standard,
+            Phase::Recording,
+            6,
+        ),
+        (
+            "08_popover_light",
+            1.5,
+            false,
+            OverlayStyle::Standard,
+            Phase::Success,
+            7,
+        ),
     ];
     for (name, scale, dark, style, phase, kind) in previews {
         let frame = render_offscreen(scale, dark, style, phase, |view, pill| match kind {
@@ -1496,7 +1640,11 @@ fn offscreen_multidpi_dual_theme_render_and_previews() -> Result<()> {
                 });
             }
         })?;
-        assert!(frame.width >= 256 && frame.width <= 900, "{name} 宽度 {} 不在 256~900 内", frame.width);
+        assert!(
+            frame.width >= 256 && frame.width <= 900,
+            "{name} 宽度 {} 不在 256~900 内",
+            frame.width
+        );
         assert_not_solid(&frame, name);
         saved_paths.push(save_preview_png(&dir, name, &frame)?);
     }
@@ -1512,6 +1660,7 @@ fn offscreen_multidpi_dual_theme_render_and_previews() -> Result<()> {
 #[test]
 fn dpi_changes_update_scale_and_keep_popover_buttons_clickable() -> Result<()> {
     let mut overlay = Overlay::new(Arc::default(), || (), || ())?;
+    overlay.set_real_input_poll(false);
     let hwnd = overlay.hwnd;
     overlay.set_popover(Some(PopoverSpec {
         title: "录音已就绪 · 12.4 秒".into(),
@@ -1541,9 +1690,17 @@ fn dpi_changes_update_scale_and_keep_popover_buttons_clickable() -> Result<()> {
         }
         let (origin, scale, canvas_size, layout) = {
             let w = overlay.window.borrow();
-            (w.origin, w.canvas.scale, w.canvas.size(), w.compute_layout())
+            (
+                w.origin,
+                w.canvas.scale,
+                w.canvas.size(),
+                w.compute_layout(),
+            )
         };
-        assert!((scale - expected_scale).abs() < 1e-4, "DPI {dpi} 缩放未更新: {scale}");
+        assert!(
+            (scale - expected_scale).abs() < 1e-4,
+            "DPI {dpi} 缩放未更新: {scale}"
+        );
         assert_eq!(origin.x, suggest.left);
         assert_eq!(origin.y, suggest.top);
         assert_eq!(canvas_size.cx, (layout.win_w * scale).round() as i32);
@@ -1554,14 +1711,19 @@ fn dpi_changes_update_scale_and_keep_popover_buttons_clickable() -> Result<()> {
             let px = (h.rect.center_x() * scale).round() as i32;
             let py = (h.rect.center_y() * scale).round() as i32;
             assert!(px >= 0 && py >= 0 && px < canvas_size.cx && py < canvas_size.cy);
-            let screen_lparam = (((origin.y + py) as isize & 0xffff) << 16)
-                | ((origin.x + px) as isize & 0xffff);
+            let screen_lparam =
+                (((origin.y + py) as isize & 0xffff) << 16) | ((origin.x + px) as isize & 0xffff);
             let hit = unsafe {
-                SendMessageW(hwnd, WM_NCHITTEST, Some(WPARAM(0)), Some(LPARAM(screen_lparam))).0
+                SendMessageW(
+                    hwnd,
+                    WM_NCHITTEST,
+                    Some(WPARAM(0)),
+                    Some(LPARAM(screen_lparam)),
+                )
+                .0
             };
             assert_eq!(
-                hit,
-                HTCLIENT as isize,
+                hit, HTCLIENT as isize,
                 "DPI {dpi} 下 {:?} 未命中客户区",
                 h.control
             );
@@ -1599,6 +1761,7 @@ fn dpi_changes_update_scale_and_keep_popover_buttons_clickable() -> Result<()> {
 #[test]
 fn configure_pos_visibility_check_and_none_anchor_position() -> Result<()> {
     let mut overlay = Overlay::new(Arc::default(), || (), || ())?;
+    overlay.set_real_input_poll(false);
     let hwnd = overlay.hwnd;
     let (monitors, primary) = monitor_work_areas();
     let max_right = monitors.iter().map(|m| m.2).max().unwrap_or(primary.2);
@@ -1615,7 +1778,9 @@ fn configure_pos_visibility_check_and_none_anchor_position() -> Result<()> {
         let l = w.origin.x;
         let t = w.origin.y;
         assert!(
-            monitors.iter().any(|m| intersect_area((l, t, l + pw, t + ph), *m) > 0),
+            monitors
+                .iter()
+                .any(|m| intersect_area((l, t, l + pw, t + ph), *m) > 0),
             "失效 opts.pos 必须回落到可见显示器内: origin=({l}, {t})"
         );
         assert_eq!(
@@ -1631,9 +1796,8 @@ fn configure_pos_visibility_check_and_none_anchor_position() -> Result<()> {
     {
         let mut w = overlay.window.borrow_mut();
         w.position(hwnd, HWND(std::ptr::null_mut()))?;
-        let hmon = unsafe {
-            MonitorFromWindow(HWND(std::ptr::null_mut()), MONITOR_DEFAULTTONEAREST)
-        };
+        let hmon =
+            unsafe { MonitorFromWindow(HWND(std::ptr::null_mut()), MONITOR_DEFAULTTONEAREST) };
         let work = monitor_work(hmon).unwrap_or(primary);
         let pw = w.canvas.size().cx;
         let expected_x = work.0 + (work.2 - work.0 - pw) / 2;
@@ -1641,5 +1805,50 @@ fn configure_pos_visibility_check_and_none_anchor_position() -> Result<()> {
         assert!(w.origin.y < work.3 && w.origin.y > work.3 - w.canvas.size().cy - 200);
         w.hide(hwnd);
     }
+    Ok(())
+}
+
+#[test]
+fn popover_outside_click_requires_release_and_ignores_panel_interior() -> Result<()> {
+    let mut overlay = Overlay::new(Arc::default(), || (), || ())?;
+    overlay.set_real_input_poll(false);
+    overlay.set_popover(Some(PopoverSpec {
+        title: "测试".into(),
+        default_label: "仅附加".into(),
+        remaining_secs: 5,
+        can_preview: true,
+    }));
+    let mut w = overlay.window.borrow_mut();
+    let layout = w.compute_layout();
+    let inside = (layout.panel.center_x(), layout.panel.center_y());
+    let outside = (layout.panel.x - 50.0, layout.panel.y - 50.0);
+
+    // 打开时左键尚未松开（未 armed）：外部按住不触发关闭。
+    w.lmb_was_down = false;
+    w.lmb_armed = false;
+    w.step_outside_click(&layout, true, Some(outside));
+    assert!(w.view.events.is_empty(), "未 armed 时不应触发外部关闭");
+    w.step_outside_click(&layout, true, Some(outside));
+    assert!(w.view.events.is_empty());
+
+    // 松开后重新按下：先在面板内部按下不触发外部关闭。
+    w.step_outside_click(&layout, false, Some(outside));
+    assert!(w.lmb_armed);
+    w.step_outside_click(&layout, true, Some(inside));
+    assert!(w.view.events.is_empty(), "面板内部点击不能触发外部关闭");
+
+    // 松开后面板外新按下：只发一次 PopoverDismiss，按住不连发。
+    w.step_outside_click(&layout, false, Some(outside));
+    w.step_outside_click(&layout, true, Some(outside));
+    assert_eq!(w.view.events, vec![OverlayEvent::PopoverDismiss]);
+    w.step_outside_click(&layout, true, Some(outside));
+    assert_eq!(w.view.events.len(), 1, "按住期间不能重复发外部关闭");
+
+    // 再次松开后在外部点击触发第二次。
+    w.step_outside_click(&layout, false, Some(outside));
+    w.step_outside_click(&layout, true, Some(outside));
+    assert_eq!(w.view.events.len(), 2);
+    drop(w);
+    assert_eq!(overlay.take_events().len(), 2);
     Ok(())
 }

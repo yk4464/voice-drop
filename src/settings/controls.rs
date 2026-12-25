@@ -149,7 +149,11 @@ impl Ui {
             MigrateStorage => (self.callback)(Action::Choose(Picker::MigrateStorage)),
             CleanupTrash => (self.callback)(Action::CleanupTrash),
             TrashKeepDays(days) => {
-                self.form.borrow_mut().settings.library_prefs.trash_keep_days = days;
+                self.form
+                    .borrow_mut()
+                    .settings
+                    .library_prefs
+                    .trash_keep_days = days;
                 self.update();
             }
             ApplyNaming => {
@@ -185,7 +189,12 @@ impl Ui {
                 }
             }
             ToggleTagFilter(i) => {
-                let tag = self.form.borrow().tag_options().get(i).map(|(t, _)| t.clone());
+                let tag = self
+                    .form
+                    .borrow()
+                    .tag_options()
+                    .get(i)
+                    .map(|(t, _)| t.clone());
                 if let Some(tag) = tag {
                     self.toggle_tag_filter(&tag);
                 }
@@ -217,8 +226,12 @@ impl Ui {
             BatchPresetCycle => {
                 {
                     let mut f = self.form.borrow_mut();
-                    let ids: Vec<String> =
-                        f.settings.export_presets.iter().map(|p| p.id.clone()).collect();
+                    let ids: Vec<String> = f
+                        .settings
+                        .export_presets
+                        .iter()
+                        .map(|p| p.id.clone())
+                        .collect();
                     let next = match f.batch_preset.as_ref() {
                         None => ids.first().cloned(),
                         Some(cur) => ids
@@ -500,8 +513,8 @@ impl Ui {
                 self.update();
             }
             BindHotkey(slot) => {
-                let same = self.form.borrow().binding
-                    && self.form.borrow().binding_target == Some(slot);
+                let same =
+                    self.form.borrow().binding && self.form.borrow().binding_target == Some(slot);
                 if same {
                     self.bind(false);
                 } else {
@@ -546,7 +559,13 @@ impl Ui {
             SoundEventToggle(ev) => {
                 {
                     let mut f = self.form.borrow_mut();
-                    let cur = f.settings.sound.events.get(ev.key()).copied().unwrap_or(true);
+                    let cur = f
+                        .settings
+                        .sound
+                        .events
+                        .get(ev.key())
+                        .copied()
+                        .unwrap_or(true);
                     f.settings.sound.events.insert(ev.key().to_string(), !cur);
                 }
                 self.update();
@@ -565,7 +584,10 @@ impl Ui {
                     .sound
                     .custom_files
                     .remove(ev.key());
-                self.notice(&format!("「{}」已恢复内置提示音，保存设置后生效。", ev.name()), false);
+                self.notice(
+                    &format!("「{}」已恢复内置提示音，保存设置后生效。", ev.name()),
+                    false,
+                );
                 self.update();
             }
             PresetSelect(i) => self.select_preset(i),
@@ -641,23 +663,13 @@ impl Ui {
             RetryQueue => (self.callback)(Action::RetryFailedJobs),
             PaletteItem(i) => self.palette_click(i),
             OnbNext => {
-                let step = self
-                    .form
-                    .borrow()
-                    .onboarding
-                    .as_ref()
-                    .map_or(0, |o| o.step);
+                let step = self.form.borrow().onboarding.as_ref().map_or(0, |o| o.step);
                 if step < 2 {
                     self.enter_onboarding_step(step + 1);
                 }
             }
             OnbPrev => {
-                let step = self
-                    .form
-                    .borrow()
-                    .onboarding
-                    .as_ref()
-                    .map_or(0, |o| o.step);
+                let step = self.form.borrow().onboarding.as_ref().map_or(0, |o| o.step);
                 self.enter_onboarding_step(step.saturating_sub(1));
             }
             OnbSkip => self.finish_onboarding(false),

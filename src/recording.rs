@@ -1,7 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::rc::Rc;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::{
     Arc, Mutex, OnceLock,
     atomic::{AtomicBool, AtomicU32, Ordering},
@@ -70,13 +70,6 @@ impl Default for Control {
 }
 
 impl Control {
-    pub fn for_retry(sequence: u32) -> Self {
-        Self {
-            expected_clipboard: AtomicU32::new(sequence),
-            ..Self::default()
-        }
-    }
-
     pub fn interrupt(&self) {
         self.interrupted.store(true, Ordering::Release);
         self.stop.store(true, Ordering::Release);
@@ -128,7 +121,10 @@ impl Control {
     pub fn add_marker(&self) -> usize {
         let ms = self.clock.elapsed().as_millis() as u32;
         if let Ok(mut list) = self.markers.lock() {
-            if list.last().is_none_or(|last| ms.saturating_sub(*last) >= 150) {
+            if list
+                .last()
+                .is_none_or(|last| ms.saturating_sub(*last) >= 150)
+            {
                 list.push(ms);
             }
             list.len()
@@ -142,10 +138,6 @@ impl Control {
             .lock()
             .ok()
             .and_then(|mut slot| slot.take())
-    }
-
-    pub fn stopped_at_public(&self, now: Instant) -> bool {
-        self.stopped_at(now)
     }
 
     fn stopped_at(&self, now: Instant) -> bool {
@@ -169,6 +161,7 @@ pub struct Capture {
 }
 
 impl Capture {
+    #[cfg(test)]
     pub fn new(mode: TalkMode) -> Self {
         Self::with_origin(mode, None)
     }
@@ -183,30 +176,27 @@ impl Capture {
         }
     }
 
-    pub fn origin(&self) -> Option<HotkeyAction> {
-        self.origin_action.get()
-    }
-
-    pub fn mode(&self) -> TalkMode {
-        self.mode
-    }
-
     pub fn recording(&self) -> bool {
         !self.control.stopped_at(Instant::now())
     }
 
     pub fn handle(&self, signal: Signal) -> bool {
         match signal {
-            Signal::Pressed(_) if self.mode == TalkMode::Toggle && self.origin_action.get().is_none() => {
+            Signal::Pressed(_)
+                if self.mode == TalkMode::Toggle && self.origin_action.get().is_none() =>
+            {
                 self.finish(Instant::now())
             }
-            Signal::Released if self.mode == TalkMode::Hold && self.origin_action.get().is_none() => {
+            Signal::Released
+                if self.mode == TalkMode::Hold && self.origin_action.get().is_none() =>
+            {
                 self.finish(Instant::now())
             }
             Signal::Cancelled => self.cancel(),
-            Signal::Action { action, pressed, .. }
-                if self.origin_action.get() == Some(action)
-                    && matches!(action, HotkeyAction::RecordStudio | HotkeyAction::RecordMix) =>
+            Signal::Action {
+                action, pressed, ..
+            } if self.origin_action.get() == Some(action)
+                && matches!(action, HotkeyAction::RecordStudio | HotkeyAction::RecordMix) =>
             {
                 match (self.mode, pressed) {
                     (TalkMode::Hold, false) => self.finish(Instant::now()),
@@ -302,7 +292,6 @@ pub struct SegmentPiece {
     pub opus: Option<LiveOpus>,
     pub duration: Duration,
     pub peak: f32,
-    pub index: u32,
 }
 
 pub struct CaptureDone {
@@ -316,7 +305,6 @@ pub struct CaptureDone {
     pub emitted_early: usize,
     pub final_segments: Vec<SegmentPiece>,
     pub open_studio: bool,
-    pub local: bool,
     pub mode: CodexMode,
     pub plan: DeliveryPlan,
     pub session: Option<Session>,
@@ -327,6 +315,7 @@ pub struct CaptureDone {
 /// 在独立采集线程运行多音源采集：不触碰 `Library` 索引，只写 `Pending` 原始 WAV 并实时交接分段。
 /// 正常结束时中间段已通过 `Event::CaptureSegment` 发出，最后一段在 `CaptureDone::final_segments` 返回；
 /// 异常中断时剩余段同样通过 `Event::CaptureSegment` 兜底发出并返回 Err 供主线程提示，保证不丢音频。
+#[allow(clippy::too_many_arguments)]
 pub fn run_capture(
     job_id: u64,
     pending_dir: &Path,
@@ -336,7 +325,6 @@ pub fn run_capture(
     plan: DeliveryPlan,
     session: Option<Session>,
     open_studio: bool,
-    local: bool,
     preset: Option<ExportPreset>,
     peak: &Arc<AtomicU32>,
     queue: &crate::Queue,
@@ -382,7 +370,6 @@ pub fn run_capture(
                 opus: seg.opus,
                 duration: seg.duration,
                 peak: seg.peak,
-                index: seg.index,
             },
         });
         Ok(())
@@ -392,55 +379,53 @@ pub fn run_capture(
     let control_ev = control.clone();
     let timeline_ev = timeline_ms.clone();
     let max_ev = max_peak.clone();
-    let mut on_event = move |ev: mixer::MixEvent| {
-        match ev {
-            mixer::MixEvent::Started => {
-                control_ev.started.get_or_init(Instant::now);
-                queue_ev.post(crate::Event::Progress(Phase::Recording));
+    let mut on_event = move |ev: mixer::MixEvent| match ev {
+        mixer::MixEvent::Started => {
+            control_ev.started.get_or_init(Instant::now);
+            queue_ev.post(crate::Event::Progress(Phase::Recording));
+        }
+        mixer::MixEvent::Levels {
+            mic_peak,
+            system_peak,
+            mixed_peak,
+            silent,
+            mic_online,
+        } => {
+            control_ev
+                .mic_level
+                .store(mic_peak.to_bits(), Ordering::Relaxed);
+            control_ev
+                .sys_level
+                .store(system_peak.to_bits(), Ordering::Relaxed);
+            control_ev
+                .level
+                .store(mixed_peak.to_bits(), Ordering::Relaxed);
+            control_ev.silent.store(silent, Ordering::Release);
+            control_ev.mic_online.store(mic_online, Ordering::Release);
+            peak.fetch_max(mixed_peak.to_bits(), Ordering::Relaxed);
+            let mut max = max_ev.borrow_mut();
+            *max = max.max(mixed_peak);
+        }
+        mixer::MixEvent::DeviceInterrupted(msg) => {
+            if let Ok(mut slot) = control_ev.device_notice.lock() {
+                *slot = Some(msg.clone());
             }
-            mixer::MixEvent::Levels {
-                mic_peak,
-                system_peak,
-                mixed_peak,
-                silent,
-                mic_online,
-            } => {
-                control_ev
-                    .mic_level
-                    .store(mic_peak.to_bits(), Ordering::Relaxed);
-                control_ev
-                    .sys_level
-                    .store(system_peak.to_bits(), Ordering::Relaxed);
-                control_ev
-                    .level
-                    .store(mixed_peak.to_bits(), Ordering::Relaxed);
-                control_ev.silent.store(silent, Ordering::Release);
-                control_ev.mic_online.store(mic_online, Ordering::Release);
-                peak.fetch_max(mixed_peak.to_bits(), Ordering::Relaxed);
-                let mut max = max_ev.borrow_mut();
-                *max = max.max(mixed_peak);
+            control_ev.mic_online.store(false, Ordering::Release);
+        }
+        mixer::MixEvent::DeviceRestored(msg) => {
+            if let Ok(mut slot) = control_ev.device_notice.lock() {
+                *slot = Some(msg.clone());
             }
-            mixer::MixEvent::DeviceInterrupted(msg) => {
-                if let Ok(mut slot) = control_ev.device_notice.lock() {
-                    *slot = Some(msg.clone());
-                }
-                control_ev.mic_online.store(false, Ordering::Release);
+            control_ev.mic_online.store(true, Ordering::Release);
+        }
+        mixer::MixEvent::LimitReached => {
+            control_ev.limit_notice.store(true, Ordering::Release);
+        }
+        mixer::MixEvent::Restarted => {
+            if let Ok(mut list) = control_ev.markers.lock() {
+                list.clear();
             }
-            mixer::MixEvent::DeviceRestored(msg) => {
-                if let Ok(mut slot) = control_ev.device_notice.lock() {
-                    *slot = Some(msg.clone());
-                }
-                control_ev.mic_online.store(true, Ordering::Release);
-            }
-            mixer::MixEvent::LimitReached => {
-                control_ev.limit_notice.store(true, Ordering::Release);
-            }
-            mixer::MixEvent::Restarted => {
-                if let Ok(mut list) = control_ev.markers.lock() {
-                    list.clear();
-                }
-                *timeline_ev.borrow_mut() = 0;
-            }
+            *timeline_ev.borrow_mut() = 0;
         }
     };
 
@@ -486,24 +471,28 @@ pub fn run_capture(
                     .unwrap_or_else(|| Clip::new(&settings));
                 let dur_ms = seg.duration.as_millis() as u32;
                 let end_ms = cursor_ms + dur_ms;
-                clip.markers = markers_in_range(&marks, cursor_ms, end_ms, dur_ms, i + 1 == total_final);
+                clip.markers =
+                    markers_in_range(&marks, cursor_ms, end_ms, dur_ms, i + 1 == total_final);
                 cursor_ms = end_ms;
                 final_segments.push(SegmentPiece {
                     clip,
                     opus: seg.opus,
                     duration: seg.duration,
                     peak: seg.peak,
-                    index: seg.index,
                 });
             }
         }
         Err(e) => {
             // 异常路径 mixer 已把未封口段通过 on_segment 发出；此处清理残留的无效草稿。
-            for (_, c) in clips.borrow().iter() {
+            for c in clips.borrow().values() {
                 let p = pending_dir.join(format!("{}.wav", c.id));
                 let _ = voice_drop::storage::remove_if_present(&p);
             }
-            if cancelled || interrupted || early_count_for(&early_count) > 0 || control.clock.elapsed() >= MIN_AUDIO {
+            if cancelled
+                || interrupted
+                || early_count_for(&early_count) > 0
+                || control.clock.elapsed() >= MIN_AUDIO
+            {
                 return Ok(CaptureDone {
                     job_id,
                     cancelled: cancelled || interrupted,
@@ -515,7 +504,6 @@ pub fn run_capture(
                     emitted_early: early_count_for(&early_count),
                     final_segments: Vec::new(),
                     open_studio,
-                    local,
                     mode: plan.mode,
                     plan,
                     session,
@@ -540,7 +528,6 @@ pub fn run_capture(
         emitted_early: early_count_for(&early_count),
         final_segments,
         open_studio,
-        local,
         mode: plan.mode,
         plan,
         session,
@@ -549,7 +536,8 @@ pub fn run_capture(
     })
 }
 
-fn early_count_for(cell: &RefCell<usize>) -> usize {    *cell.borrow()
+fn early_count_for(cell: &RefCell<usize>) -> usize {
+    *cell.borrow()
 }
 
 fn markers_in_range(
@@ -588,29 +576,13 @@ fn attach_markers(
     end_ms: u32,
     dur_ms: u32,
 ) -> Clip {
-    let marks: Vec<u32> = control.markers.lock().map(|l| l.clone()).unwrap_or_default();
+    let marks: Vec<u32> = control
+        .markers
+        .lock()
+        .map(|l| l.clone())
+        .unwrap_or_default();
     clip.markers = markers_in_range(&marks, start_ms, end_ms, dur_ms, false);
     clip
-}
-
-pub fn retry(
-    library: &mut Library,
-    clip: Clip,
-    mode: CodexMode,
-    strategy: DeliveryStrategy,
-    session: Option<Session>,
-    interrupted: &Arc<AtomicBool>,
-    sequence: u32,
-) -> Result<Feedback> {
-    let ready = library.prepare(clip)?;
-    deliver_with_spec(
-        library,
-        &ready,
-        session,
-        &DeliverySpec { mode, strategy },
-        interrupted,
-        sequence,
-    )
 }
 
 #[derive(Clone, Debug)]
@@ -641,7 +613,12 @@ pub fn deliver_with_spec(
     }))
 }
 
-pub fn apply_naming(library: &mut Library, clip_id: &str, settings: &Settings, app: &str) -> Result<()> {
+pub fn apply_naming(
+    library: &mut Library,
+    clip_id: &str,
+    settings: &Settings,
+    app: &str,
+) -> Result<()> {
     let template = settings.library_prefs.naming_template.trim();
     if template.is_empty() || template == "{label}" {
         return Ok(());

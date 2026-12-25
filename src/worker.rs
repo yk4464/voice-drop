@@ -41,7 +41,6 @@ use crate::{
 pub struct SegmentSpec {
     pub job_id: u64,
     pub guard_token: u64,
-    pub index: u32,
     pub last: bool,
     pub clip: Clip,
     pub duration: Duration,
@@ -77,7 +76,6 @@ pub enum MetaOp {
     Purge(Vec<String>),
     EmptyTrash,
     CleanupTrash(u32),
-    TargetApp(String, String),
     Complete(String),
 }
 
@@ -150,10 +148,17 @@ pub enum TaskTag {
         open_studio: bool,
         popover: bool,
     },
-    CopyOrDeliver { clip_id: String },
-    Export { clip_id: String, to_file: bool },
+    CopyOrDeliver {
+        clip_id: String,
+    },
+    Export {
+        clip_id: String,
+        to_file: bool,
+    },
     SaveCopy,
-    SaveEditAsNew { clip_id: String },
+    SaveEditAsNew {
+        clip_id: String,
+    },
     BatchExport,
     BatchMerge,
     Split,
@@ -169,14 +174,12 @@ pub enum TaskResult {
     Batch {
         message: String,
         folder: Option<PathBuf>,
-        ids: Vec<String>,
     },
     Imported {
         ids: Vec<String>,
     },
     Merged {
         id: String,
-        path: PathBuf,
     },
     Split {
         ids: Vec<String>,
@@ -196,12 +199,20 @@ pub struct WorkerDone {
 }
 
 enum Command {
-    Run(Task),
+    Run(Box<Task>),
     RetryFailed,
     SyncSettings(Box<Settings>),
-    #[allow(dead_code)]
     ReplaceLibrary(Box<Library>),
+    Barrier(Sender<()>),
     Shutdown,
+}
+
+enum WorkItem {
+    Task(Queued),
+    RetryFailed,
+    SyncSettings(Settings),
+    ReplaceLibrary(Library),
+    Barrier(Sender<()>),
 }
 
 pub struct Worker {
@@ -246,18 +257,31 @@ impl Worker {
 
     pub fn submit(&self, task: Task) {
         self.pending.fetch_add(1, Ordering::Relaxed);
-        if self.tx.send(Command::Run(task)).is_err() {
+        if self.tx.send(Command::Run(Box::new(task))).is_err() {
             self.pending.fetch_sub(1, Ordering::Relaxed);
         }
     }
 
     pub fn sync_settings(&self, settings: &Settings) {
-        let _ = self.tx.send(Command::SyncSettings(Box::new(settings.clone())));
+        let _ = self
+            .tx
+            .send(Command::SyncSettings(Box::new(settings.clone())));
     }
 
     #[allow(dead_code)]
     pub fn replace_library(&self, library: &Library) {
-        let _ = self.tx.send(Command::ReplaceLibrary(Box::new(library.snapshot())));
+        let _ = self
+            .tx
+            .send(Command::ReplaceLibrary(Box::new(library.snapshot())));
+    }
+
+    /// FIFO 屏障：阻塞调用方直到此前投递给 worker 的全部命令与任务均已执行完毕。
+    #[allow(dead_code)]
+    pub fn barrier(&self) {
+        let (tx, rx) = mpsc::channel();
+        if self.tx.send(Command::Barrier(tx)).is_ok() {
+            let _ = rx.recv_timeout(Duration::from_secs(15));
+        }
     }
 
     pub fn retry_failed(&self) {
@@ -298,6 +322,21 @@ struct Queued {
     task: Task,
 }
 
+fn push_command(cmd: Command, local: &mut VecDeque<WorkItem>, shutdown: &mut bool) {
+    match cmd {
+        Command::Run(task) => local.push_back(WorkItem::Task(Queued { task: *task })),
+        Command::RetryFailed => local.push_back(WorkItem::RetryFailed),
+        Command::SyncSettings(s) => {
+            local.push_back(WorkItem::SyncSettings(*s));
+        }
+        Command::ReplaceLibrary(lib) => {
+            local.push_back(WorkItem::ReplaceLibrary(*lib));
+        }
+        Command::Barrier(tx) => local.push_back(WorkItem::Barrier(tx)),
+        Command::Shutdown => *shutdown = true,
+    }
+}
+
 struct Runner {
     library: Library,
     settings: Settings,
@@ -310,83 +349,75 @@ struct Runner {
 
 impl Runner {
     fn run(&mut self, rx: Receiver<Command>) {
-        let mut local: VecDeque<Queued> = VecDeque::new();
-        let mut retry_failed = false;
+        let mut local: VecDeque<WorkItem> = VecDeque::new();
         let mut shutdown = false;
         loop {
-            if local.is_empty() && !retry_failed {
+            if local.is_empty() {
                 match rx.recv() {
-                    Ok(cmd) => self.accept(cmd, &mut local, &mut retry_failed, &mut shutdown),
+                    Ok(cmd) => push_command(cmd, &mut local, &mut shutdown),
                     Err(_) => break,
                 }
             }
             while let Ok(cmd) = rx.try_recv() {
-                self.accept(cmd, &mut local, &mut retry_failed, &mut shutdown);
+                push_command(cmd, &mut local, &mut shutdown);
             }
             if shutdown {
                 break;
             }
-            if retry_failed {
-                retry_failed = false;
-                while let Some(item) = self.failed_jobs.pop_front() {
-                    local.push_back(item);
-                }
-                self.failed_count.store(0, Ordering::Release);
-            }
-            let Some(mut item) = local.pop_front() else {
+            let Some(work) = local.pop_front() else {
                 continue;
             };
-            let label = task_label(&item.task);
-            if let Ok(mut slot) = self.label.lock() {
-                *slot = label.clone();
-            }
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                self.execute(&mut item.task)
-            }))
-            .unwrap_or_else(|_| Err(anyhow::anyhow!("后台任务线程处理异常：{label}")));
+            match work {
+                WorkItem::Barrier(tx) => {
+                    let _ = tx.send(());
+                }
+                WorkItem::SyncSettings(s) => self.settings = s,
+                WorkItem::ReplaceLibrary(lib) => self.library = lib,
+                WorkItem::RetryFailed => {
+                    while let Some(item) = self.failed_jobs.pop_front() {
+                        local.push_back(WorkItem::Task(item));
+                    }
+                    self.failed_count.store(0, Ordering::Release);
+                }
+                WorkItem::Task(mut item) => {
+                    let label = task_label(&item.task);
+                    if let Ok(mut slot) = self.label.lock() {
+                        *slot = label.clone();
+                    }
+                    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        self.execute(&mut item.task)
+                    }))
+                    .unwrap_or_else(|_| Err(anyhow::anyhow!("后台任务线程处理异常：{label}")));
 
-            let tag = task_tag(&item.task);
-            let guard_token = task_guard_token(&item.task);
-            let was_cancelled = outcome
-                .as_ref()
-                .err()
-                .is_some_and(|e| e.chain().any(|c| c.is::<audio::ExportCancelled>()));
-            if !was_cancelled
-                && outcome.is_err()
-                && let Some(retry_task) = retry_task(&item.task)
-                && self.failed_jobs.len() < 64
-            {
-                self.failed_jobs.push_back(Queued { task: retry_task });
-            }
-            self.failed_count.store(self.failed_jobs.len(), Ordering::Release);
-            self.pending.fetch_sub(1, Ordering::Release);
-            self.queue.post(Event::Worker(Box::new(WorkerDone {
-                tag,
-                guard_token,
-                library: self.library.snapshot(),
-                outcome,
-            })));
-            if let Ok(mut slot) = self.label.lock() {
-                slot.clear();
+                    let tag = task_tag(&item.task);
+                    let guard_token = task_guard_token(&item.task);
+                    let was_cancelled = outcome
+                        .as_ref()
+                        .err()
+                        .is_some_and(|e| e.chain().any(|c| c.is::<audio::ExportCancelled>()));
+                    if !was_cancelled
+                        && outcome.is_err()
+                        && let Some(retry_task) = retry_task(&item.task)
+                        && self.failed_jobs.len() < 64
+                    {
+                        self.failed_jobs.push_back(Queued { task: retry_task });
+                    }
+                    self.failed_count
+                        .store(self.failed_jobs.len(), Ordering::Release);
+                    self.pending.fetch_sub(1, Ordering::Release);
+                    self.queue.post(Event::Worker(Box::new(WorkerDone {
+                        tag,
+                        guard_token,
+                        library: self.library.snapshot(),
+                        outcome,
+                    })));
+                    if let Ok(mut slot) = self.label.lock() {
+                        slot.clear();
+                    }
+                }
             }
         }
         self.pending.store(0, Ordering::Release);
-    }
-
-    fn accept(
-        &mut self,
-        cmd: Command,
-        local: &mut VecDeque<Queued>,
-        retry_failed: &mut bool,
-        shutdown: &mut bool,
-    ) {
-        match cmd {
-            Command::Run(task) => local.push_back(Queued { task }),
-            Command::RetryFailed => *retry_failed = true,
-            Command::SyncSettings(s) => self.settings = *s,
-            Command::ReplaceLibrary(lib) => self.library = *lib,
-            Command::Shutdown => *shutdown = true,
-        }
     }
 
     fn set_progress_label(&self, text: String) {
@@ -444,16 +475,16 @@ impl Runner {
                     if copied_ok {
                         self.library.complete(&ready)?;
                     }
-                    return Ok(TaskResult::Feedback(delivery_feedback(outcome, false, || Ok(()))));
+                    return Ok(TaskResult::Feedback(delivery_feedback(
+                        outcome,
+                        false,
+                        || Ok(()),
+                    )));
                 }
                 let target = target_hwnd(session.as_ref());
                 let info = profiles::TargetInfo::from_hwnd(target);
-                let plan = profiles::resolve_delivery(
-                    &info,
-                    &self.settings.profiles,
-                    ready.format,
-                    *mode,
-                );
+                let plan =
+                    profiles::resolve_delivery(&info, &self.settings.profiles, ready.format, *mode);
                 let fb = deliver_with_spec(
                     &mut self.library,
                     &ready,
@@ -482,7 +513,10 @@ impl Runner {
                 if let Some(dest) = destination {
                     let cancelled = || interrupted.load(Ordering::Acquire);
                     self.export_to_file(&clip, selection, preset.as_ref(), dest, &cancelled)?;
-                    return Ok(TaskResult::Feedback(Feedback::new(Phase::Success, "录音副本已保存")));
+                    return Ok(TaskResult::Feedback(Feedback::new(
+                        Phase::Success,
+                        "录音副本已保存",
+                    )));
                 }
                 let ready = self.prepare_export(&clip, selection, preset.as_ref(), interrupted)?;
                 if *mode == CodexMode::Local {
@@ -505,16 +539,16 @@ impl Runner {
                     if copied_ok {
                         self.library.complete(&ready)?;
                     }
-                    return Ok(TaskResult::Feedback(delivery_feedback(outcome, false, || Ok(()))));
+                    return Ok(TaskResult::Feedback(delivery_feedback(
+                        outcome,
+                        false,
+                        || Ok(()),
+                    )));
                 }
                 let target = target_hwnd(session.as_ref());
                 let info = profiles::TargetInfo::from_hwnd(target);
-                let plan = profiles::resolve_delivery(
-                    &info,
-                    &self.settings.profiles,
-                    ready.format,
-                    *mode,
-                );
+                let plan =
+                    profiles::resolve_delivery(&info, &self.settings.profiles, ready.format, *mode);
                 let fb = deliver_with_spec(
                     &mut self.library,
                     &ready,
@@ -533,7 +567,10 @@ impl Runner {
                 self.library
                     .save_copy(&clip, destination)
                     .context("录音另存失败。")?;
-                Ok(TaskResult::Feedback(Feedback::new(Phase::Success, "录音副本已保存")))
+                Ok(TaskResult::Feedback(Feedback::new(
+                    Phase::Success,
+                    "录音副本已保存",
+                )))
             }
             Task::SaveEditAsNew { id, doc, format } => {
                 let clip = self.find(id)?;
@@ -559,10 +596,14 @@ impl Runner {
                 self.library.track(fresh.clone())?;
                 let ready = self.library.prepare(fresh)?;
                 self.library.complete(&ready)?;
-                apply_naming(&mut self.library, &ready.id, &self.settings, &clip.target_app)?;
+                apply_naming(
+                    &mut self.library,
+                    &ready.id,
+                    &self.settings,
+                    &clip.target_app,
+                )?;
                 Ok(TaskResult::Merged {
                     id: ready.id.clone(),
-                    path: ready.file(),
                 })
             }
             Task::BatchExport {
@@ -643,7 +684,6 @@ impl Runner {
                 Ok(TaskResult::Batch {
                     message,
                     folder: (exported > 0).then_some(folder_path),
-                    ids: Vec::new(),
                 })
             }
             Task::BatchMerge { ids, format } => {
@@ -664,7 +704,6 @@ impl Runner {
                 self.library.complete(&ready)?;
                 Ok(TaskResult::Merged {
                     id: ready.id.clone(),
-                    path: ready.file(),
                 })
             }
             Task::SplitByMarkers { id, ranges, format } => {
@@ -699,14 +738,18 @@ impl Runner {
                 let mut ids = Vec::new();
                 let mut errors = Vec::new();
                 for (index, path) in files.iter().enumerate() {
-                    self.set_progress_label(format!("正在导入音频 ({}/{})", index + 1, files.len()));
+                    self.set_progress_label(format!(
+                        "正在导入音频 ({}/{})",
+                        index + 1,
+                        files.len()
+                    ));
                     let result = (|| -> Result<Clip> {
-                        let ext_ok = path
-                            .extension()
-                            .and_then(|s| s.to_str())
-                            .is_some_and(|s| {
-                                matches!(s.to_ascii_lowercase().as_str(), "wav" | "m4a" | "mp3" | "ogg")
-                            });
+                        let ext_ok = path.extension().and_then(|s| s.to_str()).is_some_and(|s| {
+                            matches!(
+                                s.to_ascii_lowercase().as_str(),
+                                "wav" | "m4a" | "mp3" | "ogg"
+                            )
+                        });
                         ensure!(
                             ext_ok,
                             "仅支持导入 WAV / M4A / MP3 / OGG 音频（{}）。",
@@ -799,7 +842,11 @@ impl Runner {
     fn execute_segment(&mut self, job: &mut SegmentJob) -> Result<TaskResult> {
         let spec = &mut job.spec;
         let mut clip = spec.clip.clone();
-        clip.format = spec.preset.as_ref().map(|p| p.format).unwrap_or(spec.plan.format);
+        clip.format = spec
+            .preset
+            .as_ref()
+            .map(|p| p.format)
+            .unwrap_or(spec.plan.format);
         if clip.target_app.is_empty() && !spec.plan.target_name.is_empty() {
             clip.target_app = spec.plan.target_name.clone();
         }
@@ -827,7 +874,10 @@ impl Runner {
             self.library.set_edit_doc(&clip.id, Some(doc.clone()))?;
         }
         let opus = if doc.is_some() { None } else { job.opus.take() };
-        let ready = match self.library.prepare_encoded(clip.clone(), opus, doc, bitrate) {
+        let ready = match self
+            .library
+            .prepare_encoded(clip.clone(), opus, doc, bitrate)
+        {
             Ok(ready) => ready,
             Err(e) => {
                 if spec.deliver || spec.popover || spec.open_studio {
@@ -951,8 +1001,13 @@ impl Runner {
                 cancelled,
             );
         }
-        self.library
-            .export_range(clip, dest, selection.format, selection.audio.clone(), cancelled)
+        self.library.export_range(
+            clip,
+            dest,
+            selection.format,
+            selection.audio.clone(),
+            cancelled,
+        )
     }
 
     fn prepare_export(
@@ -1009,7 +1064,13 @@ impl Runner {
         } else {
             None
         };
-        let pcm = audio::render::render_selection_pcm(&src_path, src_original, &final_doc, slice_sel, &cancelled)?;
+        let pcm = audio::render::render_selection_pcm(
+            &src_path,
+            src_original,
+            &final_doc,
+            slice_sel,
+            &cancelled,
+        )?;
         ensure!(!cancelled(), audio::ExportCancelled);
         ensure!(!pcm.is_empty(), "所选片段没有可导出的音频。");
         let wav = self.library.source(&fragment);
@@ -1019,7 +1080,9 @@ impl Runner {
             return Err(audio::ExportCancelled.into());
         }
         self.library.track(fragment.clone())?;
-        let ready = self.library.prepare_encoded(fragment, None, None, bitrate)?;
+        let ready = self
+            .library
+            .prepare_encoded(fragment, None, None, bitrate)?;
         if cancelled() {
             let _ = remove_if_present(&ready.file());
             let _ = remove_if_present(&self.library.source(&ready));
@@ -1027,7 +1090,12 @@ impl Runner {
             self.library.purge_ids(std::slice::from_ref(&ready.id))?;
             return Err(audio::ExportCancelled.into());
         }
-        apply_naming(&mut self.library, &ready.id, &self.settings, &clip.target_app)?;
+        apply_naming(
+            &mut self.library,
+            &ready.id,
+            &self.settings,
+            &clip.target_app,
+        )?;
         Ok(ready)
     }
 
@@ -1059,7 +1127,11 @@ impl Runner {
             }
             MetaOp::Purge(ids) => {
                 let (_, failed) = self.library.purge_ids(ids)?;
-                ensure!(failed.is_empty(), "部分文件删除失败：\n{}", failed.join("\n"));
+                ensure!(
+                    failed.is_empty(),
+                    "部分文件删除失败：\n{}",
+                    failed.join("\n")
+                );
             }
             MetaOp::EmptyTrash => {
                 let ids: Vec<String> = self
@@ -1070,12 +1142,15 @@ impl Runner {
                     .map(|c| c.id.clone())
                     .collect();
                 let (_, failed) = self.library.purge_ids(&ids)?;
-                ensure!(failed.is_empty(), "部分文件删除失败：\n{}", failed.join("\n"));
+                ensure!(
+                    failed.is_empty(),
+                    "部分文件删除失败：\n{}",
+                    failed.join("\n")
+                );
             }
             MetaOp::CleanupTrash(days) => {
                 self.library.cleanup_trash(*days, Utc::now())?;
             }
-            MetaOp::TargetApp(id, app) => self.library.set_target_app(id, app)?,
             MetaOp::Complete(id) => {
                 let clip = self.find(id)?;
                 self.library.complete(&clip)?;
@@ -1140,7 +1215,9 @@ fn task_tag(task: &Task) -> TaskTag {
             open_studio: job.spec.open_studio,
             popover: job.spec.popover,
         },
-        Task::CopyOrDeliver { id, .. } => TaskTag::CopyOrDeliver { clip_id: id.clone() },
+        Task::CopyOrDeliver { id, .. } => TaskTag::CopyOrDeliver {
+            clip_id: id.clone(),
+        },
         Task::Export {
             selection,
             destination,
@@ -1260,11 +1337,7 @@ fn unique_path(folder: &Path, stem: &str, ext: &str) -> PathBuf {
             return candidate;
         }
     }
-    folder.join(format!(
-        "{stem}-{}.{}",
-        uuid::Uuid::new_v4().simple(),
-        ext
-    ))
+    folder.join(format!("{stem}-{}.{}", uuid::Uuid::new_v4().simple(), ext))
 }
 
 #[cfg(test)]
@@ -1282,7 +1355,10 @@ mod tests {
         fs::create_dir_all(&settings.folder).unwrap();
         let library = Library::load(dir).unwrap();
         let (tx, rx) = mpsc::channel();
-        let queue = Queue { sender: tx, hwnd: 0 };
+        let queue = Queue {
+            sender: tx,
+            hwnd: 0,
+        };
         let runner = Runner {
             library,
             settings: settings.clone(),
@@ -1317,16 +1393,39 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let (mut r, _rx, _s) = runner(tmp.path());
         let clip = add_tone(&mut r, 1.0, 440.0);
-        r.execute(&mut Task::Meta(MetaOp::Favorite(clip.id.clone(), true))).unwrap();
-        r.execute(&mut Task::Meta(MetaOp::Rename(clip.id.clone(), "需求评审".into()))).unwrap();
-        r.execute(&mut Task::Meta(MetaOp::Tags(clip.id.clone(), vec!["工作".into(), "评审".into()]))).unwrap();
-        r.execute(&mut Task::Meta(MetaOp::Note(clip.id.clone(), "重点跟进".into()))).unwrap();
-        r.execute(&mut Task::Meta(MetaOp::Markers(clip.id.clone(), vec![Marker {
-            id: "a1".into(),
-            position: 0.5,
-            label: "重点".into(),
-        }]))).unwrap();
-        assert!(r.execute(&mut Task::Meta(MetaOp::Tags(clip.id.clone(), vec!["坏,标签".into()]))).is_err());
+        r.execute(&mut Task::Meta(MetaOp::Favorite(clip.id.clone(), true)))
+            .unwrap();
+        r.execute(&mut Task::Meta(MetaOp::Rename(
+            clip.id.clone(),
+            "需求评审".into(),
+        )))
+        .unwrap();
+        r.execute(&mut Task::Meta(MetaOp::Tags(
+            clip.id.clone(),
+            vec!["工作".into(), "评审".into()],
+        )))
+        .unwrap();
+        r.execute(&mut Task::Meta(MetaOp::Note(
+            clip.id.clone(),
+            "重点跟进".into(),
+        )))
+        .unwrap();
+        r.execute(&mut Task::Meta(MetaOp::Markers(
+            clip.id.clone(),
+            vec![Marker {
+                id: "a1".into(),
+                position: 0.5,
+                label: "重点".into(),
+            }],
+        )))
+        .unwrap();
+        assert!(
+            r.execute(&mut Task::Meta(MetaOp::Tags(
+                clip.id.clone(),
+                vec!["坏,标签".into()]
+            )))
+            .is_err()
+        );
 
         let stored = r.find(&clip.id).unwrap();
         assert!(stored.favorite);
@@ -1334,13 +1433,17 @@ mod tests {
         assert_eq!(stored.tags, vec!["工作", "评审"]);
         assert_eq!(stored.markers.len(), 1);
 
-        r.execute(&mut Task::Meta(MetaOp::Trash(clip.id.clone()))).unwrap();
+        r.execute(&mut Task::Meta(MetaOp::Trash(clip.id.clone())))
+            .unwrap();
         assert!(r.find(&clip.id).unwrap().deleted_at.is_some());
-        r.execute(&mut Task::Meta(MetaOp::Restore(vec![clip.id.clone()]))).unwrap();
+        r.execute(&mut Task::Meta(MetaOp::Restore(vec![clip.id.clone()])))
+            .unwrap();
         assert!(r.find(&clip.id).unwrap().deleted_at.is_none());
 
-        r.execute(&mut Task::Meta(MetaOp::Trash(clip.id.clone()))).unwrap();
-        r.execute(&mut Task::Meta(MetaOp::Purge(vec![clip.id.clone()]))).unwrap();
+        r.execute(&mut Task::Meta(MetaOp::Trash(clip.id.clone())))
+            .unwrap();
+        r.execute(&mut Task::Meta(MetaOp::Purge(vec![clip.id.clone()])))
+            .unwrap();
         assert!(r.library.items().iter().all(|c| c.id != clip.id));
     }
 
@@ -1355,26 +1458,41 @@ mod tests {
         r.library.prepare(b.clone()).unwrap();
         r.library.complete(&b).unwrap();
 
-        let split = r.execute(&mut Task::SplitByMarkers {
-            id: a.id.clone(),
-            ranges: vec![0.0..0.5, 0.5..1.0],
-            format: AudioFormat::Wav,
-        }).unwrap();
-        let TaskResult::Split { ids } = split else { panic!("应为 Split 结果") };
+        let split = r
+            .execute(&mut Task::SplitByMarkers {
+                id: a.id.clone(),
+                ranges: vec![0.0..0.5, 0.5..1.0],
+                format: AudioFormat::Wav,
+            })
+            .unwrap();
+        let TaskResult::Split { ids } = split else {
+            panic!("应为 Split 结果")
+        };
         assert_eq!(ids.len(), 2);
         for id in &ids {
             let f = r.library.preview_path(&r.find(id).unwrap()).unwrap();
             let dur = audio::duration(&f, false).unwrap();
-            assert!(dur.as_secs_f32() > 0.9 && dur.as_secs_f32() < 1.1, "片段时长异常: {dur:?}");
+            assert!(
+                dur.as_secs_f32() > 0.9 && dur.as_secs_f32() < 1.1,
+                "片段时长异常: {dur:?}"
+            );
         }
 
-        let merged = r.execute(&mut Task::BatchMerge {
-            ids: vec![a.id.clone(), b.id.clone()],
-            format: AudioFormat::Wav,
-        }).unwrap();
-        let TaskResult::Merged { id: mid, path: mpath } = merged else { panic!("应为 Merged") };
+        let merged = r
+            .execute(&mut Task::BatchMerge {
+                ids: vec![a.id.clone(), b.id.clone()],
+                format: AudioFormat::Wav,
+            })
+            .unwrap();
+        let TaskResult::Merged { id: mid } = merged else {
+            panic!("应为 Merged")
+        };
+        let mpath = r.library.preview_path(&r.find(&mid).unwrap()).unwrap();
         let mdur = audio::duration(&mpath, false).unwrap();
-        assert!(mdur.as_secs_f32() > 3.8 && mdur.as_secs_f32() < 4.2, "合并时长异常: {mdur:?}");
+        assert!(
+            mdur.as_secs_f32() > 3.8 && mdur.as_secs_f32() < 4.2,
+            "合并时长异常: {mdur:?}"
+        );
         assert!(mpath.try_exists().unwrap());
         assert!(r.library.items().iter().any(|c| c.id == mid));
 
@@ -1382,16 +1500,23 @@ mod tests {
         audio::render::write_pcm_wav(&vec![100i16; 48_000], &external).unwrap();
         let txt = tmp.path().join("说明.txt");
         fs::write(&txt, b"not audio").unwrap();
-        let imported = r.execute(&mut Task::ImportAudio {
-            files: vec![external.clone(), txt.clone()],
-            format: AudioFormat::Wav,
-        }).unwrap();
-        let TaskResult::Imported { ids } = imported else { panic!("应为 Imported") };
+        let imported = r
+            .execute(&mut Task::ImportAudio {
+                files: vec![external.clone(), txt.clone()],
+                format: AudioFormat::Wav,
+            })
+            .unwrap();
+        let TaskResult::Imported { ids } = imported else {
+            panic!("应为 Imported")
+        };
         assert_eq!(ids.len(), 1);
-        assert!(r.execute(&mut Task::ImportAudio {
-            files: vec![txt],
-            format: AudioFormat::Wav,
-        }).is_err());
+        assert!(
+            r.execute(&mut Task::ImportAudio {
+                files: vec![txt],
+                format: AudioFormat::Wav,
+            })
+            .is_err()
+        );
 
         let out = tmp.path().join("导出副本.wav");
         r.execute(&mut Task::Export {
@@ -1408,23 +1533,27 @@ mod tests {
             guard_token: 0,
             interrupted: Arc::new(AtomicBool::new(false)),
             expected_clipboard: 0,
-        }).unwrap();
+        })
+        .unwrap();
         assert!(out.try_exists().unwrap());
-        assert!(r.execute(&mut Task::Export {
-            selection: Selection {
-                id: a.id.clone(),
-                format: AudioFormat::Wav,
-                audio: (0.0..1.0).into(),
-            },
-            destination: Some(out.clone()),
-            preset: None,
-            deliver: false,
-            mode: CodexMode::Local,
-            session: None,
-            guard_token: 0,
-            interrupted: Arc::new(AtomicBool::new(false)),
-            expected_clipboard: 0,
-        }).is_err(), "目标文件已存在时绝不能覆盖");
+        assert!(
+            r.execute(&mut Task::Export {
+                selection: Selection {
+                    id: a.id.clone(),
+                    format: AudioFormat::Wav,
+                    audio: (0.0..1.0).into(),
+                },
+                destination: Some(out.clone()),
+                preset: None,
+                deliver: false,
+                mode: CodexMode::Local,
+                session: None,
+                guard_token: 0,
+                interrupted: Arc::new(AtomicBool::new(false)),
+                expected_clipboard: 0,
+            })
+            .is_err(),
+            "目标文件已存在时绝不能覆盖"
+        );
     }
 }
-

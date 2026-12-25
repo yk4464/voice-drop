@@ -1,7 +1,7 @@
 use super::Phase;
-use super::pill::{HEIGHT, Pill, WIDTH, ease};
 #[cfg(test)]
 use super::pill::{Button, METER_WIDTH};
+use super::pill::{HEIGHT, Pill, WIDTH, ease};
 use super::view::{
     Control, Layout, LayoutKind, LevelHealth, Rect, Tone, View, constant_alpha, level_health,
     pop_button_label,
@@ -232,30 +232,28 @@ impl Canvas {
                 None,
             )?;
             let writer: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
-            let format = |face: windows::core::PCWSTR,
-                          weight,
-                          size: f32|
-             -> Result<IDWriteTextFormat> {
-                let font = writer.CreateTextFormat(
-                    face,
-                    None,
-                    weight,
-                    DWRITE_FONT_STYLE_NORMAL,
-                    DWRITE_FONT_STRETCH_NORMAL,
-                    size,
-                    w!("zh-CN"),
-                )?;
-                font.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
-                font.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
-                font.SetTrimming(
-                    &DWRITE_TRIMMING {
-                        granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
-                        ..Default::default()
-                    },
-                    &writer.CreateEllipsisTrimmingSign(&font)?,
-                )?;
-                Ok(font)
-            };
+            let format =
+                |face: windows::core::PCWSTR, weight, size: f32| -> Result<IDWriteTextFormat> {
+                    let font = writer.CreateTextFormat(
+                        face,
+                        None,
+                        weight,
+                        DWRITE_FONT_STYLE_NORMAL,
+                        DWRITE_FONT_STRETCH_NORMAL,
+                        size,
+                        w!("zh-CN"),
+                    )?;
+                    font.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+                    font.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+                    font.SetTrimming(
+                        &DWRITE_TRIMMING {
+                            granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                            ..Default::default()
+                        },
+                        &writer.CreateEllipsisTrimmingSign(&font)?,
+                    )?;
+                    Ok(font)
+                };
             let clock = format(w!("Segoe UI"), DWRITE_FONT_WEIGHT_SEMI_BOLD, 13.0)?;
             let message = format(w!("Microsoft YaHei UI"), DWRITE_FONT_WEIGHT_NORMAL, 13.0)?;
             let sub_font = format(w!("Microsoft YaHei UI"), DWRITE_FONT_WEIGHT_NORMAL, 11.0)?;
@@ -756,7 +754,9 @@ impl Canvas {
                 }
             }
             LayoutKind::Dot => self.paint_dot(view, pill, layout, now, &palette),
-            LayoutKind::Pill(style) => self.paint_pill_view(view, pill, layout, style, now, message, &palette),
+            LayoutKind::Pill(style) => {
+                self.paint_pill_view(view, pill, layout, style, now, message, &palette)
+            }
         }
         unsafe {
             self.target.EndDraw(None, None)?;
@@ -773,12 +773,8 @@ impl Canvas {
 
     fn stroke_rr(&self, rect: Rect, radius: f32, argb: u32, width: f32) {
         unsafe {
-            self.target.DrawRoundedRectangle(
-                &rounded(rect, radius),
-                self.paint(argb),
-                width,
-                None,
-            );
+            self.target
+                .DrawRoundedRectangle(&rounded(rect, radius), self.paint(argb), width, None);
         }
     }
 
@@ -840,7 +836,8 @@ impl Canvas {
             }
             sink.EndFigure(D2D1_FIGURE_END_OPEN);
             if sink.Close().is_ok() {
-                self.target.DrawGeometry(&geom, self.paint(argb), width, &self.stroke);
+                self.target
+                    .DrawGeometry(&geom, self.paint(argb), width, &self.stroke);
             }
         }
     }
@@ -856,10 +853,7 @@ impl Canvas {
             let Ok(sink) = geom.Open() else {
                 return;
             };
-            sink.BeginFigure(
-                Vector2::new(pts[0].0, pts[0].1),
-                D2D1_FIGURE_BEGIN_FILLED,
-            );
+            sink.BeginFigure(Vector2::new(pts[0].0, pts[0].1), D2D1_FIGURE_BEGIN_FILLED);
             let rest: Vec<Vector2> = pts[1..].iter().map(|&(x, y)| Vector2::new(x, y)).collect();
             sink.AddLines(&rest);
             sink.EndFigure(D2D1_FIGURE_END_CLOSED);
@@ -896,7 +890,8 @@ impl Canvas {
                     right: box_rect.right(),
                     bottom: box_rect.bottom(),
                 };
-                self.target.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_ALIASED);
+                self.target
+                    .PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_ALIASED);
                 self.target.DrawTextLayout(
                     Vector2::new(box_rect.x, box_rect.center_y() - h / 2.0),
                     &layout,
@@ -929,19 +924,17 @@ impl Canvas {
     fn card_body(&self, rect: Rect, radius: f32, border: u32, pal: &Palette) {
         unsafe {
             let brush = if pal.dark {
-                self.gradient
-                    .SetStartPoint(Vector2::new(0.0, rect.y));
-                self.gradient
-                    .SetEndPoint(Vector2::new(0.0, rect.bottom()));
+                self.gradient.SetStartPoint(Vector2::new(0.0, rect.y));
+                self.gradient.SetEndPoint(Vector2::new(0.0, rect.bottom()));
                 &self.gradient
             } else {
-                self.light_gradient
-                    .SetStartPoint(Vector2::new(0.0, rect.y));
+                self.light_gradient.SetStartPoint(Vector2::new(0.0, rect.y));
                 self.light_gradient
                     .SetEndPoint(Vector2::new(0.0, rect.bottom()));
                 &self.light_gradient
             };
-            self.target.FillRoundedRectangle(&rounded(rect, radius), brush);
+            self.target
+                .FillRoundedRectangle(&rounded(rect, radius), brush);
         }
         self.stroke_rr(rect, radius, border, 1.0);
     }
@@ -964,7 +957,8 @@ impl Canvas {
         } else {
             view.mic_peak
         };
-        let overload = view.audio_status_set && level_health(peak_for_health) == LevelHealth::Overload;
+        let overload =
+            view.audio_status_set && level_health(peak_for_health) == LevelHealth::Overload;
         let border = if overload {
             rgba(pal.overload, 0.7)
         } else if pal.dark {
@@ -1011,20 +1005,8 @@ impl Canvas {
                     Tone::MicOff => (pal.overload, pal.amber_text),
                     Tone::Muted => (pal.accent, pal.muted),
                 };
-                self.circle(
-                    srect.x - 7.5,
-                    srect.center_y(),
-                    2.4,
-                    rgba(dot_rgb, fade),
-                );
-                self.draw_text(
-                    &sub.text,
-                    &self.sub_font,
-                    *srect,
-                    Align::Left,
-                    text_rgb,
-                    a,
-                );
+                self.circle(srect.x - 7.5, srect.center_y(), 2.4, rgba(dot_rgb, fade));
+                self.draw_text(&sub.text, &self.sub_font, *srect, Align::Left, text_rgb, a);
             }
         }
 
@@ -1087,7 +1069,11 @@ impl Canvas {
     ) {
         let (dx, dy) = layout.dot_pos;
         if pill.measuring() && pill.can_pause && view.hot == Some(Control::Toggle) {
-            self.fill_rr(layout.meter_rect, layout.meter_h / 2.0 - 2.0, rgba(pal.ink_base, 0.08));
+            self.fill_rr(
+                layout.meter_rect,
+                layout.meter_h / 2.0 - 2.0,
+                rgba(pal.ink_base, 0.08),
+            );
         }
 
         let peak_mic = view.mic_peak.max(0.0);
@@ -1104,16 +1090,22 @@ impl Canvas {
             // 悬停可暂停时给出明确的暂停/继续图标反馈，平时保持录音红点。
             if pill.paused {
                 self.fill_poly(
-                    &[
-                        (dx - 3.0, dy - 4.4),
-                        (dx + 4.6, dy),
-                        (dx - 3.0, dy + 4.4),
-                    ],
+                    &[(dx - 3.0, dy - 4.4), (dx + 4.6, dy), (dx - 3.0, dy + 4.4)],
                     rgba(pal.accent, 1.0),
                 );
             } else {
-                self.line((dx - 2.0, dy - 3.6), (dx - 2.0, dy + 3.6), rgba(pal.red, 1.0), 2.1);
-                self.line((dx + 2.0, dy - 3.6), (dx + 2.0, dy + 3.6), rgba(pal.red, 1.0), 2.1);
+                self.line(
+                    (dx - 2.0, dy - 3.6),
+                    (dx - 2.0, dy + 3.6),
+                    rgba(pal.red, 1.0),
+                    2.1,
+                );
+                self.line(
+                    (dx + 2.0, dy - 3.6),
+                    (dx + 2.0, dy + 3.6),
+                    rgba(pal.red, 1.0),
+                    2.1,
+                );
             }
         } else if pill.paused {
             self.circle(dx, dy, 3.6, rgba(pal.accent, 1.0));
@@ -1137,12 +1129,7 @@ impl Canvas {
                 } else {
                     pal.accent
                 };
-                self.line(
-                    (*lx, ly - 7.0),
-                    (*lx, ly + 7.0),
-                    rgba(pal.muted, 0.2),
-                    2.3,
-                );
+                self.line((*lx, ly - 7.0), (*lx, ly + 7.0), rgba(pal.muted, 0.2), 2.3);
                 let half = 1.1 + 5.9 * perceptual_level(p);
                 self.line((*lx, ly - half), (*lx, ly + half), rgba(rgb, 0.95), 2.3);
             }
@@ -1212,11 +1199,7 @@ impl Canvas {
     }
 
     fn paint_marker_badge(&self, view: &View, brect: Rect, flash: f32, pal: &Palette) {
-        self.fill_rr(
-            brect,
-            brect.h / 2.0,
-            rgba(pal.accent, 0.18 + 0.38 * flash),
-        );
+        self.fill_rr(brect, brect.h / 2.0, rgba(pal.accent, 0.18 + 0.38 * flash));
         if flash > 0.01 {
             let grow = (1.0 - flash) * 5.0;
             self.stroke_rr(
@@ -1267,12 +1250,27 @@ impl Canvas {
         match pill.phase {
             Phase::Success => {
                 self.circle(cx, cy, 9.5, rgba(pal.green, 0.2));
-                self.line((cx - 4.0, cy), (cx - 1.2, cy + 2.8), rgba(pal.green, 1.0), 1.8);
-                self.line((cx - 1.2, cy + 2.8), (cx + 4.5, cy - 3.0), rgba(pal.green, 1.0), 1.8);
+                self.line(
+                    (cx - 4.0, cy),
+                    (cx - 1.2, cy + 2.8),
+                    rgba(pal.green, 1.0),
+                    1.8,
+                );
+                self.line(
+                    (cx - 1.2, cy + 2.8),
+                    (cx + 4.5, cy - 3.0),
+                    rgba(pal.green, 1.0),
+                    1.8,
+                );
             }
             Phase::Warning => {
                 self.circle(cx, cy, 9.5, rgba(pal.amber, 0.2));
-                self.line((cx, cy - 4.2), (cx, cy + 0.8), rgba(pal.amber_text, 1.0), 1.9);
+                self.line(
+                    (cx, cy - 4.2),
+                    (cx, cy + 0.8),
+                    rgba(pal.amber_text, 1.0),
+                    1.9,
+                );
                 self.circle(cx, cy + 3.8, 1.05, rgba(pal.amber_text, 1.0));
             }
             Phase::Error => {
@@ -1282,8 +1280,18 @@ impl Canvas {
             }
             Phase::Cancel => {
                 self.circle(cx, cy, 9.5, rgba(pal.muted, 0.16));
-                self.line((cx - 3.2, cy - 3.2), (cx + 3.2, cy + 3.2), rgba(pal.muted, 1.0), 1.6);
-                self.line((cx - 3.2, cy + 3.2), (cx + 3.2, cy - 3.2), rgba(pal.muted, 1.0), 1.6);
+                self.line(
+                    (cx - 3.2, cy - 3.2),
+                    (cx + 3.2, cy + 3.2),
+                    rgba(pal.muted, 1.0),
+                    1.6,
+                );
+                self.line(
+                    (cx - 3.2, cy + 3.2),
+                    (cx + 3.2, cy - 3.2),
+                    rgba(pal.muted, 1.0),
+                    1.6,
+                );
             }
             _ => {
                 self.arc(
@@ -1300,7 +1308,12 @@ impl Canvas {
         self.draw_text(
             message,
             &self.message,
-            Rect::new(layout.capsule.x + 36.0, cy - 11.0, layout.capsule.w - 50.0, 22.0),
+            Rect::new(
+                layout.capsule.x + 36.0,
+                cy - 11.0,
+                layout.capsule.w - 50.0,
+                22.0,
+            ),
             Align::Left,
             pal.ink,
             1.0,
@@ -1333,7 +1346,12 @@ impl Canvas {
 
         for i in 0..3 {
             let r = 26.5 + i as f32 * 2.4;
-            self.circle(cx, cy, r, rgba(0x000000, if pal.dark { 0.08 } else { 0.05 }));
+            self.circle(
+                cx,
+                cy,
+                r,
+                rgba(0x000000, if pal.dark { 0.08 } else { 0.05 }),
+            );
         }
         self.circle(
             cx,
@@ -1378,7 +1396,15 @@ impl Canvas {
             };
             self.circle(cx, cy, 9.8, rgba(rgb, 1.0));
             if matches!(pill.phase, Phase::Processing | Phase::Starting) {
-                self.arc(cx, cy, 15.5, (now * 300.0) as f32 % 360.0, 120.0, rgba(pal.accent, 0.9), 2.0);
+                self.arc(
+                    cx,
+                    cy,
+                    15.5,
+                    (now * 300.0) as f32 % 360.0,
+                    120.0,
+                    rgba(pal.accent, 0.9),
+                    2.0,
+                );
             }
         }
     }
@@ -1570,10 +1596,7 @@ impl Canvas {
             }
             Control::Marker => {
                 self.line(p(-3.6, -5.0), p(-3.6, 5.0), ink, w);
-                self.fill_poly(
-                    &[p(-2.4, -4.6), p(4.8, -2.6), p(-2.4, -0.6)],
-                    rgba(rgb, a),
-                );
+                self.fill_poly(&[p(-2.4, -4.6), p(4.8, -2.6), p(-2.4, -0.6)], rgba(rgb, a));
             }
             Control::Restart => {
                 // 逆时针圆弧箭头（重录）
@@ -1648,7 +1671,10 @@ impl Canvas {
                     let r = if i % 2 == 0 { 5.6 } else { 2.4 };
                     let deg = -90.0 + i as f64 * 36.0;
                     let rad = deg.to_radians();
-                    pts.push((cx + (r * rad.cos()) as f32 * s, cy + (r * rad.sin()) as f32 * s));
+                    pts.push((
+                        cx + (r * rad.cos()) as f32 * s,
+                        cy + (r * rad.sin()) as f32 * s,
+                    ));
                 }
                 self.fill_poly(&pts, ink);
             }

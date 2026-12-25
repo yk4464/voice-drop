@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -46,7 +46,6 @@ impl Drop for Playing {
 pub struct History {
     scan: Arc<AtomicU64>,
     inspect: Option<Sender<Vec<usize>>>,
-    edits: HashMap<String, (String, bool)>,
     wave: Arc<AtomicU64>,
     readers: Vec<JoinHandle<()>>,
     serial: u64,
@@ -56,7 +55,6 @@ pub struct History {
 
 impl History {
     pub fn refresh(&mut self, library: &Library, queue: &Queue) -> Result<()> {
-        self.edits.clear();
         let scan = self.scan.clone();
         let generation = scan.fetch_add(1, Ordering::Relaxed) + 1;
         let library = library.clone();
@@ -107,11 +105,6 @@ impl History {
         }
     }
 
-    pub fn edited(&mut self, clip: &Clip) {
-        self.edits
-            .insert(clip.id.clone(), (clip.title.clone(), clip.favorite));
-    }
-
     pub fn waveform(&mut self, id: Option<String>, library: &Library, queue: &Queue) -> Result<()> {
         let token = self.wave.clone();
         let generation = token.fetch_add(1, Ordering::Relaxed) + 1;
@@ -140,14 +133,7 @@ impl History {
     pub fn update(&mut self, event: Update, window: &mut SettingsWindow) -> Result<()> {
         let generation = self.scan.load(Ordering::Relaxed);
         match event {
-            Update::Rows(serial, mut rows, unavailable) if serial == generation => {
-                // 扫描用的索引快照可能比用户刚保存的标题和收藏更旧。
-                for row in &mut rows {
-                    if let Some((title, favorite)) = self.edits.remove(&row.id) {
-                        row.title = title;
-                        row.favorite = favorite;
-                    }
-                }
+            Update::Rows(serial, rows, unavailable) if serial == generation => {
                 window.set_history(rows, unavailable);
             }
             Update::Length(serial, index, result) if serial == generation => {
@@ -182,7 +168,6 @@ impl History {
     }
 
     pub fn leave(&mut self, window: &mut SettingsWindow) {
-        self.edits.clear();
         self.scan.fetch_add(1, Ordering::Relaxed);
         self.wave.fetch_add(1, Ordering::Relaxed);
         self.inspect = None;
@@ -197,6 +182,7 @@ impl History {
         self.worker.take().into_iter().collect()
     }
 
+    #[cfg(test)]
     pub fn before_job(&mut self, window: &mut SettingsWindow) -> Vec<JoinHandle<()>> {
         self.leave(window);
         let mut workers = std::mem::take(&mut self.readers);
@@ -204,6 +190,7 @@ impl History {
         workers
     }
 
+    #[cfg(test)]
     pub fn play(
         &mut self,
         id: String,
@@ -214,6 +201,7 @@ impl History {
         self.play_range(id, (0.0..1.0).into(), library, window, queue)
     }
 
+    #[cfg(test)]
     pub fn play_range(
         &mut self,
         id: String,
@@ -225,6 +213,7 @@ impl History {
         self.play_studio(id, range, false, 1.0, library, window, queue)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn play_studio(
         &mut self,
         id: String,
@@ -235,7 +224,11 @@ impl History {
         window: &mut SettingsWindow,
         queue: &Queue,
     ) -> Result<()> {
-        let speed = if speed.is_finite() { speed.clamp(0.5, 2.0) } else { 1.0 };
+        let speed = if speed.is_finite() {
+            speed.clamp(0.5, 2.0)
+        } else {
+            1.0
+        };
         if let Some(active) = &self.playing
             && active.id == id
             && active.range == range
@@ -514,7 +507,8 @@ mod tests {
         let range: audio::Excerpt = (0.25..0.75).into();
 
         // 与后台导出任务一致：先把选区落成录音库中的片段再复制；零序号必定拒绝写剪贴板。
-        let fragment_clip = library.create_fragment(&clip, &settings, format, range.clone(), || false)?;
+        let fragment_clip =
+            library.create_fragment(&clip, &settings, format, range.clone(), || false)?;
         let outcome = strategy::copy_only(
             &fragment_clip.file(),
             &AtomicBool::new(false),

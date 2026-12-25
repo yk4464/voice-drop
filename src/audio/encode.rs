@@ -81,7 +81,13 @@ pub(super) fn encode_opts(
             temp.into_temp_path()
         }
         AudioFormat::Ogg => {
-            opus::encode(&mut input, temp.as_file_mut(), &wave, bitrate_kbps, cancelled)?;
+            opus::encode(
+                &mut input,
+                temp.as_file_mut(),
+                &wave,
+                bitrate_kbps,
+                cancelled,
+            )?;
             temp.into_temp_path()
         }
         AudioFormat::Mp3 | AudioFormat::M4a => {

@@ -21,8 +21,16 @@ try {
     }
 
     $target = 'x86_64-pc-windows-msvc'
-    $metadata = & cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
-    if ($LASTEXITCODE -ne 0) { throw '无法读取 Cargo 项目。' }
+    $previousConsoleEncoding = [Console]::OutputEncoding
+    try {
+        # cargo 输出 UTF-8 JSON，中文系统默认控制台为 GBK 时 ConvertFrom-Json 会解码失败。
+        [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+        $metadata = & cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 0) { throw '无法读取 Cargo 项目。' }
+    }
+    finally {
+        [Console]::OutputEncoding = $previousConsoleEncoding
+    }
     $version = ($metadata.packages | Where-Object { $_.name -eq 'voice-drop' }).version
     if (-not $version) { throw '无法确定 VoiceDrop 的版本。' }
     & cargo build --locked --release --bin VoiceDrop --target $target

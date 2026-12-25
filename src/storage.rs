@@ -24,8 +24,8 @@ use windows_sys::Win32::{
 use crate::{
     audio,
     config::{
-        AppProfile, AudioSettings, ExportPreset, HotkeySettings, LibrarySettings, Marker,
-        OverlaySettings, SoundSettings, ThemeMode, AccentColor, clean_tags,
+        AccentColor, AppProfile, AudioSettings, ExportPreset, HotkeySettings, LibrarySettings,
+        Marker, OverlaySettings, SoundSettings, ThemeMode, clean_tags,
     },
     input::Shortcut,
     model::{AudioFormat, CodexMode, TalkMode},
@@ -177,10 +177,9 @@ impl Settings {
             )
             .ok()
             .is_some_and(|v| v.get("Onboarded").is_some());
-            let mut parsed: Self = serde_json::from_slice(
-                raw.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&raw),
-            )
-            .with_context(|| format!("文件内容无效 {}", path.display()))?;
+            let mut parsed: Self =
+                serde_json::from_slice(raw.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&raw))
+                    .with_context(|| format!("文件内容无效 {}", path.display()))?;
             // 旧版升级用户已熟悉流程，不弹首次引导；全新安装才进入引导。
             if !has_onboarded {
                 parsed.onboarded = true;
@@ -935,11 +934,7 @@ impl Library {
         self.update(id, |item| item.markers = markers)
     }
 
-    pub fn set_edit_doc(
-        &mut self,
-        id: &str,
-        doc: Option<audio::render::EditDoc>,
-    ) -> Result<()> {
+    pub fn set_edit_doc(&mut self, id: &str, doc: Option<audio::render::EditDoc>) -> Result<()> {
         self.update(id, |item| item.edit_doc = doc)
     }
 
@@ -1140,11 +1135,7 @@ impl Library {
         Ok((copied.len(), leftover))
     }
 
-    fn update_many(
-        &mut self,
-        ids: &[String],
-        change: impl Fn(&mut Clip),
-    ) -> Result<usize> {
+    fn update_many(&mut self, ids: &[String], change: impl Fn(&mut Clip)) -> Result<usize> {
         let backup = self.items.clone();
         let mut count = 0;
         for item in &mut self.items {

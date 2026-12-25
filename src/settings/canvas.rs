@@ -308,10 +308,8 @@ impl Canvas {
     pub fn backdrop(&self, r: Rect) {
         let backdrop = self.backdrop.borrow();
         unsafe {
-            backdrop
-                .SetStartPoint(windows_numerics::Vector2::new(r.x, r.y));
-            backdrop
-                .SetEndPoint(windows_numerics::Vector2::new(r.x + r.w, r.y + r.h));
+            backdrop.SetStartPoint(windows_numerics::Vector2::new(r.x, r.y));
+            backdrop.SetEndPoint(windows_numerics::Vector2::new(r.x + r.w, r.y + r.h));
             self.target.FillRoundedRectangle(
                 &D2D1_ROUNDED_RECT {
                     rect: r.native(),

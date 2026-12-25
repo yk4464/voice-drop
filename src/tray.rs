@@ -369,11 +369,11 @@ impl Tray {
         }
     }
 
-    pub fn menu(&mut self, items: &[(Command, bool)]) -> Result<()> {
-        self.menu_with_labels(items, &[])
-    }
-
-    pub fn menu_with_labels(&mut self, items: &[(Command, bool)], labels: &[(Command, String)]) -> Result<()> {
+    pub fn menu_with_labels(
+        &mut self,
+        items: &[(Command, bool)],
+        labels: &[(Command, String)],
+    ) -> Result<()> {
         MENU_LABELS.with_borrow_mut(|list| {
             list.clear();
             for (cmd, text) in labels {
@@ -401,7 +401,10 @@ impl Tray {
             };
             ensure!(SetMenuInfo(self.menu, &info) != 0, "无法设置托盘菜单。");
             for &(command, enabled) in items {
-                if matches!(command, Command::Copy | Command::Retry | Command::RetryFailed | Command::Exit) {
+                if matches!(
+                    command,
+                    Command::Copy | Command::Retry | Command::RetryFailed | Command::Exit
+                ) {
                     AppendMenuW(self.menu, MF_SEPARATOR, 0, null());
                 }
                 let text = labels

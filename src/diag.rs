@@ -4,9 +4,7 @@
 use std::path::Path;
 use std::time::Instant;
 
-use windows_sys::Win32::System::Registry::{
-    HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW,
-};
+use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
 
 use crate::model::{AudioFormat, CodexMode};
 use crate::storage::Settings;
@@ -45,7 +43,11 @@ impl DiagReport {
                 DiagStatus::Error => err += 1,
             }
         }
-        format!("共 {} 项：正常 {ok} · 提醒 {warn} · 异常 {err}（耗时 {} ms）", self.items.len(), self.elapsed_ms)
+        format!(
+            "共 {} 项：正常 {ok} · 提醒 {warn} · 异常 {err}（耗时 {} ms）",
+            self.items.len(),
+            self.elapsed_ms
+        )
     }
 
     pub fn healthy(&self) -> bool {
@@ -79,7 +81,10 @@ pub fn check_microphone(settings: &Settings) -> DiagItem {
                     id: "microphone",
                     name: "麦克风权限与设备".into(),
                     status: DiagStatus::Warn,
-                    detail: format!("当前选择的麦克风（共 {} 个可用输入设备）未连接，录音时将使用自动回退设备。", list.len()),
+                    detail: format!(
+                        "当前选择的麦克风（共 {} 个可用输入设备）未连接，录音时将使用自动回退设备。",
+                        list.len()
+                    ),
                     fix: "在录音台重新选择已连接麦克风，或保持自动切换。".into(),
                 };
             }
@@ -145,7 +150,10 @@ pub fn check_hotkeys(settings: &Settings) -> DiagItem {
         id: "hotkeys",
         name: "全局快捷键冲突".into(),
         status: DiagStatus::Ok,
-        detail: format!("{} 组快捷键均无系统独占冲突（仅检测冲突，不吞按键）。", entries.len()),
+        detail: format!(
+            "{} 组快捷键均无系统独占冲突（仅检测冲突，不吞按键）。",
+            entries.len()
+        ),
         fix: "无需处理。".into(),
     }
 }
@@ -180,7 +188,11 @@ pub fn check_encoders() -> DiagItem {
         };
     }
     let mut ok_formats = Vec::new();
-    for (format, kbps) in [(AudioFormat::Ogg, 18u32), (AudioFormat::M4a, 96), (AudioFormat::Mp3, 128)] {
+    for (format, kbps) in [
+        (AudioFormat::Ogg, 18u32),
+        (AudioFormat::M4a, 96),
+        (AudioFormat::Mp3, 128),
+    ] {
         let dest = dir.path().join(format!("test.{}", format.extension()));
         match crate::audio::encode_with_bitrate(&wav, &dest, format, kbps) {
             Ok(()) => ok_formats.push(format.name()),
@@ -199,7 +211,10 @@ pub fn check_encoders() -> DiagItem {
         id: "encoders",
         name: "本地音频编码组件".into(),
         status: DiagStatus::Ok,
-        detail: format!("{} 本地编码端到端测试全部通过，无需 FFmpeg。", ok_formats.join("、")),
+        detail: format!(
+            "{} 本地编码端到端测试全部通过，无需 FFmpeg。",
+            ok_formats.join("、")
+        ),
         fix: "无需处理。".into(),
     }
 }
@@ -256,7 +271,10 @@ pub fn check_disk(folder: &Path) -> DiagItem {
             id: "disk",
             name: "磁盘剩余空间".into(),
             status: DiagStatus::Ok,
-            detail: format!("录音目录可用空间约 {:.1} GB。", bytes as f64 / (1024.0 * 1024.0 * 1024.0)),
+            detail: format!(
+                "录音目录可用空间约 {:.1} GB。",
+                bytes as f64 / (1024.0 * 1024.0 * 1024.0)
+            ),
             fix: "无需处理。".into(),
         },
         None => DiagItem {
@@ -298,7 +316,8 @@ pub fn check_delivery() -> DiagItem {
             plan.strategy.name(),
             plan.mode.label()
         ),
-        fix: "如需调整，可在「投递与规则」中为该应用配置专属投递规则。".into(),
+        fix: "如需调整，可在「发送与存储 → 按应用自定义投递规则」中为该应用配置专属投递规则。"
+            .into(),
     }
 }
 
@@ -320,20 +339,32 @@ pub fn run_all(settings: &Settings) -> DiagReport {
 /// 投递策略模拟测试（纯本地，不触碰剪贴板）：针对指定目标窗口给出实际会执行的投递路径与回退预案。
 pub fn simulate_delivery_for(settings: &Settings, hwnd: isize) -> String {
     let info = crate::delivery::profiles::TargetInfo::from_hwnd(hwnd);
+    simulate_delivery_for_target(settings, &info)
+}
+
+/// 针对给定目标信息（进程名/窗口标题等）预演投递策略，不要求目标窗口当前已打开。
+pub fn simulate_delivery_for_target(
+    settings: &Settings,
+    info: &crate::delivery::profiles::TargetInfo,
+) -> String {
     let plan = crate::delivery::profiles::resolve_delivery(
-        &info,
+        info,
         &settings.profiles,
         settings.format,
         settings.codex_mode(),
     );
-    let hotkey_off = crate::delivery::profiles::is_hotkey_disabled(&info, &settings.profiles);
+    let hotkey_off = crate::delivery::profiles::is_hotkey_disabled(info, &settings.profiles);
     format!(
         "目标：{}（{}）\n格式：{}\n投递动作：{}（{}）\n投递策略：{}\n热键状态：{}\n安全回退：无法可靠定位输入框或焦点变化时，自动复制文件到剪贴板并保留录音。",
         plan.target_name,
         info.exe,
         plan.format.name(),
         plan.mode.label(),
-        if plan.mode == CodexMode::Send { "确认草稿后自动发送" } else { "不自动发送" },
+        if plan.mode == CodexMode::Send {
+            "确认草稿后自动发送"
+        } else {
+            "不自动发送"
+        },
         plan.strategy.name(),
         if hotkey_off {
             "已按规则在该应用中禁用录音热键"
@@ -341,4 +372,64 @@ pub fn simulate_delivery_for(settings: &Settings, hwnd: isize) -> String {
             "允许使用"
         }
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{AppProfile, DeliveryStrategy, MatchKind};
+    use crate::delivery::profiles::TargetInfo;
+
+    #[test]
+    fn simulate_for_target_matches_exe_and_title_rules_offline() {
+        let settings = Settings {
+            profiles: vec![
+                AppProfile {
+                    id: "custom-demo".into(),
+                    name: "演示应用".into(),
+                    pattern: "demo.exe".into(),
+                    match_kind: MatchKind::Exe,
+                    mode: Some(CodexMode::Send),
+                    strategy: DeliveryStrategy::DragDrop,
+                    hotkey_disabled: true,
+                    ..AppProfile::default()
+                },
+                AppProfile {
+                    id: "custom-title".into(),
+                    name: "标题规则".into(),
+                    pattern: "会议记录".into(),
+                    match_kind: MatchKind::TitleContains,
+                    strategy: DeliveryStrategy::CopyOnly,
+                    ..AppProfile::default()
+                },
+            ],
+            ..Settings::default()
+        };
+        settings.validate().unwrap();
+
+        let exe_target = TargetInfo {
+            exe: "demo.exe".into(),
+            title: "随便".into(),
+            family: String::new(),
+            is_codex: false,
+            hwnd: 0,
+        };
+        let text = simulate_delivery_for_target(&settings, &exe_target);
+        assert!(text.contains("演示应用"));
+        assert!(text.contains("自动发送"));
+        assert!(text.contains("模拟文件拖拽"));
+        assert!(text.contains("已按规则在该应用中禁用录音热键"));
+
+        let title_target = TargetInfo {
+            exe: "other.exe".into(),
+            title: "2026 会议记录 - 笔记".into(),
+            family: String::new(),
+            is_codex: false,
+            hwnd: 0,
+        };
+        let text2 = simulate_delivery_for_target(&settings, &title_target);
+        assert!(text2.contains("标题规则"));
+        assert!(text2.contains("复制到剪贴板"));
+        assert!(text2.contains("允许使用"));
+    }
 }

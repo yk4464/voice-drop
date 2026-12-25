@@ -102,10 +102,7 @@ impl Decoder {
     }
 
     pub(super) fn set_selection_frames(&mut self, start: u64, end: u64) -> Result<()> {
-        ensure!(
-            start < end && end <= self.frames,
-            "所选片段超出录音范围。"
-        );
+        ensure!(start < end && end <= self.frames, "所选片段超出录音范围。");
         self.selection = start..end;
         self.seek(start)?;
         Ok(())

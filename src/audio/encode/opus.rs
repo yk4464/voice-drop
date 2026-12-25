@@ -57,7 +57,13 @@ pub(super) fn encode(
 ) -> Result<()> {
     let samples = sample_count(wave)?;
     input.seek(SeekFrom::Start(wave.offset))?;
-    write_stream(input, output, [Progress::Finish(samples)], bitrate_kbps, cancelled)
+    write_stream(
+        input,
+        output,
+        [Progress::Finish(samples)],
+        bitrate_kbps,
+        cancelled,
+    )
 }
 
 fn write_stream(
