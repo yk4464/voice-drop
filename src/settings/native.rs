@@ -5,10 +5,10 @@ use windows::{
         Graphics::Gdi::HDC as WinHdc,
         System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree},
         UI::Shell::{
-            Common::COMDLG_FILTERSPEC, FOS_DONTADDTORECENT, FOS_FORCEFILESYSTEM,
-            FOS_OVERWRITEPROMPT, FOS_PICKFOLDERS, FOS_STRICTFILETYPES, FileOpenDialog,
-            FileSaveDialog, IFileDialog, IFileOpenDialog, IFileSaveDialog, IShellItem,
-            SHCreateItemFromParsingName, SIGDN_FILESYSPATH,
+            Common::COMDLG_FILTERSPEC, FOS_ALLOWMULTISELECT, FOS_DONTADDTORECENT, FOS_FILEMUSTEXIST,
+            FOS_FORCEFILESYSTEM, FOS_OVERWRITEPROMPT, FOS_PICKFOLDERS, FOS_STRICTFILETYPES,
+            FileOpenDialog, FileSaveDialog, IFileDialog, IFileOpenDialog, IFileSaveDialog,
+            IShellItem, SHCreateItemFromParsingName, SIGDN_FILESYSPATH,
         },
     },
     core::{HRESULT, HSTRING, PCWSTR},
@@ -20,13 +20,14 @@ use windows_sys::{
         UI::{
             Controls::{EM_SETSEL, WM_MOUSELEAVE},
             HiDpi::*,
-            Shell::{DefSubclassProc, SetWindowSubclass},
+            Shell::{DefSubclassProc, DragAcceptFiles, DragFinish, DragQueryFileW, HDROP, SetWindowSubclass},
         },
     },
     core::w,
 };
 
 use super::*;
+use super::theme::to_colorref;
 
 const CLASS: *const u16 = w!("VoiceDrop.Settings");
 const ICON_RESOURCE: *const u16 = std::ptr::without_provenance(1);
@@ -84,7 +85,6 @@ pub(super) fn save_as(owner: HWND, source: &Path, export: bool) -> Result<Option
     unsafe {
         let dialog: IFileSaveDialog =
             CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER)?;
-        // 写入时只创建新文件，不向用户显示实际上不会执行的替换确认。
         dialog.SetOptions(
             (dialog.GetOptions()?
                 | FOS_FORCEFILESYSTEM
@@ -104,6 +104,84 @@ pub(super) fn save_as(owner: HWND, source: &Path, export: bool) -> Result<Option
         dialog.SetDefaultExtension(&HSTRING::from(ext.as_ref()))?;
         let suffix = if export { "导出" } else { "副本" };
         dialog.SetFileName(&HSTRING::from(format!("{stem}-{suffix}.{ext}")))?;
+        Ok(selected_path(owner, &dialog)?.map(PathBuf::from))
+    }
+}
+
+unsafe fn shell_item_path(item: &IShellItem) -> Result<Option<PathBuf>> {
+    unsafe {
+        let name = item.GetDisplayName(SIGDN_FILESYSPATH)?;
+        let path = name.to_string();
+        CoTaskMemFree(Some(name.0.cast()));
+        Ok(Some(PathBuf::from(path?)))
+    }
+}
+
+pub(super) fn open_files(
+    owner: HWND,
+    title: &str,
+    filter_label: &str,
+    pattern: &str,
+    multi: bool,
+) -> Result<Vec<PathBuf>> {
+    let title_w = HSTRING::from(title);
+    let label_w = wide(filter_label);
+    let pattern_w = wide(pattern);
+    unsafe {
+        let dialog: IFileOpenDialog =
+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+        let mut options = dialog.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST;
+        if multi {
+            options |= FOS_ALLOWMULTISELECT;
+        }
+        dialog.SetOptions(options)?;
+        dialog.SetTitle(&title_w)?;
+        dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
+            pszName: PCWSTR(label_w.as_ptr()),
+            pszSpec: PCWSTR(pattern_w.as_ptr()),
+        }])?;
+        if let Err(err) = dialog.Show(Some(WinHwnd(owner))) {
+            if err.code() == HRESULT::from_win32(ERROR_CANCELLED) {
+                return Ok(Vec::new());
+            }
+            return Err(err.into());
+        }
+        let mut out = Vec::new();
+        if multi {
+            let items = dialog.GetResults()?;
+            let count = items.GetCount()?;
+            for i in 0..count {
+                let item = items.GetItemAt(i)?;
+                if let Some(p) = shell_item_path(&item)? {
+                    out.push(p);
+                }
+            }
+        } else {
+            let item = dialog.GetResult()?;
+            if let Some(p) = shell_item_path(&item)? {
+                out.push(p);
+            }
+        }
+        Ok(out)
+    }
+}
+
+pub(super) fn save_json(owner: HWND) -> Result<Option<PathBuf>> {
+    let label = wide("VoiceDrop 配置文件 (*.json)");
+    let pattern = wide("*.json");
+    unsafe {
+        let dialog: IFileSaveDialog =
+            CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER)?;
+        dialog.SetOptions(
+            dialog.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_STRICTFILETYPES | FOS_OVERWRITEPROMPT,
+        )?;
+        dialog.SetTitle(windows::core::w!("导出 VoiceDrop 配置"))?;
+        dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
+            pszName: PCWSTR(label.as_ptr()),
+            pszSpec: PCWSTR(pattern.as_ptr()),
+        }])?;
+        dialog.SetDefaultExtension(&HSTRING::from("json"))?;
+        dialog.SetFileName(&HSTRING::from("VoiceDrop配置.json"))?;
         Ok(selected_path(owner, &dialog)?.map(PathBuf::from))
     }
 }
@@ -204,6 +282,7 @@ pub(super) fn create(callback: Box<dyn Fn(Action)>) -> Result<SettingsWindow> {
         if hwnd.is_null() {
             return Err(io::Error::last_os_error().into());
         }
+        DragAcceptFiles(hwnd, 1);
         let mut editors = [null_mut(); EDITORS];
         for (index, edit) in editors.iter_mut().enumerate() {
             *edit = CreateWindowExW(
@@ -225,26 +304,13 @@ pub(super) fn create(callback: Box<dyn Fn(Action)>) -> Result<SettingsWindow> {
                 DestroyWindow(hwnd);
                 return Err(err.into());
             }
-            let name = [
-                "指定应用",
-                "录音文件夹",
-                "搜索录音",
-                "录音标题",
-                "选区起点",
-                "选区终点",
-            ][index];
             SendMessageW(
                 *edit,
                 windows_sys::Win32::UI::Controls::EM_SETLIMITTEXT,
-                [4096, 32767, 200, 160, 18, 18][index],
+                4096,
                 0,
             );
-            SendMessageW(
-                *edit,
-                windows_sys::Win32::UI::Controls::EM_SETCUEBANNER,
-                0,
-                wide(name).as_ptr() as isize,
-            );
+            ShowWindow(*edit, SW_HIDE);
         }
         let ui = Box::new(Ui {
             hwnd,
@@ -262,11 +328,16 @@ pub(super) fn create(callback: Box<dyn Fn(Action)>) -> Result<SettingsWindow> {
             pressed: Cell::new(None),
             drag: Cell::new(0.),
             file_press: Cell::new((0., 0.)),
+            bound_fields: RefCell::new([None; EDITORS]),
+            suppress_change: Cell::new(false),
+            active_field: Cell::new(None),
+            slider_undo_active: Cell::new(false),
+            palette_prev_hwnd: Cell::new(null_mut()),
+            palette_prev_focus: Cell::new(None),
+            dwm_dark: Cell::new(true),
         });
-        // Ui 由 Box 固定地址，先销毁窗口再释放，WM_NCDESTROY 解除关联。
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, addr_of!(*ui) as isize);
         for (attribute, value) in [
-            (DWMWA_USE_IMMERSIVE_DARK_MODE, 1i32),
             (DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND),
         ] {
             DwmSetWindowAttribute(
@@ -277,6 +348,7 @@ pub(super) fn create(callback: Box<dyn Fn(Action)>) -> Result<SettingsWindow> {
             );
         }
         ui.dpi(GetDpiForWindow(hwnd));
+        ui.apply_theme_to_window();
         SetWindowPos(
             hwnd,
             null_mut(),
@@ -293,6 +365,26 @@ pub(super) fn create(callback: Box<dyn Fn(Action)>) -> Result<SettingsWindow> {
 impl Ui {
     pub(super) fn px(&self, v: f32) -> i32 {
         (v * self.scale.get()).round() as i32
+    }
+
+    pub(super) fn apply_theme_to_window(&self) {
+        let (dark, _, _) = {
+            let f = self.form.borrow();
+            let pal = ThemePalette::resolve(f.settings.theme, f.settings.accent);
+            (pal.dark, pal.accent, pal.input_bg)
+        };
+        if self.dwm_dark.get() != dark || self.font.get().is_null() {
+            unsafe {
+                let value = if dark { 1i32 } else { 0i32 };
+                DwmSetWindowAttribute(
+                    self.hwnd,
+                    DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+                    addr_of!(value).cast(),
+                    size_of::<i32>() as u32,
+                );
+            }
+            self.dwm_dark.set(dark);
+        }
     }
 
     pub(super) fn dpi(&self, dpi: u32) {
@@ -339,42 +431,112 @@ impl Ui {
     }
 
     pub(super) fn position_editors(&self, layout: Layout) {
-        for (i, (edit, bounds)) in self.editors.into_iter().zip(layout.editors).enumerate() {
-            unsafe {
-                if i == SEARCH
-                    && self.form.borrow().list.query.is_empty()
-                    && self.focus.get() != Some(Control::Edit(SEARCH))
-                {
-                    ShowWindow(edit, SW_HIDE);
-                    continue;
+        let palette_open = self.is_palette_open();
+        let meta_open = self.form.borrow().meta_modal.is_some();
+        let onboarding_open = self.form.borrow().onboarding.is_some();
+        let context = editor_context(&self.form.borrow());
+        let mut fields = layout.editor_fields;
+        for i in 0..6 {
+            fields[i] = fixed_field(i);
+        }
+        fields[PALETTE_EDIT] = Some(FieldId::PaletteQuery);
+
+        for i in 0..EDITORS {
+            let edit = self.editors[i];
+            let field = if palette_open {
+                (i == PALETTE_EDIT).then_some(FieldId::PaletteQuery)
+            } else if meta_open {
+                match fields[i] {
+                    Some(f @ (FieldId::RowTags | FieldId::RowNote)) => Some(f),
+                    _ => None,
                 }
-                if let Some(r) = bounds {
-                    let x = self.px(r.x + 10.);
-                    let y = self.px(r.y + 10.);
-                    let w = self.px(r.w - 20.);
-                    let h = self.px(18.);
-                    let top = (self.px(view::TOP) - y).max(0);
-                    let bottom = (self.px(layout.page.y + layout.page.h) - y).min(h);
-                    if top < bottom {
-                        let clip = CreateRectRgn(0, top, w, bottom);
-                        if SetWindowRgn(edit, clip, 0) == 0 {
-                            DeleteObject(clip);
-                        }
-                        SetWindowPos(
+            } else if onboarding_open {
+                None
+            } else {
+                fields[i].or_else(|| {
+                    // 池槽位若本页未用到则隐藏；固定槽位按原逻辑处理。
+                    if i < 6 { fixed_field(i) } else { None }
+                })
+            };
+            unsafe {
+                if let Some(field) = field {
+                    let previous = self.bound_fields.borrow()[i];
+                    if previous != Some(field) {
+                        self.bound_fields.borrow_mut()[i] = Some(field);
+                        let value = {
+                            let f = self.form.borrow();
+                            crate::settings::actions_v2::field_default_text(&f, field)
+                        };
+                        self.set_native_text_guarded(edit, &value);
+                        let cue = wide(field_cue(field));
+                        SendMessageW(
                             edit,
-                            null_mut(),
-                            x,
-                            y,
-                            w,
-                            h,
-                            SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW,
+                            windows_sys::Win32::UI::Controls::EM_SETCUEBANNER,
+                            1,
+                            cue.as_ptr() as isize,
                         );
+                        SendMessageW(
+                            edit,
+                            windows_sys::Win32::UI::Controls::EM_SETLIMITTEXT,
+                            field_limit(field) as usize,
+                            0,
+                        );
+                    } else if !matches!(
+                        field,
+                        FieldId::Apps | FieldId::Folder | FieldId::Search
+                    ) && GetFocus() != edit
+                    {
+                        let value = {
+                            let f = self.form.borrow();
+                            crate::settings::actions_v2::field_default_text(&f, field)
+                        };
+                        if native::text(edit) != value {
+                            self.set_native_text_guarded(edit, &value);
+                        }
+                    }
+                    let bounds = if palette_open && i == PALETTE_EDIT {
+                        Some(view::palette_input_rect(layout.width, layout.height))
+                    } else {
+                        layout.editors[i]
+                    };
+                    if field == FieldId::Search
+                        && self.form.borrow().list.query.is_empty()
+                        && self.focus.get() != Some(Control::Edit(SEARCH))
+                        && GetFocus() != edit
+                    {
+                        ShowWindow(edit, SW_HIDE);
                         continue;
+                    }
+                    if let Some(r) = bounds {
+                        let x = self.px(r.x + 10.);
+                        let y = self.px(r.y + 10.);
+                        let w = self.px(r.w - 20.).max(20);
+                        let h = self.px(18.);
+                        let clip_top = view::TOP;
+                        let top = (self.px(clip_top) - y).max(0);
+                        let bottom = (self.px(layout.page.y + layout.page.h) - y).min(h);
+                        if top < bottom {
+                            let clip = CreateRectRgn(0, top, w, bottom);
+                            if SetWindowRgn(edit, clip, 0) == 0 {
+                                DeleteObject(clip);
+                            }
+                            SetWindowPos(
+                                edit,
+                                null_mut(),
+                                x,
+                                y,
+                                w,
+                                h,
+                                SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW,
+                            );
+                            continue;
+                        }
                     }
                 }
                 ShowWindow(edit, SW_HIDE);
             }
         }
+        let _ = context;
     }
 
     pub(super) fn motion_bounds(&self, layout: Layout) -> Option<(Control, RECT, u32)> {
@@ -439,11 +601,15 @@ impl Ui {
         }
         let scale = self.scale.get();
         let mut resources = self.canvas.borrow_mut();
+        let f = self.form.borrow();
+        let pal = ThemePalette::resolve(f.settings.theme, f.settings.accent);
         if resources.is_none() {
             *resources = Some(Canvas::new()?);
         }
+        if let Some(c) = resources.as_mut() {
+            c.set_backdrop(pal.dark, pal.accent)?;
+        }
         let c = resources.as_ref().unwrap();
-        let f = self.form.borrow();
         let mut view = View {
             c,
             form: &f,
@@ -452,9 +618,13 @@ impl Ui {
             pressed: self.pressed.get(),
             focus: self.focus.get(),
             hits: Vec::new(),
+            in_page: false,
+            pal,
         };
-        // 只有动画单独造成的重绘才复用静态区域和命中表。切页、滚动或缩放仍走完整绘制。
         let region = self.motion_bounds(view.layout).or_else(|| {
+            if f.palette.is_some() || f.onboarding.is_some() || f.queue.active > 0 || f.queue.failed > 0 {
+                return None;
+            }
             if f.page == Page::Record {
                 return self.bounds(view.layout, Control::MeterArea);
             }
@@ -495,7 +665,7 @@ impl Ui {
                 ..Default::default()
             },
             scale,
-            0x1b1b1d,
+            pal.root_bg,
         )?;
         let hits = view.draw();
         c.end()?;
@@ -536,7 +706,7 @@ impl Ui {
             (_, true, _, _) => HTRIGHT,
             (_, _, true, _) => HTTOP,
             (_, _, _, true) => HTBOTTOM,
-            _ if y < 48. && self.hit(x, y).is_none() => HTCAPTION,
+            _ if y < 48. && self.hit(x, y).is_none() && !self.modal_blocks_base() => HTCAPTION,
             _ => HTCLIENT,
         };
         code as isize
@@ -546,10 +716,48 @@ impl Ui {
         let x = lp as i16 as f32 / self.scale.get();
         let y = (lp >> 16) as i16 as f32 / self.scale.get();
         let hit = self.hit(x, y);
+        let ctrl = unsafe { GetKeyState(VK_CONTROL as i32) } < 0;
+        let shift = unsafe { GetKeyState(VK_SHIFT as i32) } < 0;
         unsafe {
+            if self.is_palette_open() {
+                match msg {
+                    WM_MOUSEMOVE => {
+                        if self.hover.replace(hit) != hit {
+                            self.invalidate();
+                        }
+                    }
+                    WM_LBUTTONDOWN => {
+                        self.pressed.set(hit);
+                    }
+                    WM_LBUTTONUP => {
+                        let pressed = self.pressed.take();
+                        if let Some(Control::PaletteItem(i)) = hit {
+                            if pressed == hit {
+                                self.click(Control::PaletteItem(i));
+                            }
+                        } else if !view::palette_panel_rect(
+                            self.layout().width,
+                            self.layout().height,
+                        )
+                        .contains(x, y)
+                        {
+                            self.close_palette();
+                        }
+                    }
+                    _ => {}
+                }
+                return;
+            }
             match msg {
                 WM_MOUSEMOVE => {
+                    if let Some(Control::Slider(id)) = self.pressed.get() {
+                        self.set_slider_from_x(id, x);
+                        return;
+                    }
                     if let Some(Control::Details(slot)) = self.pressed.get() {
+                        if ctrl || shift {
+                            return;
+                        }
                         let (sx, sy) = self.file_press.get();
                         let dpi = GetDpiForWindow(self.hwnd);
                         if self.px((x - sx).abs()) >= GetSystemMetricsForDpi(SM_CXDRAG, dpi)
@@ -602,7 +810,7 @@ impl Ui {
                         match hit {
                             Some(Control::Handle(_) | Control::Pan) => IDC_SIZEWE,
                             Some(Control::Wave) => IDC_CROSS,
-                            Some(Control::Edit(_)) => IDC_IBEAM,
+                            Some(Control::Edit(_) | Control::Field(_)) => IDC_IBEAM,
                             Some(_) => IDC_HAND,
                             _ => IDC_ARROW,
                         },
@@ -611,8 +819,17 @@ impl Ui {
                 WM_LBUTTONDOWN => {
                     SetFocus(self.hwnd);
                     self.focus.set(None);
-                    if hit != Some(Control::Bind) {
+                    if !matches!(hit, Some(Control::Bind | Control::BindHotkey(_))) {
                         self.bind(false);
+                    }
+                    if let Some(Control::Slider(id)) = hit {
+                        self.slider_undo_active.set(false);
+                        self.focus.set(hit);
+                        self.pressed.set(hit);
+                        SetCapture(self.hwnd);
+                        self.set_slider_from_x(id, x);
+                        self.invalidate();
+                        return;
                     }
                     if hit == Some(Control::Scroll) {
                         self.drag.set(y - self.layout().thumb().y);
@@ -628,7 +845,7 @@ impl Ui {
                             self.begin_handle(boundary, x);
                             self.focus.set(hit);
                             (self.callback)(Action::Stop);
-                        } else if target == Control::Wave && GetKeyState(VK_SHIFT as i32) < 0 {
+                        } else if target == Control::Wave && shift {
                             self.begin_selection(x);
                             (self.callback)(Action::Stop);
                         }
@@ -642,6 +859,14 @@ impl Ui {
                 }
                 WM_LBUTTONUP => {
                     let pressed = self.pressed.take();
+                    if let Some(Control::Slider(_)) = pressed {
+                        if GetCapture() == self.hwnd {
+                            ReleaseCapture();
+                        }
+                        self.end_slider_drag();
+                        self.invalidate();
+                        return;
+                    }
                     if let Some(Control::Seek(index)) = pressed {
                         self.seek(index, x, true);
                     } else if let Some(
@@ -650,7 +875,7 @@ impl Ui {
                     {
                         self.drag_wave(target, x, true);
                     }
-                    if pressed.is_some() {
+                    if pressed.is_some() && GetCapture() == self.hwnd {
                         ReleaseCapture();
                     }
                     if let Some(control) = hit
@@ -664,7 +889,15 @@ impl Ui {
                                 | Control::Pan
                         )
                     {
-                        self.click(control);
+                        if let Control::Details(i) = control
+                            && (ctrl || shift)
+                        {
+                            self.select_row(i, ctrl, shift);
+                        } else if matches!(control, Control::Edit(_) | Control::Field(_)) {
+                            self.click(control);
+                        } else {
+                            self.click(control);
+                        }
                     }
                     self.invalidate();
                 }
@@ -683,25 +916,51 @@ unsafe extern "system" fn edit_proc(
     owner: usize,
 ) -> LRESULT {
     unsafe {
-        match msg {
-            WM_KEYDOWN
-                if GetDlgCtrlID(hwnd) == 100 + SEARCH as i32
-                    && (matches!(wp as u16, VK_UP | VK_DOWN)
-                        || (wp as u16 == VK_F && GetKeyState(VK_CONTROL as i32) < 0)) =>
+        let slot = (GetDlgCtrlID(hwnd) - 100).max(0) as usize;
+        if msg == WM_KEYDOWN {
+            let vk = wp as u16;
+            let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
+            if vk == VK_K && ctrl {
+                SendMessageW(owner as HWND, WM_KEYDOWN, wp, lp);
+                return 0;
+            }
+            if slot == PALETTE_EDIT {
+                match vk {
+                    VK_UP | VK_DOWN | VK_PRIOR | VK_NEXT | VK_HOME | VK_END | VK_TAB | VK_RETURN => {
+                        SendMessageW(owner as HWND, WM_PALETTE_KEY, wp, 0);
+                        return 0;
+                    }
+                    VK_ESCAPE => {
+                        SendMessageW(owner as HWND, WM_PALETTE_ESC, 0, 0);
+                        return 0;
+                    }
+                    _ => {}
+                }
+            }
+            if matches!(vk, VK_ESCAPE | VK_TAB | VK_RETURN) {
+                SendMessageW(owner as HWND, msg, wp, lp);
+                return 0;
+            }
+            if GetDlgCtrlID(hwnd) == 100 + SEARCH as i32
+                && (matches!(vk, VK_UP | VK_DOWN) || (vk == VK_F && ctrl))
             {
-                SendMessageW(owner as HWND, msg, wp, lp)
+                SendMessageW(owner as HWND, msg, wp, lp);
+                return 0;
             }
-            WM_KEYDOWN if matches!(wp as u16, VK_ESCAPE | VK_TAB | VK_RETURN) => {
-                SendMessageW(owner as HWND, msg, wp, lp)
+            if vk == VK_A && ctrl {
+                SendMessageW(hwnd, EM_SETSEL, 0, -1);
+                return 0;
             }
-            WM_KEYDOWN if wp as u16 == VK_A && GetKeyState(VK_CONTROL as i32) < 0 => {
-                SendMessageW(hwnd, EM_SETSEL, 0, -1)
-            }
-            WM_CHAR if matches!(wp, 1 | 6 | 9 | 13 | 27) => 0,
-            _ => DefSubclassProc(hwnd, msg, wp, lp),
         }
+        if msg == WM_CHAR && matches!(wp, 1 | 6 | 9 | 13 | 27) {
+            return 0;
+        }
+        DefSubclassProc(hwnd, msg, wp, lp)
     }
 }
+
+const WM_PALETTE_KEY: u32 = WM_APP + 101;
+const WM_PALETTE_ESC: u32 = WM_APP + 102;
 
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
@@ -755,7 +1014,6 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                     DBT_DEVICEARRIVAL | DBT_DEVICEREMOVECOMPLETE | DBT_DEVNODES_CHANGED
                 ) =>
             {
-                // USB 设备枚举期间可能连续发出多次拓扑变化，待设备就绪后再读取。
                 if IsWindowVisible(hwnd) != 0 && SetTimer(hwnd, DEVICE_TIMER, 650, None) == 0 {
                     (ui.callback)(Action::Refresh);
                 }
@@ -768,53 +1026,87 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 ui.hover.set(None);
                 return DefWindowProcW(hwnd, msg, wp, lp);
             }
+            WM_PALETTE_KEY => {
+                ui.palette_key(wp as u16);
+                return 0;
+            }
+            WM_PALETTE_ESC => {
+                ui.close_palette();
+                return 0;
+            }
+            WM_DROPFILES => {
+                let drop = wp as HDROP;
+                let count = DragQueryFileW(drop, 0xffff_ffff, null_mut(), 0);
+                let mut paths = Vec::new();
+                for i in 0..count {
+                    let len = DragQueryFileW(drop, i, null_mut(), 0);
+                    if len == 0 {
+                        continue;
+                    }
+                    let mut buf = vec![0u16; (len + 1) as usize];
+                    let copied = DragQueryFileW(drop, i, buf.as_mut_ptr(), len + 1);
+                    if copied > 0 {
+                        paths.push(PathBuf::from(String::from_utf16_lossy(&buf[..copied as usize])));
+                    }
+                }
+                DragFinish(drop);
+                let (ok, bad) = crate::settings::actions_v2::filter_audio_paths(paths);
+                if !bad.is_empty() {
+                    ui.notice("仅支持 WAV / M4A / MP3 / OGG 音频，已忽略其它格式文件。", true);
+                }
+                if !ok.is_empty() {
+                    (ui.callback)(Action::ImportAudioFiles(ok));
+                }
+                return 0;
+            }
+            WM_SETTINGCHANGE | WM_THEMECHANGED => {
+                ui.apply_theme_to_window();
+                ui.update();
+                ui.invalidate();
+                return 0;
+            }
             WM_COMMAND if ui.editors.contains(&(lp as HWND)) => {
                 let code = (wp >> 16) as u32;
                 let edit = lp as HWND;
-                if code == EN_CHANGE && edit == ui.editors[SEARCH] {
-                    let filter = ui.form.borrow().list.filter;
-                    ui.refilter(filter, text(edit));
-                } else if code == EN_CHANGE
-                    && (edit == ui.editors[APPS] || edit == ui.editors[FOLDER])
-                {
-                    let apps = Settings::parse_apps(&text(ui.editors[APPS]));
-                    let folder = text(ui.editors[FOLDER]);
-                    let mut f = ui.form.borrow_mut();
-                    f.text_dirty = apps != f.settings.allowed_apps
-                        || folder.trim() != f.settings.folder.to_string_lossy();
-                    drop(f);
-                    ui.invalidate();
-                }
-                if code == EN_SETFOCUS || code == EN_KILLFOCUS {
-                    if code == EN_SETFOCUS {
-                        ui.bind(false);
-                        ui.focus.set(
-                            ui.editors
-                                .iter()
-                                .position(|&e| e == lp as HWND)
-                                .map(Control::Edit),
-                        );
-                    } else {
-                        ui.focus.set(None);
-                        if edit == ui.editors[SEARCH] && ui.form.borrow().list.query.is_empty() {
+                if let Some(slot) = ui.editors.iter().position(|&e| e == edit) {
+                    if code == EN_CHANGE {
+                        ui.handle_editor_change(slot);
+                    }
+                    if code == EN_SETFOCUS || code == EN_KILLFOCUS {
+                        let focused = code == EN_SETFOCUS;
+                        ui.handle_editor_focus(slot, focused);
+                        if !focused
+                            && edit == ui.editors[SEARCH]
+                            && ui.form.borrow().list.query.is_empty()
+                            && !ui.is_palette_open()
+                        {
                             ShowWindow(edit, SW_HIDE);
                         }
+                        (ui.callback)(Action::Editing(focused));
+                        ui.invalidate();
                     }
-                    (ui.callback)(Action::Editing(code == EN_SETFOCUS));
-                    ui.invalidate();
                 }
             }
-            WM_CTLCOLOREDIT => {
+            WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC => {
+                let pal = {
+                    let f = ui.form.borrow();
+                    ThemePalette::resolve(f.settings.theme, f.settings.accent)
+                };
                 let dc = wp as HDC;
-                SetTextColor(dc, 0xf5f5f5);
-                SetBkColor(dc, 0x191717);
-                SetDCBrushColor(dc, 0x191717);
+                SetTextColor(dc, to_colorref(pal.ink));
+                SetBkColor(dc, to_colorref(pal.input_bg));
+                SetDCBrushColor(dc, to_colorref(pal.input_bg));
                 return GetStockObject(DC_BRUSH) as isize;
             }
             WM_NCHITTEST => return ui.non_client(lp),
-            WM_KEYDOWN => {
-                // 长按激活键不应重复复制或在停止试听后继续关闭窗口。
+            WM_KEYDOWN | WM_SYSKEYDOWN => {
                 let key = wp as u16;
+                if key == VK_K && GetKeyState(VK_CONTROL as i32) < 0 {
+                    if lp & (1 << 30) == 0 {
+                        ui.toggle_palette();
+                    }
+                    return 0;
+                }
                 if lp & (1 << 30) == 0
                     || !matches!(
                         key,
@@ -827,6 +1119,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MOUSEMOVE => ui.mouse(msg, lp),
             WM_CAPTURECHANGED => {
                 ui.pressed.set(None);
+                ui.end_slider_drag();
                 let mut f = ui.form.borrow_mut();
                 f.seeking = None;
                 if let Some(s) = &mut f.studio {
@@ -846,13 +1139,20 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 };
                 ScreenToClient(hwnd, &mut p);
                 let delta = (wp >> 16) as i16 as f32 / 120.;
+                if ui.is_palette_open() {
+                    ui.palette_key(if delta > 0. { VK_UP } else { VK_DOWN });
+                    return 0;
+                }
+                if ui.form.borrow().onboarding.is_some() {
+                    return 0;
+                }
                 let scale = ui.scale.get();
                 if ui.pressed.get().is_none()
                     && !ui.wheel_wave(
                         p.x as f32 / scale,
                         p.y as f32 / scale,
                         delta,
-                        GetKeyState(VK_CONTROL as i32) < 0,
+                        true,
                         GetKeyState(VK_SHIFT as i32) < 0,
                     )
                 {

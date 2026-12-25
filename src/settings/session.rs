@@ -37,6 +37,8 @@ pub(super) struct Meter {
     pub elapsed: Duration,
     pub trace: VecDeque<f32>,
     pub peak: f32,
+    pub mic_level: f32,
+    pub system_level: f32,
     pub maximum: f32,
     pub tested: bool,
     pub local: bool,
@@ -135,9 +137,24 @@ impl SettingsWindow {
             return;
         }
         form.meter.push(elapsed, peak);
-        if form.page == Page::Record {
+        let on_record = form.page == Page::Record;
+        let modal = form.onboarding.is_some() || form.palette.is_some();
+        if on_record || modal {
             drop(form);
-            self.ui.invalidate_meter();
+            if on_record && !modal {
+                self.ui.invalidate_meter();
+            } else {
+                self.ui.invalidate();
+            }
         }
+    }
+
+    /// 双路电平入口：主循环若分别拿到麦克风与系统声音峰值可调用此方法。
+    pub fn dual_level(&self, mic_peak: f32, system_peak: f32) {
+        let mut form = self.ui.form.borrow_mut();
+        form.meter.mic_level = mic_peak.clamp(0., 1.);
+        form.meter.system_level = system_peak.clamp(0., 1.);
+        drop(form);
+        self.ui.invalidate();
     }
 }

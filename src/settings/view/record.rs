@@ -1,8 +1,7 @@
 use super::*;
 
 impl View<'_> {
-    pub(super) fn record(&mut self) -> windows::core::Result<()> {
-        self.recorder()?;
+    pub(super) fn record_base_card(&mut self) -> windows::core::Result<()> {
         let f = self.form;
         let s = &f.settings;
         let hero = self.layout.hero();
@@ -11,34 +10,21 @@ impl View<'_> {
         let h = if compact { 62. } else { 74. };
         let w = self.layout.page.w;
         let right = LEFT + w - 21.;
+        let pal = self.pal;
         let center = |i: usize| y + (i as f32 + 0.5) * h;
-        self.c.panel(rect(LEFT, y, w, h * 4.), 15., BG, EDGE);
+        self.c.panel(rect(LEFT, y, w, h * 4.), 15., pal.bg, pal.edge);
 
         let mic = center(0);
         self.label(mic, "\u{e720}", "麦克风");
         let label = f.device_label();
         let end = right - 103.;
         let picker_x = (end - 290.).clamp(LABEL_X + 58., LABEL_X + 82.);
-        self.picker(
-            Device,
-            rect(picker_x, mic - 20., end - picker_x, 40.),
-            &label,
-            &label,
-        );
-        self.tool(
-            Refresh,
-            rect(end + 4., mic - 17., 32., 34.),
-            "\u{e72c}",
-            "刷新输入设备",
-        );
+        self.picker(Device, rect(picker_x, mic - 20., end - picker_x, 40.), &label, &label);
+        self.tool(Refresh, rect(end + 4., mic - 17., 32., 34.), "\u{e72c}", "刷新输入设备");
         self.button(
             Test,
             rect(right - 62., mic - 18., 62., 36.),
-            if f.meter.state == Activity::Testing {
-                "停止"
-            } else {
-                "测试"
-            },
+            if f.meter.state == Activity::Testing { "停止" } else { "测试" },
             "测试当前麦克风 10 秒，不保存音频",
             false,
         );
@@ -56,8 +42,7 @@ impl View<'_> {
         } else {
             s.hotkey.display_name()
         };
-        let cap_width = (self.c.width(&name, Font::Button)?.ceil() + 58.)
-            .clamp(106., self.layout.segment_width());
+        let cap_width = (self.c.width(&name, Font::Button)?.ceil() + 58.).clamp(106., self.layout.segment_width());
         let cap = rect(right - cap_width, bind_y - 20., cap_width, 38.);
         self.setting(
             bind_y,
@@ -65,36 +50,26 @@ impl View<'_> {
             "录音快捷键",
             hint,
             cap.x,
-            if f.binding { ACCENT } else { WARN },
+            if f.binding { pal.accent } else { pal.warn },
         );
-        self.item(
-            Bind,
-            cap,
-            format!("{name} · 点击后按下新的快捷键，Esc 取消"),
-        );
-        self.c
-            .fill(rect(cap.x, cap.y + 3., cap.w, cap.h), 10., 0x161619);
+        self.item(Bind, cap, format!("{name} · 点击后按下新的快捷键，Esc 取消"));
         self.c.panel(
             cap,
             9.,
-            if self.hover == Some(Bind) {
-                0x45454a
-            } else {
-                0x37373b
-            },
-            if f.binding { ACCENT } else { self.border(Bind) },
+            if self.hover == Some(Bind) { pal.hover } else { pal.well },
+            if f.binding { pal.accent } else { self.border(Bind) },
         );
         self.c.text(
-            rect(cap.x + 8., cap.y, cap.w - 43., cap.h),
+            rect(cap.x + 10., cap.y, (cap.w - 42.).max(20.), cap.h),
             &name,
             Font::Button,
-            INK,
+            pal.ink,
         );
         self.c.text(
-            rect(cap.x + cap.w - 36., cap.y, 24., cap.h),
+            rect(cap.x + cap.w - 32., cap.y, 24., cap.h),
             "\u{e70f}",
             Font::Tool,
-            SUB,
+            pal.sub,
         );
 
         self.label(center(2), "wave", "录音方式");
@@ -103,18 +78,14 @@ impl View<'_> {
             Mode(s.mode),
             &[
                 (Mode(TalkMode::Hold), "按住说话", "松开快捷键结束，Esc 取消"),
-                (
-                    Mode(TalkMode::Toggle),
-                    "单击切换",
-                    "再按一次快捷键结束，Esc 取消",
-                ),
+                (Mode(TalkMode::Toggle), "单击切换", "再按一次快捷键结束，Esc 取消"),
             ],
         );
         let format = center(3);
         let segment = self.layout.segment_rect(format);
         let note = s.format.description();
         if self.c.width(note, Font::Detail)? <= segment.x - LABEL_X - 12. {
-            self.setting(format, "\u{e8d6}", "音频格式", note, segment.x, SUB);
+            self.setting(format, "\u{e8d6}", "音频格式", note, segment.x, pal.sub);
         } else {
             self.label(format, "\u{e8d6}", "音频格式");
         }
@@ -137,12 +108,13 @@ impl View<'_> {
         let mid = r.y + r.h / 2.;
         let right = r.x + r.w - 22.;
         let compact = self.layout.compact();
+        let pal = self.pal;
         let active = m.state.capturing();
         let testing = m.state == Activity::Testing;
         let on = active || testing;
         let busy = matches!(m.state, Activity::Processing | Activity::Exporting);
         let small = r.w < 500.;
-        self.c.fill(r, 16., 0x55403e);
+        self.c.fill(r, 16., crate::settings::theme::mix(pal.bg, pal.accent, 0.28));
         self.c.backdrop(r.inset(1.));
         let x = r.x + 23.;
         let label = match m.state {
@@ -161,40 +133,35 @@ impl View<'_> {
             rect(x, top - 3.5, 7., 7.),
             3.5,
             if m.state == Activity::Paused {
-                WARN
+                pal.warn
             } else if testing || m.tested {
-                GREEN
+                pal.green
             } else if active {
-                0xff654f
+                pal.accent
             } else {
-                0xba9087
+                pal.sub
             },
         );
         self.c.text(
-            rect(x + 14., top - 12., 111., 24.),
+            rect(x + 14., top - 12., 132., 24.),
             label,
             Font::Detail,
-            if active { ACCENT } else { 0xdbc5bf },
+            if active { pal.accent_ink } else { pal.ink },
         );
         let elapsed = if m.tested { 0 } else { m.elapsed.as_millis() };
         let time = format!("{:02}:{:02}", elapsed / 60_000, elapsed / 1_000 % 60);
         let counter = rect(x - 1., mid - 16., 168., 54.);
-        let width = self.c.text_with_width(counter, &time, Font::Counter, INK)?;
+        let width = self.c.text_with_width(counter, &time, Font::Counter, pal.ink)?;
         let decimal_x = counter.x + width + 2.;
         let decimal_width = self.c.text_with_width(
             rect(decimal_x, counter.y, 26., counter.h),
             &format!(".{}", elapsed / 100 % 10),
             Font::Decimal,
-            0xd5ada5,
+            pal.sub,
         )?;
 
         let button_width = if small { 112. } else { 126. };
-        let btn = rect(
-            right - button_width,
-            mid - if active { 37. } else { 22. },
-            button_width,
-            44.,
-        );
+        let btn = rect(right - button_width, mid - if active { 37. } else { 22. }, button_width, 44.);
         let tx = (decimal_x + decimal_width + if small { 18. } else { 36. }).ceil();
         let pausable = matches!(m.state, Activity::Recording | Activity::Paused);
         let width = btn.x - tx - if small { 12. } else { 24. } - if pausable { 52. } else { 0. };
@@ -214,17 +181,17 @@ impl View<'_> {
                 let strength = ((20. * val.max(0.00001).log10() + 54.) / 54.).clamp(0., 1.);
                 let h = 3. + strength * if compact { 46. } else { 64. };
                 let color = if val >= 0.99 {
-                    WARN
+                    pal.warn
                 } else if strength > 0. {
-                    if testing || m.tested { GREEN } else { ACCENT }
+                    if testing || m.tested { pal.green } else { pal.accent }
                 } else {
-                    0x705956
+                    pal.bar_muted
                 };
                 self.c.fill(rect(x - 1.3, cy - h / 2., 2.6, h), 1.3, color);
                 if !on && !m.tested {
                     let tick = if i % 5 == 0 { 8. } else { 3. };
                     for y in [cy - 26., cy + 26. - tick] {
-                        self.c.fill(rect(x - 0.5, y, 1., tick), 0., 0x483838);
+                        self.c.fill(rect(x - 0.5, y, 1., tick), 0., pal.edge);
                     }
                 }
             }
@@ -233,7 +200,7 @@ impl View<'_> {
                     rect(tx, mid + if compact { 20. } else { 28. }, width, 22.),
                     &m.reading(),
                     Font::Mono,
-                    if m.peak >= 0.99 { WARN } else { SUB },
+                    if m.peak >= 0.99 { pal.warn } else { pal.sub },
                 );
             }
         }
@@ -243,28 +210,10 @@ impl View<'_> {
             self.item(
                 PauseRecording,
                 pause,
-                if paused {
-                    "继续录音"
-                } else {
-                    "暂停录音，暂停时不采集声音"
-                },
+                if paused { "继续录音" } else { "暂停录音，暂停时不采集声音" },
             );
-            self.c.panel(
-                pause,
-                11.,
-                if self.hover == Some(PauseRecording) {
-                    HOVER
-                } else {
-                    BG
-                },
-                self.border(PauseRecording),
-            );
-            self.c.text(
-                pause,
-                if paused { "\u{e768}" } else { "\u{e769}" },
-                Font::Icon,
-                if paused { ACCENT } else { INK },
-            );
+            self.c.panel(pause, 11., pal.bg, self.border(PauseRecording));
+            self.c.text(pause, if paused { "\u{e768}" } else { "\u{e769}" }, Font::Icon, pal.ink);
         }
         let id = if testing { StopTest } else { StartRecording };
         let action = if testing {
@@ -290,45 +239,27 @@ impl View<'_> {
             );
         }
         let color = if busy {
-            HOVER
-        } else if self.pressed == Some(id) {
-            0xe36f58
-        } else if self.hover == Some(id) {
-            0xff9a82
-        } else if testing {
-            GREEN
+            pal.hover
+        } else if self.pressed == Some(id) || self.hover == Some(id) {
+            crate::settings::theme::mix(pal.accent, 0xffffff, 0.1)
         } else {
-            ACCENT
+            pal.accent
         };
         if self.focus == Some(id) {
-            self.c.fill(btn.inset(-2.), 13., INK);
+            self.c.fill(btn.inset(-2.), 13., pal.ink);
         }
         self.c.fill(btn, 11., color);
-        let fg = if busy { SUB } else { 0x281410 };
+        let fg = if busy { pal.sub } else { pal.accent_text };
         self.c.fill(
-            rect(btn.x + (btn.w - 79.) / 2., btn.y + 16., 12., 12.),
+            rect(btn.x + (btn.w - 79.).max(0.) / 2., btn.y + 16., 12., 12.),
             if on { 2.5 } else { 6. },
             fg,
         );
-        self.c.text(
-            rect(btn.x + 20., btn.y, btn.w - 20., btn.h),
-            action,
-            Font::Primary,
-            fg,
-        );
+        self.c.text(rect(btn.x + 20., btn.y, btn.w - 20., btn.h), action, Font::Primary, fg);
         if active {
             let cancel = rect(btn.x, btn.y + 49., btn.w, 28.);
             self.item(CancelRecording, cancel, "放弃这次录音，Esc");
-            self.c.text(
-                cancel,
-                "取消录音",
-                Font::Button,
-                if self.hover == Some(CancelRecording) || self.focus == Some(CancelRecording) {
-                    ACCENT
-                } else {
-                    SUB
-                },
-            );
+            self.c.text(cancel, "取消录音", Font::Button, pal.accent_ink);
         }
         Ok(())
     }

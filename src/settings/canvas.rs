@@ -75,7 +75,8 @@ pub(super) enum Font {
 pub(super) struct Canvas {
     target: ID2D1DCRenderTarget,
     brush: ID2D1SolidColorBrush,
-    backdrop: ID2D1LinearGradientBrush,
+    backdrop: std::cell::RefCell<ID2D1LinearGradientBrush>,
+    backdrop_key: std::cell::Cell<Option<(bool, u32)>>,
     writer: IDWriteFactory,
     tabular: IDWriteTypography,
     fonts: Vec<IDWriteTextFormat>,
@@ -189,7 +190,8 @@ impl Canvas {
             Ok(Self {
                 target,
                 brush,
-                backdrop,
+                backdrop: std::cell::RefCell::new(backdrop),
+                backdrop_key: std::cell::Cell::new(Some((true, 0xff8067))),
                 writer,
                 tabular,
                 fonts,
@@ -231,11 +233,17 @@ impl Canvas {
     }
 
     pub fn fill(&self, r: Rect, radius: f32, rgb: u32) {
-        if r.w <= 0. || r.h <= 0. {
+        self.fill_alpha(r, radius, rgb, 1.);
+    }
+
+    pub fn fill_alpha(&self, r: Rect, radius: f32, rgb: u32, alpha: f32) {
+        if r.w <= 0. || r.h <= 0. || alpha <= 0. {
             return;
         }
         unsafe {
-            self.brush.SetColor(&color(rgb));
+            let mut c = color(rgb);
+            c.a = alpha.clamp(0., 1.);
+            self.brush.SetColor(&c);
             self.target.FillRoundedRectangle(
                 &D2D1_ROUNDED_RECT {
                     rect: r.native(),
@@ -247,11 +255,62 @@ impl Canvas {
         }
     }
 
-    pub fn backdrop(&self, r: Rect) {
+    pub fn set_backdrop(&self, dark: bool, accent: u32) -> Result<()> {
+        if self.backdrop_key.get() == Some((dark, accent)) {
+            return Ok(());
+        }
+        let palette = super::theme::mix;
+        let stops_rgb = if !dark {
+            [
+                palette(0xffffff, accent, 0.16),
+                palette(0xffffff, accent, 0.07),
+                palette(0xf5f6fb, accent, 0.04),
+            ]
+        } else if accent == 0xff8067 {
+            [0x392726, 0x262124, 0x222225]
+        } else {
+            [
+                palette(0x252326, accent, 0.2),
+                palette(0x222226, accent, 0.1),
+                palette(0x1f2024, accent, 0.05),
+            ]
+        };
         unsafe {
-            self.backdrop
+            let stops = self.target.CreateGradientStopCollection(
+                &[
+                    D2D1_GRADIENT_STOP {
+                        position: 0.,
+                        color: color(stops_rgb[0]),
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 0.55,
+                        color: color(stops_rgb[1]),
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 1.,
+                        color: color(stops_rgb[2]),
+                    },
+                ],
+                D2D1_GAMMA_2_2,
+                D2D1_EXTEND_MODE_CLAMP,
+            )?;
+            let brush = self.target.CreateLinearGradientBrush(
+                &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES::default(),
+                None,
+                &stops,
+            )?;
+            *self.backdrop.borrow_mut() = brush;
+            self.backdrop_key.set(Some((dark, accent)));
+        }
+        Ok(())
+    }
+
+    pub fn backdrop(&self, r: Rect) {
+        let backdrop = self.backdrop.borrow();
+        unsafe {
+            backdrop
                 .SetStartPoint(windows_numerics::Vector2::new(r.x, r.y));
-            self.backdrop
+            backdrop
                 .SetEndPoint(windows_numerics::Vector2::new(r.x + r.w, r.y + r.h));
             self.target.FillRoundedRectangle(
                 &D2D1_ROUNDED_RECT {
@@ -259,7 +318,7 @@ impl Canvas {
                     radiusX: 15.,
                     radiusY: 15.,
                 },
-                &self.backdrop,
+                &*backdrop,
             );
         }
     }

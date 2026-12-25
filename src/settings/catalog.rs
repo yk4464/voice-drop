@@ -1,4 +1,5 @@
 use super::*;
+use crate::library2::{ClipQuery, SortBy};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Filter {
@@ -25,6 +26,35 @@ impl HistoryRow {
         }
     }
 
+    pub(super) fn duration_secs(&self) -> Option<f64> {
+        self.duration
+            .as_ref()
+            .and_then(|d| d.as_ref().ok())
+            .map(Duration::as_secs_f64)
+    }
+
+    /// 构造临时 Clip 供 `library2::ClipQuery::matches` 复用全部多维筛选规则。
+    pub(super) fn as_clip(&self, folder: &std::path::Path) -> crate::storage::Clip {
+        crate::storage::Clip {
+            id: self.id.clone(),
+            directory: folder.to_path_buf(),
+            format: self.format,
+            created_utc: self.created_utc,
+            title: self.title.clone(),
+            favorite: self.favorite,
+            pending: self.pending,
+            size: self.bytes,
+            modified_ticks: 0,
+            source_stamp: None,
+            tags: self.tags.clone(),
+            note: self.note.clone(),
+            target_app: self.target_app.clone(),
+            deleted_at: self.deleted_at,
+            markers: self.markers.clone(),
+            edit_doc: self.edit_doc.clone(),
+        }
+    }
+
     fn matches(&self, filter: Filter, terms: &[&str]) -> bool {
         if (filter == Filter::Favorites && !self.favorite)
             || (filter == Filter::Pending && !self.pending)
@@ -35,12 +65,15 @@ impl HistoryRow {
             return true;
         }
         let text = format!(
-            "{} {} {} {} {}",
+            "{} {} {} {} {} {} {} {}",
             self.title,
             self.label,
             self.id,
             self.format.name(),
-            self.format.extension()
+            self.format.extension(),
+            self.tags.join(" "),
+            self.note,
+            self.target_app
         )
         .to_lowercase();
         terms.iter().all(|term| text.contains(term))
@@ -53,17 +86,90 @@ impl Form {
     }
 
     pub(super) fn rebuild(&mut self) {
+        let mut query: ClipQuery = self.library_query.clone();
+        // 文本词统一交给下方 `row.matches`（额外覆盖 label 与目标应用），避免 ClipQuery 重复过滤日期标签。
+        query.text = String::new();
+        let now = chrono::Utc::now();
         let q = self.list.query.to_lowercase();
         let terms = q.split_whitespace().collect::<Vec<_>>();
-        self.list.rows.clear();
-        self.list.rows.extend(
-            self.history
-                .iter()
-                .enumerate()
-                .filter_map(|(i, row)| row.matches(self.list.filter, &terms).then_some(i)),
-        );
-        self.list.bytes = self.list.rows.iter().map(|&i| self.history[i].bytes).sum();
+        let filter = self.list.filter;
+        let folder = self.settings.folder.clone();
+        let mut rows: Vec<usize> = self
+            .history
+            .iter()
+            .enumerate()
+            .filter_map(|(i, row)| {
+                if !row.matches(filter, &terms) {
+                    return None;
+                }
+                let clip = row.as_clip(&folder);
+                let dur = row.duration_secs();
+                query.matches(&clip, dur, now).then_some(i)
+            })
+            .collect();
+        let history = &self.history;
+        rows.sort_by(|&a, &b| {
+            let ra = &history[a];
+            let rb = &history[b];
+            let ord = match query.sort {
+                SortBy::TimeDesc => rb.created_utc.cmp(&ra.created_utc),
+                SortBy::TimeAsc => ra.created_utc.cmp(&rb.created_utc),
+                SortBy::DurationDesc => rb
+                    .duration_secs()
+                    .unwrap_or(-1.)
+                    .total_cmp(&ra.duration_secs().unwrap_or(-1.))
+                    .then(rb.created_utc.cmp(&ra.created_utc)),
+                SortBy::DurationAsc => {
+                    let da = ra.duration_secs().filter(|d| *d >= 0.).unwrap_or(f64::INFINITY);
+                    let db = rb.duration_secs().filter(|d| *d >= 0.).unwrap_or(f64::INFINITY);
+                    da.total_cmp(&db).then(rb.created_utc.cmp(&ra.created_utc))
+                }
+                SortBy::SizeDesc => rb.bytes.cmp(&ra.bytes).then(rb.created_utc.cmp(&ra.created_utc)),
+                SortBy::SizeAsc => ra.bytes.cmp(&rb.bytes).then(rb.created_utc.cmp(&ra.created_utc)),
+            };
+            ord.then(a.cmp(&b))
+        });
+        self.list.bytes = rows.iter().map(|&i| self.history[i].bytes).sum();
+        self.list.rows = rows;
         self.seeking = None;
+    }
+
+    pub(super) fn tag_options(&self) -> Vec<(String, usize)> {
+        let mut counts: std::collections::BTreeMap<String, (String, usize)> = Default::default();
+        for row in &self.history {
+            if row.deleted_at.is_some() {
+                continue;
+            }
+            for tag in &row.tags {
+                let key = tag.to_lowercase();
+                let entry = counts.entry(key).or_insert_with(|| (tag.clone(), 0));
+                entry.1 += 1;
+            }
+        }
+        let mut list: Vec<(String, usize)> = counts.into_values().collect();
+        list.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        list
+    }
+
+    pub(super) fn target_app_options(&self) -> Vec<String> {
+        let mut set = std::collections::BTreeSet::new();
+        for row in &self.history {
+            if row.deleted_at.is_none() && !row.target_app.trim().is_empty() {
+                set.insert(row.target_app.clone());
+            }
+        }
+        set.into_iter().collect()
+    }
+
+    pub(super) fn selected_ids_vec(&self) -> Vec<String> {
+        self.list
+            .rows
+            .iter()
+            .filter_map(|&i| {
+                let id = &self.history[i].id;
+                self.selected_ids.contains(id).then_some(id.clone())
+            })
+            .collect()
     }
 }
 
@@ -217,6 +323,7 @@ impl Ui {
         let Some(row) = f.row(index) else { return };
         let id = row.id.clone();
         let action = match control {
+            Control::Copy(_) if row.deleted_at.is_some() => Action::RestoreBatch(vec![id]),
             Control::Play(_) => Action::Play(id),
             Control::More(_) => Action::Choose(Picker::Recording(id)),
             Control::Favorite(_) => Action::Favorite(id, !row.favorite),

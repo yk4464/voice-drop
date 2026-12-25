@@ -1,14 +1,21 @@
+mod actions_v2;
 mod canvas;
 mod catalog;
+mod controls;
+mod fields;
 mod native;
 mod session;
 mod studio;
+mod theme;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_v2;
 mod view;
 
 use std::{
     cell::{Cell, RefCell},
+    collections::{BTreeSet, HashMap},
     path::PathBuf,
     ptr::{null, null_mut},
     time::{Duration, Instant},
@@ -25,15 +32,29 @@ use crate::{
     audio::{Device, Excerpt, Progress},
     frame::{FRAME, FrameClock},
     input::Shortcut,
+    library2::ClipQuery,
     model::AudioFormat,
     storage::Settings,
 };
 use canvas::{Canvas, Rect};
 use catalog::{Filter, Listing};
+use fields::{
+    EDITORS, FieldId, HotkeySlot, PALETTE_EDIT, PresetFlag, QueueStatus, SliderId, DspFlag,
+    OnboardingState, editor_context, editor_slot, field_cue, field_limit, fixed_field,
+    slider_bounds, slider_fraction,
+};
 pub use session::Activity;
 use session::Meter;
 use studio::{Boundary, Studio};
+use theme::{ThemePalette, TextRole};
 use view::{Control, DAYS, Hit, Layout, Page, View, day_label};
+
+const APPS: usize = 0;
+const FOLDER: usize = 1;
+const SEARCH: usize = 2;
+const TITLE: usize = 3;
+const START: usize = 4;
+const END: usize = 5;
 
 pub struct HistoryRow {
     pub id: String,
@@ -46,6 +67,13 @@ pub struct HistoryRow {
     pub original: bool,
     pub bytes: u64,
     pub duration: Option<Result<Duration, String>>,
+    pub tags: Vec<String>,
+    pub note: String,
+    pub target_app: String,
+    pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub created_utc: chrono::DateTime<chrono::Utc>,
+    pub edit_doc: Option<crate::audio::render::EditDoc>,
+    pub markers: Vec<crate::config::Marker>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -55,6 +83,12 @@ pub enum Picker {
     Folder,
     Recording(String),
     Export(String),
+    ImportAudio,
+    MigrateStorage,
+    CustomSound(crate::config::SoundEvent),
+    BatchExportFolder(Vec<String>, AudioFormat, Option<String>),
+    ExportConfig,
+    ImportConfig,
 }
 
 #[derive(Clone, Debug)]
@@ -64,6 +98,15 @@ pub struct Selection {
     pub audio: Excerpt,
 }
 
+#[derive(Clone, Debug)]
+pub struct StudioPlayRequest {
+    pub id: String,
+    pub excerpt: Excerpt,
+    pub loop_range: bool,
+    pub speed: f32,
+}
+
+#[derive(Debug)]
 pub enum Action {
     Save(Settings, bool),
     Binding(bool),
@@ -94,6 +137,32 @@ pub enum Action {
     CancelRecording,
     CancelExport,
     PauseHotkey(bool),
+    PlayStudio(StudioPlayRequest),
+    SaveEditAsNew(String, crate::audio::render::EditDoc, AudioFormat),
+    DeliverSelection(Selection, crate::model::CodexMode),
+    DeliverClip(String, crate::model::CodexMode),
+    SetEditDoc(String, Option<crate::audio::render::EditDoc>),
+    SetMarkers(String, Vec<crate::config::Marker>),
+    SetTags(String, Vec<String>),
+    SetNote(String, String),
+    SplitByMarkers(String, Vec<std::ops::Range<f32>>),
+    BatchFavorite(Vec<String>, bool),
+    BatchAddTags(Vec<String>, Vec<String>),
+    BatchExportTo(Vec<String>, AudioFormat, Option<String>, PathBuf),
+    BatchMerge(Vec<String>),
+    Trash(String),
+    BatchTrash(Vec<String>),
+    RestoreBatch(Vec<String>),
+    PurgeBatch(Vec<String>),
+    EmptyTrash,
+    CleanupTrash,
+    ImportAudioFiles(Vec<PathBuf>),
+    MigrateStorageTo(PathBuf),
+    RunDiagnostics,
+    SimulateDelivery(String),
+    RetryFailedJobs,
+    PaletteCommand(crate::palette::PaletteAction),
+    ImportConfigBundle(Settings),
 }
 
 struct Motion {
@@ -110,6 +179,24 @@ struct Form {
     text_dirty: bool,
     history: Vec<HistoryRow>,
     list: Listing,
+    library_query: ClipQuery,
+    selected_ids: BTreeSet<String>,
+    selection_anchor: Option<usize>,
+    meta_edit_id: Option<String>,
+    meta_modal: Option<String>,
+    texts: HashMap<FieldId, String>,
+    selected_rule: Option<usize>,
+    selected_rule_id: Option<String>,
+    selected_preset: Option<usize>,
+    selected_preset_id: Option<String>,
+    batch_format: AudioFormat,
+    batch_preset: Option<String>,
+    confirm_arm: Option<(String, Instant)>,
+    onboarding: Option<OnboardingState>,
+    palette: Option<crate::palette::Palette>,
+    diag_report: Option<crate::diag::DiagReport>,
+    diag_text: String,
+    queue: QueueStatus,
     studio: Option<Studio>,
     review: Option<String>,
     meter: Meter,
@@ -124,6 +211,7 @@ struct Form {
     page: Page,
     scroll: f32,
     binding: bool,
+    binding_target: Option<HotkeySlot>,
     motion: Option<Motion>,
     message: String,
     warning: bool,
@@ -191,15 +279,6 @@ impl Form {
     }
 }
 
-// 窗口过程只通过共享引用访问。SetFocus、ShowWindow 和系统对话框会同步重入窗口过程。
-const APPS: usize = 0;
-const FOLDER: usize = 1;
-const SEARCH: usize = 2;
-const TITLE: usize = 3;
-const START: usize = 4;
-const END: usize = 5;
-const EDITORS: usize = 6;
-
 struct Ui {
     hwnd: HWND,
     frames: FrameClock,
@@ -216,6 +295,13 @@ struct Ui {
     focus: Cell<Option<Control>>,
     drag: Cell<f32>,
     file_press: Cell<(f32, f32)>,
+    bound_fields: RefCell<[Option<FieldId>; EDITORS]>,
+    suppress_change: Cell<bool>,
+    active_field: Cell<Option<FieldId>>,
+    slider_undo_active: Cell<bool>,
+    palette_prev_hwnd: Cell<HWND>,
+    palette_prev_focus: Cell<Option<Control>>,
+    dwm_dark: Cell<bool>,
 }
 
 pub struct SettingsWindow {
@@ -251,6 +337,11 @@ impl SettingsWindow {
             );
             SetForegroundWindow(self.ui.hwnd);
         }
+        if !self.ui.form.borrow().settings.onboarded && self.ui.form.borrow().onboarding.is_none() {
+            self.ui.start_onboarding();
+        }
+        self.ui.apply_theme_to_window();
+        self.ui.update();
     }
 
     pub fn hide(&mut self) {
@@ -273,13 +364,113 @@ impl SettingsWindow {
             Picker::Device => self.ui.popup(Control::Device)?,
             Picker::Days => self.ui.popup(Control::Days)?,
             Picker::Folder => {
-                let current = native::text(self.ui.editors[1]);
+                let current = native::text(self.ui.editors[FOLDER]);
                 if let Some(path) = native::choose_folder(self.ui.hwnd, &current)? {
-                    native::set_text(self.ui.editors[1], &path);
+                    self.ui.set_native_text_guarded(self.ui.editors[FOLDER], &path);
+                    self.ui.form.borrow_mut().settings.folder = PathBuf::from(&path);
                 }
             }
             Picker::Recording(id) => self.ui.file_menu(id)?,
             Picker::Export(id) => self.ui.export_dialog(&id)?,
+            Picker::ImportAudio => {
+                let files = native::open_files(
+                    self.ui.hwnd,
+                    "导入外部音频",
+                    "音频文件 (*.wav;*.m4a;*.mp3;*.ogg)",
+                    "*.wav;*.m4a;*.mp3;*.ogg",
+                    true,
+                )?;
+                let (ok, bad) = actions_v2::filter_audio_paths(files);
+                if !bad.is_empty() {
+                    self.ui.notice("仅支持 WAV / M4A / MP3 / OGG 音频，已忽略不支持的文件。", true);
+                }
+                if !ok.is_empty() {
+                    (self.ui.callback)(Action::ImportAudioFiles(ok));
+                }
+            }
+            Picker::MigrateStorage => {
+                let current = native::text(self.ui.editors[FOLDER]);
+                if let Some(path) = native::choose_folder(self.ui.hwnd, &current)? {
+                    let path = PathBuf::from(path);
+                    if !path.as_os_str().is_empty() {
+                        (self.ui.callback)(Action::MigrateStorageTo(path));
+                    }
+                }
+            }
+            Picker::CustomSound(ev) => {
+                let files = native::open_files(
+                    self.ui.hwnd,
+                    &format!("选择「{}」提示音", ev.name()),
+                    "WAV 音频 (*.wav)",
+                    "*.wav",
+                    false,
+                )?;
+                if let Some(path) = files.into_iter().next() {
+                    match crate::sound::validate_custom_file(&path) {
+                        Ok(()) => {
+                            let mut s = {
+                                let mut f = self.ui.form.borrow_mut();
+                                f.settings
+                                    .sound
+                                    .custom_files
+                                    .insert(ev.key().to_string(), path.clone());
+                                f.settings.sound.clone()
+                            };
+                            s.enabled = true;
+                            s.events.insert(ev.key().to_string(), true);
+                            crate::sound::play(&s, ev);
+                            self.ui.notice("自定义提示音已设置并试听，点击「保存设置」写入配置文件。", false);
+                            self.ui.update();
+                        }
+                        Err(e) => self.ui.notice(&e.to_string(), true),
+                    }
+                }
+            }
+            Picker::BatchExportFolder(ids, format, preset_id) => {
+                let current = native::text(self.ui.editors[FOLDER]);
+                if let Some(path) = native::choose_folder(self.ui.hwnd, &current)? {
+                    let folder = PathBuf::from(path);
+                    if !folder.as_os_str().is_empty() {
+                        (self.ui.callback)(Action::BatchExportTo(ids, format, preset_id, folder));
+                    }
+                }
+            }
+            Picker::ExportConfig => {
+                let mut settings = self.ui.form.borrow().settings.clone();
+                settings.folder = native::text(self.ui.editors[FOLDER]).trim().into();
+                settings.allowed_apps = Settings::parse_apps(&native::text(self.ui.editors[APPS]));
+                match crate::library2::export_bundle(&settings) {
+                    Ok(text) => match native::save_json(self.ui.hwnd)? {
+                        Some(path) => match std::fs::write(&path, text) {
+                            Ok(()) => self.ui.notice("配置已导出到所选 JSON 文件。", false),
+                            Err(e) => self.ui.notice(&format!("写入配置文件失败：{e}"), true),
+                        },
+                        None => {}
+                    },
+                    Err(e) => self.ui.notice(&format!("当前表单配置无效，无法导出：{e:#}"), true),
+                }
+            }
+            Picker::ImportConfig => {
+                let files = native::open_files(
+                    self.ui.hwnd,
+                    "导入 VoiceDrop 配置",
+                    "JSON 配置文件 (*.json)",
+                    "*.json",
+                    false,
+                )?;
+                if let Some(path) = files.into_iter().next() {
+                    match std::fs::read_to_string(&path) {
+                        Ok(text) => match crate::library2::parse_bundle(&text) {
+                            Ok(settings) => {
+                                (self.ui.callback)(Action::ImportConfigBundle(settings));
+                                self.ui.notice("配置文件校验通过，正在合并并应用…", false);
+                            }
+                            Err(e) => self.ui.notice(&format!("导入配置失败：{e:#}"), true),
+                        },
+                        Err(e) => self.ui.notice(&format!("无法读取配置文件：{e}"), true),
+                    }
+                }
+            }
         }
         self.ui.update();
         Ok(())
@@ -299,7 +490,7 @@ impl SettingsWindow {
                 f.rebuild();
                 (std::mem::take(&mut f.message), f.warning)
             };
-            native::set_text(self.ui.editors[SEARCH], "");
+            self.ui.set_native_text_guarded(self.ui.editors[SEARCH], "");
             self.show_history();
             self.ui.form.borrow_mut().review = Some(id);
             if previous.1 {
@@ -317,7 +508,6 @@ impl SettingsWindow {
             let mut form = self.ui.form.borrow_mut();
             form.history_loading = false;
             form.unavailable = unavailable;
-            // 录音在按下与松开按钮之间可能重新排序，不能把点击转给新占据这一行的文件。
             let reordered = !form
                 .history
                 .iter()
@@ -327,6 +517,9 @@ impl SettingsWindow {
                 form.seeking = None;
             }
             form.history = rows;
+            let ids: std::collections::HashSet<String> =
+                form.history.iter().map(|r| r.id.clone()).collect();
+            form.selected_ids.retain(|id| ids.contains(id));
             form.rebuild();
             (
                 reordered,
@@ -372,6 +565,7 @@ impl SettingsWindow {
 
     pub fn set_progress(&self, id: &str, progress: Progress) {
         let mut form = self.ui.form.borrow_mut();
+        let mut followed = false;
         if let Some(s) = &mut form.studio
             && s.id == id
             && !progress.duration.is_zero()
@@ -380,8 +574,10 @@ impl SettingsWindow {
                 Some(Control::Wave | Control::Handle(_))
             )
         {
-            s.cursor = (progress.position.as_secs_f32() / progress.duration.as_secs_f32())
-                .clamp(s.range.start, s.range.end);
+            let before = s.viewport.clone();
+            let frac = (progress.position.as_secs_f32() / progress.duration.as_secs_f32()).clamp(0., 1.);
+            s.update_play_cursor(frac);
+            followed = s.viewport != before;
         }
         let position_only = match &mut form.preview {
             Some((active, current)) if active == id => {
@@ -404,7 +600,9 @@ impl SettingsWindow {
             row.duration = Some(Ok(progress.duration));
         }
         drop(form);
-        if position_only {
+        if followed {
+            self.ui.invalidate();
+        } else if position_only {
             self.ui.invalidate_progress();
         } else {
             self.ui.invalidate();
@@ -440,14 +638,179 @@ impl SettingsWindow {
         if !self.ui.form.borrow().binding {
             return;
         }
+        let target = self
+            .ui
+            .form
+            .borrow_mut()
+            .binding_target
+            .take()
+            .unwrap_or(HotkeySlot::Main);
         self.ui.bind(false);
         if let Some(key) = key {
-            self.ui.form.borrow_mut().settings.hotkey = key;
-            self.ui.notice(
-                &format!("识别到 {}，保存后生效。", key.display_name()),
-                false,
-            );
+            self.ui.try_assign_hotkey(target, key);
         }
+    }
+
+    // ---- v2.0 主代理对接公开接口 ----
+
+    pub fn set_diagnostics(&mut self, report: &crate::diag::DiagReport) {
+        if self.ui.is_palette_open() {
+            self.ui.close_palette();
+        }
+        self.ui.close_studio();
+        let leaving_history = self.ui.form.borrow().page == Page::History;
+        {
+            let mut f = self.ui.form.borrow_mut();
+            f.diag_report = Some(report.clone());
+            f.page = Page::Diagnostics;
+            f.scroll = 0.;
+        }
+        if leaving_history {
+            (self.ui.callback)(Action::History(false));
+        }
+        self.ui.update();
+        self.ui.invalidate();
+    }
+
+    pub fn set_diag_text(&self, text: &str) {
+        self.ui.form.borrow_mut().diag_text = text.to_string();
+        self.ui.invalidate();
+    }
+
+    pub fn apply_imported_settings(&mut self, settings: &Settings) {
+        if self.ui.is_palette_open() {
+            self.ui.close_palette();
+        }
+        self.ui.close_studio();
+        let (history, startup, devices, meter, available, paused, loading, page, meta_id) = {
+            let mut f = self.ui.form.borrow_mut();
+            (
+                std::mem::take(&mut f.history),
+                f.startup,
+                std::mem::take(&mut f.devices),
+                std::mem::take(&mut f.meter),
+                f.available,
+                f.paused,
+                f.loading,
+                f.page,
+                f.meta_edit_id.clone(),
+            )
+        };
+        self.ui.populate(settings, startup, history);
+        {
+            let mut f = self.ui.form.borrow_mut();
+            f.devices = devices;
+            f.meter = meter;
+            f.available = available;
+            f.paused = paused;
+            f.loading = loading;
+            f.page = page;
+            f.meta_edit_id = meta_id;
+            f.rebuild();
+        }
+        self.ui.refresh_editor_hwnd_texts();
+        self.ui.apply_theme_to_window();
+        self.ui.update();
+        self.ui.notice("配置已导入并生效（录音保存目录保持不变）。", false);
+    }
+
+    pub fn show_onboarding(&self) {
+        self.ui.start_onboarding();
+        unsafe {
+            ShowWindow(self.ui.hwnd, SW_SHOW);
+            SetForegroundWindow(self.ui.hwnd);
+        }
+    }
+
+    pub fn show_diagnostics(&self) {
+        self.switch_page_public(Page::Diagnostics);
+    }
+
+    pub fn show_record_page(&self) {
+        self.ui.close_studio();
+        self.switch_page_public(Page::Record);
+    }
+
+    pub fn show_delivery_page(&self) {
+        self.switch_page_public(Page::Delivery);
+    }
+
+    pub fn show_preferences_page(&self) {
+        self.switch_page_public(Page::Preferences);
+    }
+
+    pub fn open_palette_page(&self, page: crate::palette::PalettePage) {
+        use crate::palette::PalettePage::*;
+        match page {
+            Record => self.show_record_page(),
+            Delivery => self.show_delivery_page(),
+            History => self.show_history(),
+            Diagnostics => self.show_diagnostics(),
+            Onboarding => self.show_onboarding(),
+        }
+    }
+
+    fn switch_page_public(&self, page: Page) {
+        self.ui.close_studio();
+        if self.is_palette_open() {
+            self.ui.close_palette();
+        }
+        self.ui.clear_input(|_| true);
+        self.ui.click(Control::Nav(page));
+    }
+
+    pub fn open_studio_clip(&self, id: &str) {
+        if self.is_palette_open() {
+            self.ui.close_palette();
+        }
+        if !self.viewing_history() {
+            self.ui.click(Control::Nav(Page::History));
+        }
+        if self.ui.form.borrow().studio.is_some() {
+            self.ui.close_studio();
+        }
+        self.ui.open_studio(id.to_string());
+        unsafe {
+            if IsIconic(self.ui.hwnd) != 0 {
+                ShowWindow(self.ui.hwnd, SW_RESTORE);
+            } else {
+                ShowWindow(self.ui.hwnd, SW_SHOW);
+            }
+            SetForegroundWindow(self.ui.hwnd);
+        }
+    }
+
+    pub fn set_queue_status(&self, active_count: usize, queued_count: usize, failed_count: usize, detail: &str) {
+        {
+            let mut f = self.ui.form.borrow_mut();
+            f.queue.active = active_count;
+            f.queue.queued = queued_count;
+            f.queue.failed = failed_count;
+            f.queue.detail = detail.to_string();
+        }
+        self.ui.invalidate();
+    }
+
+    pub fn toggle_palette(&self) {
+        self.ui.toggle_palette();
+    }
+
+    pub fn close_palette(&self) {
+        self.ui.close_palette();
+    }
+
+    pub fn is_palette_open(&self) -> bool {
+        self.ui.is_palette_open()
+    }
+
+    /// 供主循环或测试直接设置命令面板查询词（同步原生输入框）。
+    pub fn set_palette_query(&self, query: &str) {
+        self.ui.set_palette_query(query);
+    }
+
+    /// 按预设 id 将当前 Studio 的 EditDoc 套用导出预设（供外部快捷入口调用）。
+    pub fn apply_preset_to_studio(&self, preset_id: &str) {
+        self.ui.apply_studio_preset_by_id(preset_id);
     }
 }
 
@@ -455,6 +818,8 @@ impl Drop for SettingsWindow {
     fn drop(&mut self) {
         self.ui.frames.stop();
         unsafe {
+            KillTimer(self.ui.hwnd, DEVICE_TIMER);
+            KillTimer(self.ui.hwnd, BIND_TIMER);
             DestroyWindow(self.ui.hwnd);
             if !self.ui.font.get().is_null() {
                 DeleteObject(self.ui.font.get());
@@ -476,11 +841,22 @@ impl Ui {
             loading: true,
             ..Form::default()
         };
-        self.form.borrow_mut().rebuild();
+        {
+            let mut f = self.form.borrow_mut();
+            actions_v2::load_rule_texts(&mut f);
+            actions_v2::load_preset_texts(&mut f);
+            if let Some(row) = f.history.iter().find(|r| r.deleted_at.is_none()) {
+                let id = row.id.clone();
+                actions_v2::load_row_meta_texts(&mut f, &id);
+            }
+            f.rebuild();
+        }
+        self.bound_fields.borrow_mut().fill(None);
+        self.active_field.set(None);
         self.clear_input(|_| true);
-        native::set_text(self.editors[0], &settings.allowed_apps.join(", "));
-        native::set_text(self.editors[1], &settings.folder.to_string_lossy());
-        native::set_text(self.editors[SEARCH], "");
+        self.set_native_text_guarded(self.editors[APPS], &settings.allowed_apps.join(", "));
+        self.set_native_text_guarded(self.editors[FOLDER], &settings.folder.to_string_lossy());
+        self.set_native_text_guarded(self.editors[SEARCH], "");
         self.update();
     }
 
@@ -494,7 +870,11 @@ impl Ui {
     }
 
     fn hide(&self) {
+        if self.is_palette_open() {
+            self.close_palette();
+        }
         self.form.borrow_mut().review = None;
+        self.form.borrow_mut().meta_modal = None;
         self.bind(false);
         self.end_test();
         if self.form.borrow().page == Page::History {
@@ -558,8 +938,19 @@ impl Ui {
         let mut settings = f.settings.clone();
         let startup = f.startup;
         drop(f);
-        settings.folder = native::text(self.editors[1]).trim().into();
-        settings.allowed_apps = Settings::parse_apps(&native::text(self.editors[0]));
+        settings.folder = native::text(self.editors[FOLDER]).trim().into();
+        settings.allowed_apps = Settings::parse_apps(&native::text(self.editors[APPS]));
+        if let Err(e) = settings.validate() {
+            self.notice(&format!("设置未通过校验，请修正后再保存：{e:#}"), true);
+            return;
+        }
+        {
+            let mut f = self.form.borrow_mut();
+            f.settings.folder = settings.folder.clone();
+            f.settings.allowed_apps = settings.allowed_apps.clone();
+            f.saved = Some((settings.clone(), startup));
+            f.text_dirty = false;
+        }
         (self.callback)(Action::Save(settings, startup));
     }
 
@@ -609,7 +1000,7 @@ impl Ui {
     }
 
     fn file_menu(&self, id: String) -> Result<()> {
-        let (index, path, original) = {
+        let (index, path, original, mode, in_trash) = {
             let form = self.form.borrow();
             let Some((index, row)) = form
                 .list
@@ -621,7 +1012,7 @@ impl Ui {
             else {
                 return Ok(());
             };
-            (index, row.path.clone(), row.original)
+            (index, row.path.clone(), row.original, form.settings.codex_mode(), row.deleted_at.is_some())
         };
         let anchor = self
             .hits
@@ -630,18 +1021,38 @@ impl Ui {
             .find(|hit| hit.control == Control::More(index))
             .map(|hit| hit.area);
         if let Some(anchor) = anchor {
-            let actions = [
-                "在文件夹中显示".to_owned(),
-                if original {
-                    "另存为 WAV…"
-                } else {
-                    "另存一份…"
-                }
-                .to_owned(),
-                "编辑标题".to_owned(),
-                "剪辑与导出…".to_owned(),
-            ];
+            let actions = if in_trash {
+                vec![
+                    "还原这条录音".to_owned(),
+                    "彻底删除（不可恢复）".to_owned(),
+                    "编辑标签与备注".to_owned(),
+                ]
+            } else {
+                vec![
+                    "在文件夹中显示".to_owned(),
+                    if original {
+                        "另存为 WAV…"
+                    } else {
+                        "另存一份…"
+                    }
+                    .to_owned(),
+                    "编辑标题".to_owned(),
+                    "剪辑与导出…".to_owned(),
+                    format!("按默认方式投递（{}）", mode.label()),
+                    "移入回收站".to_owned(),
+                    "编辑标签与备注".to_owned(),
+                ]
+            };
             match native::menu(self, anchor, &actions, None)? {
+                Some(0) if in_trash => {
+                    (self.callback)(Action::RestoreBatch(vec![id]));
+                }
+                Some(1) if in_trash => {
+                    if self.confirm_twice(&format!("purge:{id}"), "彻底删除不可恢复，请再次确认。") {
+                        (self.callback)(Action::PurgeBatch(vec![id]));
+                    }
+                }
+                Some(2) if in_trash => self.open_meta_modal(id),
                 Some(0) => (self.callback)(Action::Reveal(id)),
                 Some(1) => {
                     if let Some(destination) = native::save_as(self.hwnd, &path, false)? {
@@ -653,6 +1064,9 @@ impl Ui {
                     self.edit_value(TITLE);
                 }
                 Some(3) => self.open_studio(id),
+                Some(4) => (self.callback)(Action::DeliverClip(id, mode)),
+                Some(5) => (self.callback)(Action::Trash(id)),
+                Some(6) => self.open_meta_modal(id),
                 _ => {}
             }
         }
@@ -673,13 +1087,63 @@ impl Ui {
 
     fn click(&self, control: Control) {
         use Control::*;
+        if self.is_palette_open() {
+            if let PaletteItem(i) = control {
+                self.palette_click(i);
+            }
+            return;
+        }
+        if self.form.borrow().onboarding.is_some() {
+            let allowed = matches!(
+                control,
+                OnbNext
+                    | OnbPrev
+                    | OnbSkip
+                    | OnbFinish
+                    | OnbDevice(_)
+                    | OnbDefaultDevice
+                    | OnbTest
+                    | OnbRecheckConflict
+                    | OnbMode(_)
+                    | OnbSkipTestNext
+                    | Minimize
+            );
+            if !allowed {
+                return;
+            }
+            if control == Minimize {
+                unsafe { ShowWindow(self.hwnd, SW_MINIMIZE) };
+                return;
+            }
+            self.notice("", false);
+            self.handle_v2_click(control);
+            return;
+        }
+        if self.form.borrow().meta_modal.is_some() {
+            let allowed = matches!(
+                control,
+                Field(_) | Edit(_) | MetaSaveAll | MetaClose | Minimize
+            );
+            if !allowed {
+                return;
+            }
+            if control == Minimize {
+                unsafe { ShowWindow(self.hwnd, SW_MINIMIZE) };
+                return;
+            }
+            self.handle_v2_click(control);
+            return;
+        }
+
         self.form.borrow_mut().review = None;
         let binding = self.form.borrow().binding;
-        self.bind(false);
+        if control != Bind {
+            self.bind(false);
+        }
         self.notice("", false);
         if !matches!(
             control,
-            Test | StopTest | Minimize | Close | Cancel | StartRecording
+            Test | StopTest | Minimize | Close | Cancel | StartRecording | OnbTest
         ) {
             self.end_test();
         }
@@ -771,7 +1235,10 @@ impl Ui {
                 let mut f = self.form.borrow_mut();
                 f.startup = !f.startup;
             }
-            Bind => self.bind(!binding),
+            Bind => {
+                self.form.borrow_mut().binding_target = Some(HotkeySlot::Main);
+                self.bind(!binding);
+            }
             Mode(m) => self.form.borrow_mut().settings.mode = m,
             Format(format) => self.form.borrow_mut().settings.format = format,
             Codex(mode) => self.form.borrow_mut().settings.set_codex_mode(mode),
@@ -821,7 +1288,9 @@ impl Ui {
                     });
                 }
             }
-            Scroll | Seek(_) | Handle(_) | Wave | Pan | MeterArea => {}
+            Scroll | Seek(_) | Handle(_) | Wave | Pan | MeterArea | Slider(_) => {}
+            Field(field) => self.focus_field(field),
+            _ => self.handle_v2_click(control),
         }
         self.update();
     }
@@ -848,6 +1317,7 @@ impl Ui {
     fn update(&self) {
         let layout = self.layout();
         self.form.borrow_mut().scroll = layout.offset;
+        self.apply_theme_to_window();
         self.position_editors(layout);
         self.invalidate();
     }
@@ -861,6 +1331,9 @@ impl Ui {
     }
 
     fn scroll(&self, offset: f32) {
+        if self.modal_blocks_base() {
+            return;
+        }
         self.form.borrow_mut().scroll = offset;
         self.hover.set(None);
         if self.focus.get().is_some_and(Control::is_row) {
@@ -896,11 +1369,61 @@ impl Ui {
     }
 
     fn key(&self, vk: u16) {
+        if vk == VK_K && unsafe { GetKeyState(VK_CONTROL as i32) } < 0 {
+            self.toggle_palette();
+            return;
+        }
+        if self.is_palette_open() {
+            self.palette_key(vk);
+            return;
+        }
+        if self.form.borrow().onboarding.is_some() {
+            self.onboarding_key(vk);
+            return;
+        }
+        if self.form.borrow().meta_modal.is_some()
+            && vk == VK_ESCAPE
+            && self.active_field.get().is_none()
+        {
+            self.close_meta_modal();
+            return;
+        }
         if self.form.borrow().binding {
             if vk == VK_ESCAPE {
                 self.bind(false);
             }
             return;
+        }
+        let pool_field = self.active_field.get().or_else(|| {
+            if let Some(Control::Edit(slot)) = self.focus.get()
+                && slot >= 6
+            {
+                return self.layout().editor_fields.get(slot).copied().flatten();
+            }
+            None
+        });
+        if let Some(field) = pool_field
+            && !matches!(
+                field,
+                FieldId::Apps
+                    | FieldId::Folder
+                    | FieldId::Search
+                    | FieldId::Title
+                    | FieldId::Start
+                    | FieldId::End
+            )
+        {
+            match vk {
+                VK_RETURN => {
+                    self.commit_field(field);
+                    return;
+                }
+                VK_ESCAPE => {
+                    self.edit_escape(field);
+                    return;
+                }
+                _ => {}
+            }
         }
         if self.studio_key(vk) {
             return;
@@ -946,22 +1469,23 @@ impl Ui {
             VK_ESCAPE if self.form.borrow().preview.is_some() => (self.callback)(Action::Stop),
             VK_ESCAPE => self.hide(),
             VK_TAB => {
-                let order: Vec<_> = self
-                    .hits
-                    .borrow()
-                    .iter()
-                    .map(|h| h.control)
-                    .filter(|id| {
-                        !matches!(
-                            id,
-                            Control::Scroll
-                                | Control::Minimize
-                                | Control::Seek(_)
-                                | Control::Wave
-                                | Control::Details(_)
-                        )
-                    })
-                    .collect();
+                let mut order: Vec<Control> = Vec::new();
+                for h in self.hits.borrow().iter() {
+                    let id = h.control;
+                    if matches!(
+                        id,
+                        Control::Scroll
+                            | Control::Minimize
+                            | Control::Seek(_)
+                            | Control::Wave
+                            | Control::Details(_)
+                    ) {
+                        continue;
+                    }
+                    if !order.contains(&id) {
+                        order.push(id);
+                    }
+                }
                 if order.is_empty() {
                     return;
                 }
@@ -975,6 +1499,8 @@ impl Ui {
                 let id = order[next];
                 if let Control::Edit(index) = id {
                     self.focus_editor(index);
+                } else if let Control::Field(field) = id {
+                    self.focus_field(field);
                 } else {
                     unsafe {
                         SetFocus(self.hwnd);
@@ -990,6 +1516,12 @@ impl Ui {
                     .filter(|id| self.hits.borrow().iter().any(|hit| hit.control == *id));
                 if let Some(Control::Play(i)) = self.focus.get() {
                     self.catalog_action(Control::Play(i), i);
+                } else if let Some(Control::Slider(id)) = self.focus.get() {
+                    if vk == VK_SPACE {
+                        self.invalidate();
+                    } else {
+                        self.click(Control::Slider(id));
+                    }
                 } else if let Some(id) = focused {
                     self.click(id);
                 } else if vk == VK_SPACE
@@ -999,7 +1531,13 @@ impl Ui {
                 }
             }
             VK_LEFT | VK_RIGHT => {
-                if let Some((id, p)) = &self.form.borrow().preview
+                if let Some(Control::Slider(id)) = self.focus.get() {
+                    let cur = slider_value(&self.form.borrow(), id);
+                    let (min, max, step) = slider_bounds(id);
+                    let delta = if vk == VK_LEFT { -step } else { step };
+                    let next = (cur + delta).clamp(min, max);
+                    self.apply_slider(id, slider_fraction(id, next), false);
+                } else if let Some((id, p)) = &self.form.borrow().preview
                     && !p.duration.is_zero()
                 {
                     let offset = if vk == VK_LEFT { -5. } else { 5. };
@@ -1019,5 +1557,15 @@ impl Ui {
             }
             _ => {}
         }
+    }
+}
+
+fn slider_value(f: &Form, id: SliderId) -> f32 {
+    match id {
+        SliderId::MicGain => f.settings.audio.mic_gain,
+        SliderId::SystemGain => f.settings.audio.system_gain,
+        SliderId::GateDb => f.settings.audio.gate_threshold_db,
+        SliderId::DocGain => f.studio.as_ref().map_or(0., |s| s.doc.gain_db),
+        SliderId::SoundVolume => f.settings.sound.volume,
     }
 }

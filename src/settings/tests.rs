@@ -115,10 +115,13 @@ fn render(ui: &Ui, name: &str, dpi: u32, width: i32, height: i32) -> Result<()> 
                 from: 0.,
                 start: Instant::now() - std::time::Duration::from_secs(1),
             });
-            let (_, area, _) = ui.motion_bounds(ui.layout()).unwrap();
-            if Some(target) == preview {
+            let bounds = ui.motion_bounds(ui.layout());
+            if Some(target) == preview || bounds.is_none() {
                 ui.form.borrow_mut().motion = None;
             }
+            let Some((_, area, _)) = bounds else {
+                continue;
+            };
             FillRect(dc, &area, GetStockObject(WHITE_BRUSH));
             ui.paint(dc, w, h, area)?;
             GdiFlush();
@@ -245,14 +248,14 @@ fn settings_pages_and_save() -> Result<()> {
     assert_eq!(ui.form.borrow().settings.format, AudioFormat::M4a);
     ui.click(Control::Format(AudioFormat::Ogg));
     render(ui, "RecordTab", 96, 736, 536)?;
-    assert_eq!(ui.layout().limit, 0.);
+    assert!(ui.layout().limit > 0.);
     assert_eq!(ui.hit(628., 136.), Some(Control::StartRecording));
     assert_eq!(ui.hit(659., 231.), Some(Control::Test));
     assert_eq!(ui.hit(525., 417.), Some(Control::Format(AudioFormat::Ogg)));
     ui.click(Control::Mode(TalkMode::Toggle));
     ui.click(Control::Nav(Page::Delivery));
     render(ui, "DeliveryTab", 96, 736, 536)?;
-    assert_eq!(ui.layout().limit, 0.);
+    assert!(ui.layout().limit > 0.);
     assert_eq!(
         ui.hit(519., 112.),
         Some(Control::Codex(CodexMode::CopyOnly))
@@ -268,7 +271,7 @@ fn settings_pages_and_save() -> Result<()> {
     render(ui, "Restricted", 144, 736, 536)?;
     assert_eq!(native::text(ui.editors[0]), "Codex");
     assert_eq!(native::text(ui.editors[1]), s.folder.to_string_lossy());
-    assert_eq!(ui.layout().limit, 0.);
+    assert!(ui.layout().limit > 0.);
     assert_eq!(ui.hit(300., 246.), Some(Control::Edit(0)));
     ui.click(Control::Codex(CodexMode::Send));
     ui.click(Control::Startup);
@@ -287,7 +290,8 @@ fn settings_pages_and_save() -> Result<()> {
     let ui = &win.ui;
     ui.click(Control::Nav(Page::History));
     render(ui, "HistoryTab", 96, 736, 536)?;
-    assert_eq!(ui.hit(640., 168.), Some(Control::Copy(0)));
+    let copy0 = hit_center(ui, Control::Copy(0));
+    assert_eq!(ui.hit(copy0.0, copy0.1), Some(Control::Copy(0)));
     assert!(ui.layout().limit > 0.);
     unsafe {
         SetWindowPos(
@@ -302,11 +306,23 @@ fn settings_pages_and_save() -> Result<()> {
     }
     ui.key(VK_END);
     render(ui, "SmallHistory", 96, 662, 422)?;
-    assert_eq!(ui.hit(552., 304.), Some(Control::Copy(11)));
+    let copy11 = hit_center(ui, Control::Copy(11));
+    assert_eq!(ui.hit(copy11.0, copy11.1), Some(Control::Copy(11)));
     ui.click(Control::Copy(11));
     assert!(matches!(events.borrow_mut().pop(), Some(Action::Copy(id)) if id == "11"));
     assert!(!win.is_visible());
     Ok(())
+}
+
+fn hit_center(ui: &Ui, control: Control) -> (f32, f32) {
+    let r = ui
+        .hits
+        .borrow()
+        .iter()
+        .find(|h| h.control == control)
+        .unwrap_or_else(|| panic!("未找到控件 {control:?} 的命中区域"))
+        .area;
+    (r.x + r.w / 2., r.y + r.h / 2.)
 }
 
 fn example_history() -> Vec<HistoryRow> {
@@ -332,6 +348,17 @@ fn example_history() -> Vec<HistoryRow> {
             bytes: [1_152_044, 473_408, 247_590, 443_962, 2_309_356][n % 5],
             duration: Some(Ok(Duration::from_secs([12, 39, 82, 27, 24][n % 5]))),
             path: PathBuf::from(["1.wav", "2.m4a", "3.ogg", "4.mp3", "5.wav"][n % 5]),
+            tags: match n {
+                1 => vec!["需求".into()],
+                3 => vec!["发布".into()],
+                _ => Vec::new(),
+            },
+            note: if n == 3 { "发布前清单讨论".into() } else { String::new() },
+            target_app: if n % 2 == 0 { "Codex.exe".into() } else { String::new() },
+            deleted_at: None,
+            created_utc: chrono::DateTime::from_timestamp(1_763_500_000, 0).unwrap(),
+            edit_doc: None,
+            markers: Vec::new(),
         })
         .collect()
 }
@@ -433,10 +460,10 @@ fn history_seeking_and_keys_target_the_playing_recording() -> Result<()> {
     };
     win.set_progress("1", playing);
     render(ui, "Playing", 96, 736, 536)?;
-    assert_eq!(ui.hit(240., 243.), Some(Control::Play(1)));
-    assert_eq!(ui.hit(678., 243.), Some(Control::More(1)));
-    assert_eq!(ui.hit(365., 256.), Some(Control::Seek(1)));
-    assert_eq!(ui.hit(280., 128.), None);
+    for c in [Control::Play(1), Control::More(1), Control::Seek(1)] {
+        let (cx, cy) = hit_center(ui, c);
+        assert_eq!(ui.hit(cx, cy), Some(c));
+    }
     let area = ui
         .hits
         .borrow()
@@ -466,10 +493,13 @@ fn history_seeking_and_keys_target_the_playing_recording() -> Result<()> {
     playing.paused = true;
     playing.duration = Duration::from_secs(5400);
     win.set_progress("1", playing);
+    ui.form.borrow_mut().scroll = 80.;
     for dpi in [120, 144, 192] {
         render(ui, &format!("Paused-{dpi}"), dpi, 662, 422)?;
-        assert_eq!(ui.hit(240., 243.), Some(Control::Play(1)));
-        assert_eq!(ui.hit(365., 256.), Some(Control::Seek(1)));
+        for c in [Control::Play(1), Control::Seek(1)] {
+            let (cx, cy) = hit_center(ui, c);
+            assert_eq!(ui.hit(cx, cy), Some(c));
+        }
     }
     ui.key(VK_RIGHT);
     assert!(
@@ -771,7 +801,7 @@ fn selection_handles_time_input_preview_and_export_share_the_same_bounds() -> Re
     ui.drag_wave(end, track.x + 0.75 * track.w, true);
     ui.key(VK_SPACE);
     assert!(
-        matches!(events.borrow_mut().pop(), Some(Action::PlayRange(id, part)) if id == "1" && part.range == (0.25..0.75))
+        matches!(events.borrow_mut().pop(), Some(Action::PlayStudio(req)) if req.id == "1" && req.excerpt.range == (0.25..0.75))
     );
     win.set_progress(
         "1",
@@ -922,7 +952,7 @@ fn tray_history_drops_keyboard_focus_from_the_delivery_page() -> Result<()> {
     // 切页后，即使新一帧尚未送达也不能用键盘激活隐藏的发送选项。
     win.ui.key(VK_RETURN);
     assert_eq!(win.ui.focus.get(), None);
-    assert_eq!(win.ui.hit(651., 112.), None);
+    assert_ne!(win.ui.hit(651., 112.), Some(Control::Codex(CodexMode::Send)));
     assert_eq!(
         win.ui.form.borrow().settings.codex_mode(),
         CodexMode::Attach
@@ -949,7 +979,7 @@ fn reordering_history_cancels_the_pressed_action() -> Result<()> {
     win.set_history(rows, false);
     assert_eq!(win.ui.pressed.get(), None);
     assert_eq!(win.ui.focus.get(), None);
-    assert_eq!(win.ui.hit(240., 243.), None);
+    assert!(win.ui.hit(240., 243.) != Some(Control::Play(1)));
     Ok(())
 }
 

@@ -1,6 +1,5 @@
 use super::*;
 
-// 进度和总时长使用相同的位数，跨过整十分钟或整小时也不会挤动标题。
 fn clock(seconds: u64, total: u64) -> String {
     if total >= 3600 {
         let width = (total / 3600).ilog10() as usize + 1;
@@ -25,75 +24,6 @@ pub(super) fn file_size(bytes: u64) -> String {
 }
 
 impl View<'_> {
-    pub(super) fn library_tools(&mut self) {
-        let search = self.layout.search();
-        let group = rect(LEFT, TOP, 232., 38.);
-        self.c.fill(group, 10., WELL);
-        for (i, (filter, title)) in [
-            (Filter::All, "全部"),
-            (Filter::Favorites, "收藏"),
-            (Filter::Pending, "待处理"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let r = rect(group.x + 3. + i as f32 * 75.3, group.y + 3., 75.3, 32.);
-            let id = Show(filter);
-            let active = self.form.list.filter == filter;
-            self.item(
-                id,
-                r,
-                match filter {
-                    Filter::Favorites => "查看收藏，收藏的录音不会被自动清理",
-                    Filter::Pending => "查看录音中断或尚未成功投递的文件",
-                    Filter::All => "查看全部录音",
-                },
-            );
-            if active || self.hover == Some(id) || self.focus == Some(id) {
-                let bg = if active { 0x3c3c41 } else { 0x28282c };
-                self.c
-                    .panel(r, 7., bg, if self.focus == Some(id) { ACCENT } else { bg });
-            }
-            self.c.text(
-                r,
-                title,
-                if active { Font::Primary } else { Font::Button },
-                if active { INK } else { SUB },
-            );
-        }
-        self.item(
-            Edit(SEARCH),
-            rect(search.x, search.y, search.w - 29., search.h),
-            "按标题、日期或格式查找，Ctrl + F",
-        );
-        self.c.panel(search, 9., WELL, self.border(Edit(SEARCH)));
-        self.c.text(
-            rect(search.x + 9., TOP, 19., 38.),
-            "\u{e721}",
-            Font::Tool,
-            SUB,
-        );
-        if self.form.list.query.is_empty() && self.focus != Some(Edit(SEARCH)) {
-            self.c.text(
-                rect(search.x + 35., TOP, search.w - 42., 38.),
-                if search.w < 203. {
-                    "搜索录音"
-                } else {
-                    "搜索标题、日期或格式"
-                },
-                Font::Detail,
-                0x99999f,
-            );
-        } else if !self.form.list.query.is_empty() {
-            self.tool(
-                ClearSearch,
-                rect(search.x + search.w - 29., TOP + 5., 26., 28.),
-                "\u{e894}",
-                "清空搜索",
-            );
-        }
-    }
-
     pub(super) fn star(&mut self, id: Control, area: Rect, favorite: bool) {
         let hot = self.hover == Some(id) || self.focus == Some(id);
         self.item(
@@ -106,168 +36,154 @@ impl View<'_> {
             },
         );
         if hot {
-            self.c.fill(area, 8., HOVER);
+            self.c.fill(area, 8., self.pal.hover);
         }
         self.c.text(
             area,
             if favorite { "\u{e735}" } else { "\u{e734}" },
             Font::Icon,
             if favorite {
-                0xffc283
+                self.pal.warn
             } else if hot {
-                INK
+                self.pal.ink
             } else {
-                SUB
+                self.pal.sub
             },
         );
     }
 
-    pub(super) fn history(&mut self) -> windows::core::Result<()> {
+    pub(super) fn history_rows(&mut self) -> windows::core::Result<()> {
         let page = self.layout.page;
         if self.form.list.rows.is_empty() {
-            let center = page.y + page.h.min(294.) / 2.;
-            for (i, h) in [10., 22., 30., 18., 36., 25., 12.].iter().enumerate() {
-                self.c.fill(
-                    rect(
-                        LEFT + page.w / 2. - 19. + i as f32 * 6.,
-                        center - 17. - h / 2.,
-                        3.,
-                        *h,
-                    ),
-                    1.5,
-                    ACCENT,
-                );
-            }
+            let center = page.y + (page.h.min(240.) / 2.).max(40.);
+            let pal = self.pal;
+            let title = if self.form.history_loading {
+                "正在读取录音…"
+            } else if self.form.library_query.in_trash {
+                "最近删除为空"
+            } else if !self.form.list.query.is_empty()
+                || !self.form.library_query.tags.is_empty()
+                || self.form.library_query.format.is_some()
+            {
+                "没有匹配筛选条件的录音"
+            } else {
+                "还没有录音，可导入外部音频或开始录音"
+            };
             self.c.text(
-                rect(LEFT, center + 10., page.w, 24.),
-                if self.form.history_loading {
-                    "正在读取录音…"
-                } else if !self.form.list.query.is_empty() {
-                    "没有匹配的录音"
-                } else if self.form.list.filter == Filter::Favorites {
-                    "点星标收藏录音，收藏后不会自动清理"
-                } else if self.form.list.filter == Filter::Pending {
-                    "没有待处理的录音"
-                } else if self.form.unavailable {
-                    "暂时没有可用录音"
-                } else {
-                    "还没有录音"
-                },
-                Font::Button,
-                SUB,
+                rect(LEFT + 12., center - 20., page.w - 24., 30.),
+                title,
+                Font::Body,
+                pal.sub,
+            );
+            self.button(
+                ImportAudio,
+                rect(LEFT + page.w / 2. - 60., center + 18., 120., 36.),
+                "导入外部音频",
+                "导入 WAV / M4A / MP3 / OGG 音频",
+                false,
             );
             return Ok(());
         }
         for i in self.layout.row_slots(self.form.list.rows.len()) {
-            let row = self.form.row(i).unwrap();
-            let y = self.layout.row_y(i);
-            if !self.layout.visible(i) {
+            if i >= self.form.list.rows.len() || !self.layout.visible(i) {
                 continue;
             }
+            let row = self.form.row(i).unwrap();
+            let y = self.layout.row_y(i);
+            let pal = self.pal;
+            let selected = self.form.selected_ids.contains(&row.id);
+            let card = rect(LEFT, y, page.w, ROW - 8.);
             let active = self.form.progress(i);
-            let playing = active.is_some_and(|p| !p.paused);
-            let area = rect(LEFT, y, page.w, 66.);
+            self.c.fill(card, 13., pal.bg);
             if active.is_some() {
-                self.c.panel(area, 14., BG, 0x815046);
-            } else {
-                self.c.fill(area, 14., BG);
+                self.c.fill(rect(LEFT + 4., y + 14., 3., ROW - 36.), 1.5, pal.accent);
             }
-            let play = rect(LEFT + 15., y + 14., 38., 38.);
-            let hint = if playing {
-                "暂停试听"
-            } else if active.is_some() {
-                "继续试听"
-            } else {
-                "试听录音，Ctrl + C 复制文件，Ctrl + Enter 剪辑"
-            };
-            self.item(Play(i), play, hint);
-            let hot = self.hover == Some(Play(i));
-            let color = if active.is_some() {
-                if hot { 0xff9a82 } else { ACCENT }
-            } else if hot {
-                0x48484d
-            } else {
-                0x36363b
-            };
-            let circle = if self.pressed == Some(Play(i)) {
-                play.inset(1.5)
-            } else {
-                play
-            };
-            if self.focus == Some(Play(i)) {
-                self.c.fill(circle.inset(-2.), 21., ACCENT);
-                self.c.fill(circle.inset(-1.), 20., BG);
+            if selected {
+                self.c.fill(rect(LEFT, y + 10., 3., ROW - 28.), 1.5, pal.accent);
             }
-            self.c.fill(circle, 19., color);
+            if self.focus.and_then(Control::row_index) == Some(i) {
+                self.c.fill(rect(LEFT + 2., y, 2., ROW - 8.), 1., pal.accent);
+            }
+
+            // 多选复选框
+            let check = rect(LEFT + 10., y + 23., 26., 26.);
+            self.item(SelectRow(i), check, "勾选批量操作（Ctrl 切换单条，Shift 范围连选）");
+            self.c.panel(
+                check,
+                6.,
+                if selected { pal.accent } else { pal.well },
+                if selected { pal.accent } else { pal.sub },
+            );
+            if selected {
+                self.c.text(check, "✓", Font::Button, pal.accent_text);
+            }
+
+            let play = rect(LEFT + 36., y + 17., 38., 38.);
+            let playing = active.is_some_and(|p| !p.paused);
+            self.item(
+                Play(i),
+                play,
+                if playing { "暂停试听" } else if active.is_some() { "继续试听" } else { "试听录音（Ctrl+点击行可多选）" },
+            );
+            self.c.fill(play, 19., if active.is_some() { pal.accent } else { pal.well });
             self.c.text(
-                rect(
-                    play.x + if playing { 0. } else { 1. },
-                    play.y,
-                    play.w,
-                    play.h,
-                ),
+                rect(play.x + if playing { 0. } else { 1. }, play.y, play.w, play.h),
                 if playing { "\u{e769}" } else { "\u{e768}" },
                 Font::Icon,
-                if active.is_some() { 0x291611 } else { INK },
+                if active.is_some() { pal.accent_text } else { pal.ink },
             );
+
             self.history_details(i)?;
+
+            // 右侧固定宽度动作列，起点严格晚于 detail_area 右边界。
             let right = LEFT + page.w;
-            let small = page.w < 495.;
-            let copy_w = if small { 61. } else { 86. };
-            let copy_x = right - if small { 101. } else { 134. };
-            let tool_w = if small { 26. } else { 32. };
-            let trim_x = copy_x - tool_w - 5.;
-            self.star(
-                Favorite(i),
-                rect(trim_x - tool_w - 1., y + 17., tool_w, 32.),
-                row.favorite,
-            );
-            self.tool(
-                Trim(i),
-                rect(trim_x, y + 17., tool_w, 32.),
-                "\u{e8c6}",
-                "剪辑录音，试听或导出选区",
-            );
+            let aw = self.layout.actions_width();
+            let cx = right - aw;
+            self.star(Favorite(i), rect(cx, y + 19., 30., 34.), row.favorite);
             self.button(
-                Copy(i),
-                rect(copy_x, y + 15., copy_w, 36.),
-                if small {
-                    if row.pending { "重试" } else { "复制" }
-                } else if row.pending {
-                    "重试复制"
-                } else {
-                    "复制文件"
-                },
-                if row.pending {
-                    "重试后只复制文件，不自动发送"
-                } else {
-                    "复制后按 Ctrl + V 粘贴文件"
-                },
-                row.pending,
+                OpenMeta(i),
+                rect(cx + 34., y + 20., 30., 32.),
+                "签",
+                "编辑这条录音的标签与文字备注",
+                false,
             );
-            self.tool(
-                More(i),
-                rect(right - if small { 38. } else { 43. }, y + 16., tool_w, 34.),
-                "\u{e712}",
-                "更多操作 · 定位、另存、编辑标题",
-            );
+            self.tool(Trim(i), rect(cx + 68., y + 19., 30., 34.), "\u{e8c6}", "在 Studio 2.0 剪辑录音");
+            let copy_w = (aw - 140.).max(50.);
+            if row.deleted_at.is_some() {
+                self.button(
+                    Copy(i),
+                    rect(cx + 102., y + 17., copy_w, 36.),
+                    "还原",
+                    "从最近删除还原此录音",
+                    false,
+                );
+            } else {
+                self.button(
+                    Copy(i),
+                    rect(cx + 102., y + 17., copy_w, 36.),
+                    if row.pending { "重试" } else { "复制" },
+                    if row.pending { "重试投递/导出" } else { "复制录音文件到剪贴板" },
+                    row.pending,
+                );
+            }
+            self.tool(More(i), rect(right - 34., y + 19., 30., 34.), "\u{e712}", "更多：投递、另存、回收站");
         }
         Ok(())
     }
 
     pub(super) fn history_details(&mut self, i: usize) -> windows::core::Result<()> {
-        let row = self.form.row(i).unwrap();
-        let y = self.layout.row_y(i);
+        let Some(row) = self.form.row(i) else { return Ok(()) };
+        let area = self.layout.detail_area(i);
+        let x = area.x;
+        let ay = area.y;
+        let dw = area.w;
+        let pal = self.pal;
         let active = self.form.progress(i);
-        let x = LEFT + 67.;
-        let right = LEFT + self.layout.page.w;
-        let w = right - self.layout.actions_width() - x - 5.;
         let mut length = String::new();
-        let mut detail = None;
         let mut seek = None;
         if let Some(progress) = active {
             if progress.duration.is_zero() {
-                detail = Some("正在打开录音…".to_owned());
+                length = "…".into();
             } else {
                 let total = progress.duration.as_secs_f32();
                 let fraction = self
@@ -276,85 +192,77 @@ impl View<'_> {
                     .unwrap_or(progress.position.as_secs_f32() / total)
                     .clamp(0., 1.);
                 let seconds = (fraction * total) as u64;
-                let total = (total.round() as u64).max(1);
-                length = format!("{} / {}", clock(seconds, total), clock(total, total));
+                let total_u = (total.round() as u64).max(1);
+                length = format!("{} / {}", clock(seconds, total_u), clock(total_u, total_u));
                 seek = Some(fraction);
             }
         } else {
-            let format = if row.original {
-                "原始 WAV"
-            } else {
-                row.format.name()
-            };
-            let date = if row.title.is_empty() {
-                String::new()
-            } else {
-                format!("{}  ·  ", row.label)
-            };
-            detail = Some(format!("{date}{format}  ·  {}", file_size(row.bytes)));
             match &row.duration {
                 Some(Ok(time)) => {
                     let seconds = (time.as_secs_f64().round() as u64).max(1);
                     length = clock(seconds, seconds);
                 }
-                Some(Err(_)) => length = "时长未知".to_owned(),
+                Some(Err(_)) => length = "未知".to_owned(),
                 None => {}
             }
         }
-        let duration_width = self.c.text_with_width(
-            rect(x, y + 9., w, 24.),
+        self.c.text(
+            rect(x + dw - 90., ay + 2., 90., 22.),
             &length,
             Font::Time,
-            if active.is_some() { ACCENT } else { SUB },
-        )?;
-        let title_width = w - duration_width.ceil() - 10.;
-        let label = if row.title.is_empty() && self.c.width(&row.label, Font::Body)? > title_width {
-            row.label.split_whitespace().next_back().unwrap_or_default()
-        } else {
-            row.name()
-        };
-        self.item(
-            Details(i),
-            rect(x, y + 7., w, if seek.is_some() { 26. } else { 52. }),
-            if row.original {
-                "点击剪辑或恢复原始录音"
-            } else {
-                "点击剪辑，按住标题可拖出文件"
-            },
+            if active.is_some() { pal.accent_ink } else { pal.sub },
         );
+        let label = row.name();
         self.c.text(
-            rect(x, y + 9., title_width, 24.),
+            rect(x, ay + 2., (dw - 96.).max(20.), 23.),
             label,
-            if row.title.is_empty() {
-                Font::Body
-            } else {
-                Font::Emphasis
-            },
-            if self.hover == Some(Details(i)) {
-                ACCENT
-            } else {
-                INK
-            },
+            if row.title.is_empty() { Font::Body } else { Font::Emphasis },
+            pal.ink,
         );
+
         if let Some(fraction) = seek {
-            let track = rect(x, y + 34., w, 24.);
-            self.item(Seek(i), track, "拖动调整进度，方向键前后跳转 5 秒");
-            self.c.fill(rect(x, y + 44., w, 4.), 2., 0x515156);
-            self.c.fill(rect(x, y + 44., w * fraction, 4.), 2., ACCENT);
-            let r = if self.hover == Some(Seek(i)) || self.pressed == Some(Seek(i)) {
-                6.
+            self.item(Details(i), rect(x, ay + 1., dw, 24.), "点击在 Studio 2.0 中打开");
+            let track_hit = rect(x, ay + 26., dw, 16.);
+            self.item(Seek(i), track_hit, "拖动调整播放进度，方向键前后 5 秒");
+            self.c.fill(rect(x, ay + 31., dw, 4.), 2., pal.bar_muted);
+            self.c.fill(rect(x, ay + 31., (dw * fraction).max(2.), 4.), 2., pal.accent);
+            let tx = x + dw * fraction;
+            self.c.fill(rect(tx - 4.5, ay + 28.5, 9., 9.), 4.5, pal.accent);
+        } else {
+            self.item(Details(i), rect(x, ay + 1., dw, 65.), "点击打开 Studio 2.0；Ctrl/Shift+点击多选");
+            let fmt = if row.original { "原始 WAV".to_string() } else { row.format.name().to_string() };
+            let app = if row.target_app.is_empty() {
+                "未指定应用".to_string()
             } else {
-                4.5
+                row.target_app.clone()
             };
-            self.c.fill(
-                rect(x + w * fraction - r, y + 46. - r, r * 2., r * 2.),
-                r,
-                ACCENT,
-            );
-        } else if let Some(detail) = detail {
-            self.c
-                .text(rect(x, y + 33., w, 22.), &detail, Font::Detail, SUB);
+            let line2 = if row.title.is_empty() {
+                format!("{fmt} · {} · 目标 {app}", file_size(row.bytes))
+            } else {
+                format!(
+                    "{} · {fmt} · {} · 目标 {app}",
+                    row.label,
+                    file_size(row.bytes)
+                )
+            };
+            self.c.text(rect(x, ay + 25., dw, 19.), &line2, Font::Detail, pal.sub);
         }
+        let tags_txt = if row.tags.is_empty() {
+            "无标签".to_string()
+        } else {
+            format!("标签：{}", row.tags.iter().take(4).cloned().collect::<Vec<_>>().join(", "))
+        };
+        let line3 = if row.note.trim().is_empty() {
+            format!("{}  ·  创建 {}", tags_txt, row.created_utc.with_timezone(&chrono::Local).format("%m-%d %H:%M"))
+        } else {
+            format!("{}  ·  备注：{}", tags_txt, row.note)
+        };
+        self.c.text(
+            rect(x, ay + 45., dw, 20.),
+            &line3,
+            Font::Detail,
+            pal.sub,
+        );
         Ok(())
     }
 }

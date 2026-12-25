@@ -1,4 +1,6 @@
 use super::*;
+use crate::audio::render::EditDoc;
+use crate::config::{ExportPreset, Marker};
 use std::collections::VecDeque;
 use std::ops::Range;
 
@@ -12,7 +14,9 @@ pub(super) enum Boundary {
 pub(super) struct Studio {
     pub id: String,
     pub duration: Duration,
+    /// 源音频比例选区（0..1 相对原始录音），用于试听范围、挖除目标与导出范围。
     pub range: Range<f32>,
+    /// 播放头/光标在源音频上的比例位置。
     pub cursor: f32,
     pub format: AudioFormat,
     pub boost: bool,
@@ -22,12 +26,35 @@ pub(super) struct Studio {
     pub viewport: Range<f32>,
     pub undo: VecDeque<Range<f32>>,
     pub redo: Vec<Range<f32>>,
+    pub doc: EditDoc,
+    pub initial_doc: EditDoc,
+    pub undo_docs: Vec<EditDoc>,
+    pub redo_docs: Vec<EditDoc>,
+    pub ab_original: bool,
+    pub loop_range: bool,
+    pub preview_speed: f32,
+    pub auto_follow: bool,
+    pub preset_id: Option<String>,
+    pub selected_marker_id: Option<String>,
+    pub marker_page: usize,
+    pub silence_preview: bool,
+    /// 当前试听片段覆盖的区间：B 为渲染后输出比例，A 为原始源比例。
+    pub play_range: Range<f32>,
+    pub play_original: bool,
     drag_from: Option<Range<f32>>,
     selection_anchor: Option<f32>,
+    undo_order: Vec<bool>,
+    redo_order: Vec<bool>,
+    doc_sel_undo: Vec<Range<f32>>,
+    doc_sel_redo: Vec<Range<f32>>,
 }
 
 impl Studio {
     pub fn new(row: &HistoryRow, scroll: f32) -> Self {
+        let mut doc = row.edit_doc.clone().unwrap_or_else(EditDoc::full);
+        if doc.markers.is_empty() && !row.markers.is_empty() {
+            doc.markers = row.markers.clone();
+        }
         Self {
             id: row.id.clone(),
             duration: row
@@ -46,9 +73,31 @@ impl Studio {
             viewport: 0.0..1.0,
             undo: VecDeque::new(),
             redo: Vec::new(),
+            initial_doc: doc.clone(),
+            doc,
+            undo_docs: Vec::new(),
+            redo_docs: Vec::new(),
+            ab_original: false,
+            loop_range: false,
+            preview_speed: 1.0,
+            auto_follow: true,
+            preset_id: None,
+            selected_marker_id: None,
+            marker_page: 0,
+            silence_preview: false,
+            play_range: 0.0..1.0,
+            play_original: false,
             drag_from: None,
             selection_anchor: None,
+            undo_order: Vec::new(),
+            redo_order: Vec::new(),
+            doc_sel_undo: Vec::new(),
+            doc_sel_redo: Vec::new(),
         }
+    }
+
+    pub fn source_secs(&self) -> f64 {
+        self.duration.as_secs_f64()
     }
 
     pub fn time(&self, fraction: f32) -> Duration {
@@ -71,13 +120,13 @@ impl Studio {
         self.viewport.start + self.span() * position
     }
 
-    fn pan(&mut self, center: f32) {
+    pub fn pan(&mut self, center: f32) {
         let span = self.span();
         let new_start = (center - span / 2.).clamp(0., 1. - span);
         self.viewport = new_start..new_start + span;
     }
 
-    fn zoom(&mut self, scale: f32, anchor: f32) {
+    pub(super) fn zoom(&mut self, scale: f32, anchor: f32) {
         let anchor = anchor.clamp(0., 1.);
         let time = self.fraction(anchor);
         let span = (self.span() / scale).clamp(1. / 16., 1.);
@@ -94,6 +143,8 @@ impl Studio {
         }
         self.undo.push_back(previous);
         self.redo.clear();
+        self.undo_order.push(false);
+        self.redo_order.clear();
     }
 
     pub fn end_drag(&mut self) {
@@ -103,7 +154,94 @@ impl Studio {
         }
     }
 
+    /// 提交一次非破坏性文档变更：先把旧文档（含标记）压入快照栈，成功后清空 redo。
+    pub fn commit_doc(&mut self, next: EditDoc) -> bool {
+        if next == self.doc {
+            return false;
+        }
+        if self.undo_docs.len() >= 100 {
+            self.undo_docs.remove(0);
+            self.doc_sel_undo.remove(0);
+            if let Some(pos) = self.undo_order.iter().position(|&is_doc| is_doc) {
+                self.undo_order.remove(pos);
+            }
+        }
+        self.undo_docs.push(self.doc.clone());
+        self.doc_sel_undo.push(self.range.clone());
+        self.redo_docs.clear();
+        self.doc_sel_redo.clear();
+        self.undo_order.push(true);
+        self.redo_order.clear();
+        self.doc = next;
+        true
+    }
+
     fn recall(&mut self, undo: bool) -> bool {
+        let from_undo = undo;
+        let order = if from_undo {
+            self.undo_order.pop()
+        } else {
+            self.redo_order.pop()
+        };
+        match order {
+            Some(true) => {
+                let next_doc = if from_undo {
+                    self.undo_docs.pop()
+                } else {
+                    self.redo_docs.pop()
+                };
+                let next_range = if from_undo {
+                    self.doc_sel_undo.pop()
+                } else {
+                    self.doc_sel_redo.pop()
+                };
+                let (Some(doc), Some(range)) = (next_doc, next_range) else {
+                    return false;
+                };
+                if from_undo {
+                    self.redo_docs.push(self.doc.clone());
+                    self.doc_sel_redo.push(self.range.clone());
+                } else {
+                    self.undo_docs.push(self.doc.clone());
+                    self.doc_sel_undo.push(self.range.clone());
+                }
+                self.doc = doc;
+                self.range = range;
+                if from_undo {
+                    self.redo_order.push(true);
+                } else {
+                    self.undo_order.push(true);
+                }
+                self.cursor = self.cursor.clamp(0., 1.);
+                true
+            }
+            Some(false) => {
+                let next = if from_undo {
+                    self.undo.pop_back()
+                } else {
+                    self.redo.pop()
+                };
+                let Some(range) = next else { return false };
+                if from_undo {
+                    self.redo.push(self.range.clone());
+                } else {
+                    self.undo.push_back(self.range.clone());
+                }
+                self.range = range;
+                self.cursor = self.range.start;
+                self.viewport = 0.0..1.0;
+                if from_undo {
+                    self.redo_order.push(false);
+                } else {
+                    self.undo_order.push(false);
+                }
+                true
+            }
+            None => self.recall_legacy(from_undo),
+        }
+    }
+
+    fn recall_legacy(&mut self, undo: bool) -> bool {
         let next = if undo {
             self.undo.pop_back()
         } else {
@@ -121,6 +259,17 @@ impl Studio {
         true
     }
 
+    pub fn reset_range(&mut self) {
+        let old = std::mem::replace(&mut self.range, 0.0..1.);
+        self.changed(old);
+        self.cursor = 0.;
+        self.viewport = 0.0..1.;
+        self.redo.clear();
+        self.redo_docs.clear();
+        self.doc_sel_redo.clear();
+        self.redo_order.clear();
+    }
+
     fn trim_silence(&mut self) -> bool {
         let Some(Ok(peaks)) = &self.wave else {
             return false;
@@ -132,8 +281,6 @@ impl Studio {
         if levels.len() < 3 {
             return false;
         }
-        // 低于约 −50 dBFS 的片段才视作静音。保留两侧各 150 毫秒和边界所在整格，
-        // 避免裁掉轻声开头、尾韵和短停顿。这里只改变选区，不会重写文件。
         let audible = |level: &f32| *level >= 0.003;
         let Some(from) = levels.iter().position(audible) else {
             return false;
@@ -201,6 +348,7 @@ impl Studio {
         Ok(())
     }
 
+    /// 旧版按源选区的试听 Excerpt（保留给老接口与测试）。
     pub fn audio(&self) -> Excerpt {
         if self.boost
             && let Some(Ok(peaks)) = &self.wave
@@ -210,12 +358,324 @@ impl Studio {
         self.range.clone().into()
     }
 
+    /// `selection` 参数在 `render_selection_pcm` 中切的是**渲染完成后的 PCM** 比例，
+    /// 因此这里把源选区映射为 `doc` 渲染后输出的比例区间；全选时显式传 `Some(0..1)`，
+    /// 避开 `Excerpt::with_edit(doc, None)` 默认取 `doc.range()` 导致二次裁切的陷阱。
+    pub fn rendered_range(&self) -> Range<f32> {
+        let secs = self.source_secs();
+        if secs <= 0. || (self.range.start <= 0. && self.range.end >= 1.) {
+            return 0.0..1.0;
+        }
+        let a = self
+            .doc
+            .source_to_timeline(self.range.start as f64, secs)
+            .clamp(0., 1.) as f32;
+        let b = self
+            .doc
+            .source_to_timeline(self.range.end as f64, secs)
+            .clamp(0., 1.) as f32;
+        if b - a < 1e-5 {
+            return 0.0..1.0;
+        }
+        a..b
+    }
+
+    pub fn export_excerpt(&self) -> Excerpt {
+        if self.doc.is_identity() {
+            return self.audio();
+        }
+        let mut doc = self.doc.clone();
+        if self.boost {
+            doc.boost = true;
+        }
+        Excerpt::with_edit(doc, Some(self.rendered_range()))
+    }
+
+    pub fn preview_excerpt(&self) -> Excerpt {
+        if self.ab_original {
+            return self.range.clone().into();
+        }
+        self.export_excerpt()
+    }
+
     pub fn selection(&self) -> Selection {
         Selection {
             id: self.id.clone(),
             format: self.format,
-            audio: self.audio(),
+            audio: self.export_excerpt(),
         }
+    }
+
+    pub fn selection_timeline(&self) -> Option<Range<f64>> {
+        let secs = self.source_secs();
+        if secs <= 0. {
+            return None;
+        }
+        let a = self.doc.source_to_timeline(self.range.start as f64, secs);
+        let b = self.doc.source_to_timeline(self.range.end as f64, secs);
+        (b - a >= 1e-5).then_some(a..b)
+    }
+
+    pub fn delete_selection_doc(&mut self) -> bool {
+        let Some(tl) = self.selection_timeline() else {
+            return false;
+        };
+        let mut next = self.doc.clone();
+        if !next.delete_range(tl, self.source_secs()) {
+            return false;
+        }
+        self.commit_doc(next);
+        self.range = 0.0..1.0;
+        self.cursor = 0.0;
+        self.viewport = 0.0..1.0;
+        true
+    }
+
+    pub fn keep_selection_doc(&mut self) -> bool {
+        let Some(tl) = self.selection_timeline() else {
+            return false;
+        };
+        if tl.end - tl.start >= 1. - 1e-5 {
+            return false;
+        }
+        let mut next = self.doc.clone();
+        if !next.keep_range(tl, self.source_secs()) {
+            return false;
+        }
+        self.commit_doc(next);
+        self.range = 0.0..1.0;
+        self.cursor = 0.0;
+        self.viewport = 0.0..1.0;
+        true
+    }
+
+    pub fn reset_to_original(&mut self) -> bool {
+        let mut next = EditDoc::full();
+        next.markers = self.doc.markers.clone();
+        self.range = 0.0..1.0;
+        self.cursor = 0.0;
+        self.viewport = 0.0..1.0;
+        self.boost = false;
+        self.preset_id = None;
+        self.commit_doc(next)
+    }
+
+    pub fn apply_silence_shorten(
+        &mut self,
+        threshold_db: f32,
+        min_ms: u32,
+        target_ms: u32,
+    ) -> usize {
+        let secs = self.source_secs();
+        if !(-65. ..=-20.).contains(&threshold_db)
+            || threshold_db.is_finite() == false
+            || min_ms > 30_000
+            || target_ms == 0
+            || target_ms > 10_000
+            || target_ms > min_ms
+        {
+            return 0;
+        }
+        let Some(Ok(peaks)) = &self.wave else {
+            return 0;
+        };
+        if peaks.is_empty() || secs <= 0. {
+            return 0;
+        }
+        let mut next = self.doc.clone();
+        let count = next.shorten_silence(peaks, secs, threshold_db, min_ms, target_ms);
+        if count > 0 {
+            self.commit_doc(next);
+            self.range = 0.0..1.0;
+            self.silence_preview = false;
+            self.viewport = 0.0..1.0;
+        }
+        count
+    }
+
+    pub fn set_doc_speed(&mut self, speed: f32) -> bool {
+        if !speed.is_finite() || !(0.5..=2.0).contains(&speed) {
+            return false;
+        }
+        let mut next = self.doc.clone();
+        next.speed = speed;
+        self.commit_doc(next)
+    }
+
+    pub fn set_gain_db(&mut self, db: f32) -> bool {
+        if !db.is_finite() || !(-12. ..=18.).contains(&db) {
+            return false;
+        }
+        let mut next = self.doc.clone();
+        next.gain_db = db;
+        self.commit_doc(next)
+    }
+
+    pub fn apply_export_preset(&mut self, preset: &ExportPreset) -> bool {
+        let peaks: &[f32] = self
+            .wave
+            .as_ref()
+            .and_then(|w| w.as_ref().ok())
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let mut next = self.doc.clone();
+        next.apply_preset(preset, peaks, self.source_secs());
+        self.format = preset.format;
+        self.preset_id = Some(preset.id.clone());
+        self.range = 0.0..1.0;
+        self.commit_doc(next) || true
+    }
+
+    pub fn mark_playback(&mut self) {
+        self.play_original = self.ab_original;
+        self.play_range = if self.ab_original {
+            self.range.clone()
+        } else {
+            self.rendered_range()
+        };
+    }
+
+    pub fn update_play_cursor(&mut self, progress_frac: f32) {
+        let f = progress_frac.clamp(0., 1.);
+        let pos = self.play_range.start + (self.play_range.end - self.play_range.start) * f;
+        if self.play_original {
+            self.cursor = pos.clamp(0., 1.);
+        } else {
+            let secs = self.source_secs();
+            if secs > 0. {
+                self.cursor = self.doc.timeline_to_source(pos as f64, secs).clamp(0., 1.) as f32;
+            }
+        }
+        if self.auto_follow
+            && (self.cursor < self.viewport.start || self.cursor > self.viewport.end)
+        {
+            self.pan(self.cursor);
+        }
+    }
+
+    pub fn seek_fraction_for_cursor(&self) -> f32 {
+        if self.play_original || self.doc.is_identity() {
+            return self.cursor.clamp(0., 1.);
+        }
+        let tl = self.doc.source_to_timeline(self.cursor as f64, self.source_secs()) as f32;
+        let span = (self.play_range.end - self.play_range.start).max(1e-4);
+        ((tl - self.play_range.start) / span).clamp(0., 1.)
+    }
+
+    pub fn sorted_markers(&self) -> Vec<Marker> {
+        let mut list = self.doc.markers.clone();
+        list.sort_by(|a, b| {
+            a.position
+                .partial_cmp(&b.position)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        list
+    }
+
+    pub fn add_marker(&mut self, label: &str) -> Result<String> {
+        let secs = self.source_secs();
+        anyhow::ensure!(secs > 0., "录音时长尚未加载，请稍候再打标记。");
+        let trimmed = label.trim();
+        let label = if trimmed.is_empty() {
+            format!("标记 {}", self.doc.markers.len() + 1)
+        } else {
+            trimmed.to_string()
+        };
+        let marker = Marker {
+            id: uuid::Uuid::new_v4().simple().to_string()[..8].to_string(),
+            position: (self.cursor as f64 * secs).clamp(0., secs),
+            label,
+        };
+        marker.validate()?;
+        let mut next = self.doc.clone();
+        next.markers.push(marker.clone());
+        next.markers.sort_by(|a, b| {
+            a.position
+                .partial_cmp(&b.position)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        self.commit_doc(next);
+        self.selected_marker_id = Some(marker.id.clone());
+        Ok(marker.id)
+    }
+
+    pub fn rename_marker(&mut self, id: &str, label: &str) -> Result<()> {
+        let label = label.trim();
+        anyhow::ensure!(!label.is_empty(), "标记名称不能为空。");
+        let mut next = self.doc.clone();
+        let Some(m) = next.markers.iter_mut().find(|m| m.id == id) else {
+            anyhow::bail!("未找到要重命名的标记。");
+        };
+        m.label = label.to_string();
+        m.validate()?;
+        self.commit_doc(next);
+        Ok(())
+    }
+
+    pub fn delete_marker(&mut self, id: &str) -> bool {
+        let mut next = self.doc.clone();
+        let before = next.markers.len();
+        next.markers.retain(|m| m.id != id);
+        if next.markers.len() == before {
+            return false;
+        }
+        self.commit_doc(next);
+        if self.selected_marker_id.as_deref() == Some(id) {
+            self.selected_marker_id = None;
+        }
+        true
+    }
+
+    pub fn jump_to_marker(&mut self, id: &str) -> Option<f32> {
+        let secs = self.source_secs();
+        if secs <= 0. {
+            return None;
+        }
+        let pos = self.doc.markers.iter().find(|m| m.id == id)?.position;
+        self.cursor = (pos / secs).clamp(0., 1.) as f32;
+        self.selected_marker_id = Some(id.to_string());
+        if !(0.0..=1.0).contains(&self.position(self.cursor)) {
+            self.pan(self.cursor);
+        }
+        Some(self.cursor)
+    }
+
+    pub fn step_marker(&mut self, next_step: bool) -> Option<String> {
+        let secs = self.source_secs();
+        if secs <= 0. || self.doc.markers.is_empty() {
+            return None;
+        }
+        let mut list = self.sorted_markers();
+        let cursor_secs = self.cursor as f64 * secs;
+        let chosen = if next_step {
+            list.iter()
+                .find(|m| m.position > cursor_secs + 0.05)
+                .or_else(|| list.last())
+        } else {
+            list.iter()
+                .rev()
+                .find(|m| m.position < cursor_secs - 0.05)
+                .or_else(|| list.first())
+        }?
+        .clone();
+        list.clear();
+        self.cursor = (chosen.position / secs).clamp(0., 1.) as f32;
+        self.selected_marker_id = Some(chosen.id.clone());
+        if !(0.0..=1.0).contains(&self.position(self.cursor)) {
+            self.pan(self.cursor);
+        }
+        Some(chosen.id)
+    }
+
+    pub fn split_marker_ranges(&self) -> Vec<Range<f32>> {
+        let secs = self.source_secs();
+        if secs <= 0. {
+            return Vec::new();
+        }
+        crate::audio::render::split_ranges(&self.doc.markers, secs)
+            .into_iter()
+            .map(|r| (r.start as f32)..(r.end as f32))
+            .collect()
     }
 }
 
@@ -290,9 +750,33 @@ impl SettingsWindow {
                 .as_ref()
                 .is_some_and(|s| s.id == id)
     }
+
+    pub fn studio_auto_follow(&self) -> bool {
+        self.ui
+            .form
+            .borrow()
+            .studio
+            .as_ref()
+            .is_none_or(|s| s.auto_follow)
+    }
 }
 
 impl Ui {
+    /// 在释放 `Form` 借用后调用：同步列表缓存并向主循环发送剪辑方案与标记持久化动作。
+    pub fn persist_studio_doc(&self, id: &str, doc: &crate::audio::render::EditDoc, force: bool) {
+        {
+            let mut f = self.form.borrow_mut();
+            if let Some(row) = f.history.iter_mut().find(|r| r.id == id) {
+                row.edit_doc = Some(doc.clone());
+                row.markers = doc.markers.clone();
+            }
+        }
+        if force || doc != &crate::audio::render::EditDoc::full() || !doc.markers.is_empty() {
+            (self.callback)(Action::SetEditDoc(id.to_string(), Some(doc.clone())));
+            (self.callback)(Action::SetMarkers(id.to_string(), doc.markers.clone()));
+        }
+    }
+
     pub fn studio_command(&self, control: Control) {
         use Control::*;
         let mut f = self.form.borrow_mut();
@@ -303,6 +787,7 @@ impl Ui {
         else {
             return;
         };
+        let mut need_sync = false;
         match control {
             ZoomIn | ZoomOut => {
                 let center = s.position(s.cursor);
@@ -329,6 +814,7 @@ impl Ui {
             Undo | Redo => {
                 if s.recall(control == Undo) {
                     (self.callback)(Action::Stop);
+                    need_sync = true;
                 }
             }
             TrimSilence => {
@@ -342,15 +828,31 @@ impl Ui {
             }
             ResetRange => {
                 (self.callback)(Action::Stop);
-                let old = std::mem::replace(&mut s.range, 0.0..1.);
-                s.changed(old);
-                s.cursor = 0.;
-                s.viewport = 0.0..1.;
+                s.reset_range();
             }
             _ => return,
         }
         drop(f);
+        if need_sync {
+            self.sync_studio_numeric_texts();
+        }
         self.invalidate();
+    }
+
+    pub fn sync_studio_numeric_texts(&self) {
+        let mut f = self.form.borrow_mut();
+        let Some(s) = &f.studio else { return };
+        let values = [
+            (FieldId::GainDb, format!("{:.1}", s.doc.gain_db)),
+            (FieldId::Speed, format!("{:.2}", s.doc.speed)),
+        ];
+        for (field, value) in values {
+            if self.active_field.get() != Some(field) {
+                f.texts.insert(field, value);
+            }
+        }
+        drop(f);
+        self.refresh_editor_hwnd_texts();
     }
 
     pub fn begin_handle(&self, boundary: Boundary, x: f32) {
@@ -375,9 +877,9 @@ impl Ui {
         }
     }
 
-    pub fn wheel_wave(&self, x: f32, y: f32, delta: f32, zoom: bool, pan: bool) -> bool {
+    pub fn wheel_wave(&self, x: f32, y: f32, delta: f32, _zoom: bool, pan: bool) -> bool {
         let r = self.layout().wave();
-        if !r.contains(x, y) || (!zoom && !pan) {
+        if !r.contains(x, y) {
             return false;
         }
         let mut f = self.form.borrow_mut();
@@ -388,10 +890,10 @@ impl Ui {
         else {
             return false;
         };
-        if zoom {
-            s.zoom(2_f32.powf(delta), (x - r.x) / r.w);
-        } else {
+        if pan {
             s.pan(s.fraction(0.5 - 0.2 * delta));
+        } else {
+            s.zoom(2_f32.powf(delta), (x - r.x) / r.w);
         }
         drop(f);
         self.invalidate();
@@ -408,14 +910,34 @@ impl Ui {
             return;
         };
         f.studio = Some(Studio::new(row, f.scroll));
+        f.page = Page::History;
         f.scroll = 0.;
         f.preview = None;
         f.seeking = None;
         drop(f);
+        self.sync_studio_initial_texts();
         (self.callback)(Action::Stop);
         (self.callback)(Action::Waveform(Some(id)));
         self.clear_input(|_| true);
         self.update();
+    }
+
+    pub fn sync_studio_initial_texts(&self) {
+        let mut f = self.form.borrow_mut();
+        let Some(s) = &f.studio else { return };
+        let texts = [
+            (FieldId::GainDb, format!("{:.1}", s.doc.gain_db)),
+            (FieldId::Speed, format!("{:.2}", s.doc.speed)),
+            (FieldId::SilenceDb, "-45".to_string()),
+            (FieldId::SilenceMinMs, "800".to_string()),
+            (FieldId::SilenceTargetMs, "250".to_string()),
+            (FieldId::MarkerName, String::new()),
+        ];
+        for (field, value) in texts {
+            f.texts.insert(field, value);
+        }
+        drop(f);
+        self.refresh_editor_hwnd_texts();
     }
 
     pub fn close_studio(&self) {
@@ -423,6 +945,15 @@ impl Ui {
         let Some(studio) = f.studio.take() else {
             return;
         };
+        let should_save = studio.doc != studio.initial_doc || !studio.doc.markers.is_empty();
+        if should_save {
+            if let Some(row) = f.history.iter_mut().find(|r| r.id == studio.id) {
+                row.edit_doc = Some(studio.doc.clone());
+                row.markers = studio.doc.markers.clone();
+            }
+            (self.callback)(Action::SetEditDoc(studio.id.clone(), Some(studio.doc.clone())));
+            (self.callback)(Action::SetMarkers(studio.id.clone(), studio.doc.markers.clone()));
+        }
         f.scroll = studio.scroll;
         f.preview = None;
         f.seeking = None;
@@ -453,7 +984,7 @@ impl Ui {
         s.editing = Some(index);
         drop(f);
         (self.callback)(Action::Stop);
-        native::set_text(self.editors[index], &value);
+        self.set_native_text_guarded(self.editors[index], &value);
         self.focus_editor(index);
         unsafe {
             SendMessageW(
@@ -501,15 +1032,37 @@ impl Ui {
     }
 
     pub fn studio_play(&self) {
-        let f = self.form.borrow();
-        let Some(s) = &f.studio else { return };
+        let mut f = self.form.borrow_mut();
+        let Some(s) = &mut f.studio else { return };
         if !s.ready() {
             return;
         }
-        (self.callback)(Action::PlayRange(s.id.clone(), s.audio()));
-        if f.preview.is_none() && s.cursor > s.range.start && s.cursor < s.range.end {
-            (self.callback)(Action::Seek(s.id.clone(), s.cursor));
+        s.mark_playback();
+        let req = StudioPlayRequest {
+            id: s.id.clone(),
+            excerpt: s.preview_excerpt(),
+            loop_range: s.loop_range,
+            speed: s.preview_speed,
+        };
+        drop(f);
+        (self.callback)(Action::PlayStudio(req));
+    }
+
+    pub fn replay_studio_if_active(&self) {
+        let f = self.form.borrow();
+        let active = f.preview.is_some();
+        let Some(s) = &f.studio else { return };
+        if !s.ready() || !active {
+            return;
         }
+        let req = StudioPlayRequest {
+            id: s.id.clone(),
+            excerpt: s.preview_excerpt(),
+            loop_range: s.loop_range,
+            speed: s.preview_speed,
+        };
+        drop(f);
+        (self.callback)(Action::PlayStudio(req));
     }
 
     pub fn drag_wave(&self, target: Control, x: f32, commit: bool) {
@@ -545,9 +1098,10 @@ impl Ui {
                 s.end_drag();
             }
         } else {
-            s.cursor = value.clamp(s.range.start, s.range.end);
+            s.cursor = value.clamp(0.0, 1.0);
             if commit && active {
-                (self.callback)(Action::Seek(s.id.clone(), s.cursor));
+                let seek = s.seek_fraction_for_cursor();
+                (self.callback)(Action::Seek(s.id.clone(), seek));
             }
         }
         drop(f);
@@ -564,6 +1118,7 @@ impl Ui {
             return false;
         }
         let stopped = f.preview.is_none();
+        let marker_draft = f.texts.get(&FieldId::MarkerName).cloned().unwrap_or_default();
         let Some(s) = &mut f.studio else { return false };
         if s.editing.is_some() {
             drop(f);
@@ -615,6 +1170,40 @@ impl Ui {
                 drop(f);
                 self.studio_play();
             }
+            VK_M if s.ready() => {
+                match s.add_marker(&marker_draft) {
+                    Ok(_) => {
+                        let (id, doc) = {
+                            let st = f.studio.as_ref().unwrap();
+                            (st.id.clone(), st.doc.clone())
+                        };
+                        f.texts.insert(FieldId::MarkerName, String::new());
+                        if let Some(row) = f.history.iter_mut().find(|r| r.id == id) {
+                            row.edit_doc = Some(doc.clone());
+                            row.markers = doc.markers.clone();
+                        }
+                        drop(f);
+                        (self.callback)(Action::SetEditDoc(id.clone(), Some(doc.clone())));
+                        (self.callback)(Action::SetMarkers(id, doc.markers.clone()));
+                        self.refresh_editor_hwnd_texts();
+                        self.invalidate();
+                    }
+                    Err(e) => {
+                        drop(f);
+                        self.notice(&e.to_string(), true);
+                    }
+                }
+            }
+            VK_OEM_4 | VK_OEM_COMMA | VK_OEM_6 | VK_OEM_PERIOD if s.ready() => {
+                let next_step = matches!(key, VK_OEM_6 | VK_OEM_PERIOD);
+                s.step_marker(next_step);
+                if !stopped {
+                    let seek = s.seek_fraction_for_cursor();
+                    (self.callback)(Action::Seek(s.id.clone(), seek));
+                }
+                drop(f);
+                self.invalidate();
+            }
             VK_I | VK_O | VK_LEFT | VK_RIGHT if s.ready() => {
                 let old = s.range.clone();
                 let step = if unsafe { GetKeyState(VK_SHIFT as i32) } < 0 {
@@ -642,9 +1231,11 @@ impl Ui {
                     (self.callback)(Action::Stop);
                 } else {
                     let step = if key == VK_LEFT { -1. } else { 1. };
-                    s.cursor = (s.cursor + step / s.duration.as_secs_f32())
-                        .clamp(s.range.start, s.range.end);
-                    (self.callback)(Action::Seek(s.id.clone(), s.cursor));
+                    s.cursor = (s.cursor + step / s.duration.as_secs_f32()).clamp(0., 1.);
+                    if !stopped {
+                        let seek = s.seek_fraction_for_cursor();
+                        (self.callback)(Action::Seek(s.id.clone(), seek));
+                    }
                 }
                 s.changed(old);
                 drop(f);
