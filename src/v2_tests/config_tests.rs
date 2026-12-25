@@ -70,7 +70,7 @@ fn hotkey_settings_validate_conflicts_and_optional_none() {
     assert!(from_json.validate(&main).is_ok());
 
     // 子热键与主热键完全相同应报冲突
-    keys.pause_all = Some(main.clone());
+    keys.pause_all = Some(main);
     let err = keys.validate(&main).unwrap_err().to_string();
     assert!(err.contains("相同快捷键"), "意外报错：{err}");
 

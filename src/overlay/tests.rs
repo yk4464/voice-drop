@@ -670,8 +670,10 @@ fn outline_sizes_differ_by_style_and_target_text_stays_inside_capsule() -> Resul
         (width, height)
     };
 
-    let mut opts = OverlaySettings::default();
-    opts.style = OverlayStyle::Compact;
+    let mut opts = OverlaySettings {
+        style: OverlayStyle::Compact,
+        ..OverlaySettings::default()
+    };
     overlay.configure(&opts, true, 0xff8067);
     let compact_outline = overlay.window.borrow().outline();
     assert!(
@@ -761,8 +763,10 @@ fn opacity_clamps_and_source_constant_alpha_applies_on_every_draw() -> Result<()
         w.set_phase(hwnd, Phase::Recording, "正在录音")?;
         w.pill.alpha = 1.0;
     }
-    let mut opts = OverlaySettings::default();
-    opts.opacity = 0.02;
+    let mut opts = OverlaySettings {
+        opacity: 0.02,
+        ..OverlaySettings::default()
+    };
     overlay.configure(&opts, true, 0xff8067);
     {
         let w = overlay.window.borrow();
@@ -989,10 +993,12 @@ fn dot_click_expands_below_four_px_and_drag_moves_with_snap_and_fallback() -> Re
     let start = [work_left + (work_right - work_left) / 2 - 100, work_top + 260];
     let mut overlay = Overlay::new(Arc::default(), || (), || {})?;
     let hwnd = overlay.hwnd;
-    let mut opts = OverlaySettings::default();
-    opts.style = OverlayStyle::Dot;
-    opts.pos = Some(start);
-    opts.snap_edge = true;
+    let mut opts = OverlaySettings {
+        style: OverlayStyle::Dot,
+        pos: Some(start),
+        snap_edge: true,
+        ..OverlaySettings::default()
+    };
     overlay.configure(&opts, true, 0xff8067);
     {
         let mut w = overlay.window.borrow_mut();
@@ -1213,10 +1219,12 @@ fn render_offscreen(
     phase: Phase,
     setup: impl FnOnce(&mut View, &mut Pill),
 ) -> Result<RenderedFrame> {
-    let mut view = View::default();
-    view.dark = dark;
-    view.style = style;
-    view.accent = 0xff8067;
+    let mut view = View {
+        dark,
+        style,
+        accent: 0xff8067,
+        ..View::default()
+    };
     let mut pill = Pill::default();
     pill.can_pause = true;
     pill.present(phase, 0.0, 0.0);
@@ -1260,7 +1268,7 @@ fn pixel_rgba(frame: &RenderedFrame, px: i32, py: i32) -> [u8; 4] {
 fn assert_not_solid(frame: &RenderedFrame, label: &str) {
     let mut colors = std::collections::HashSet::new();
     let mut visible = 0usize;
-    for p in frame.rgba.chunks_exact(4) {
+    for p in frame.rgba.as_chunks::<4>().0.iter() {
         if p[3] > 32 {
             visible += 1;
             colors.insert((p[0] >> 4, p[1] >> 4, p[2] >> 4));
@@ -1273,7 +1281,7 @@ fn assert_not_solid(frame: &RenderedFrame, label: &str) {
 fn save_preview_png(dir: &std::path::Path, name: &str, frame: &RenderedFrame) -> Result<std::path::PathBuf> {
     // 叠加柔和的中性灰桌面渐变背景（原始像素已非预乘 RGBA），方便直接查看深色玻璃与浅色边框。
     let mut composited = vec![0u8; frame.rgba.len()];
-    for (i, p) in frame.rgba.chunks_exact(4).enumerate() {
+    for (i, p) in frame.rgba.as_chunks::<4>().0.iter().enumerate() {
         let y = (i / frame.width as usize) as f32;
         let t = y / frame.height.max(1) as f32;
         let br = 152.0 - 24.0 * t;
@@ -1328,9 +1336,11 @@ fn offscreen_multidpi_dual_theme_render_and_previews() -> Result<()> {
                 }
 
                 // 悬停展开工具条：所有工具条按钮命中框都在胶囊内。
-                let mut hover_view = View::default();
-                hover_view.style = style;
-                hover_view.hovering_body = true;
+                let mut hover_view = View {
+                    style,
+                    hovering_body: true,
+                    ..View::default()
+                };
                 hover_view.expansion.reset(1.0);
                 let mut p2 = Pill::default();
                 p2.present(Phase::Recording, 0.0, 0.0);
@@ -1380,7 +1390,9 @@ fn offscreen_multidpi_dual_theme_render_and_previews() -> Result<()> {
             assert_not_solid(&overload, "过载红");
             let has_overload_red = overload
                 .rgba
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .any(|p| p[3] > 200 && p[0] > 195 && p[1] < 105 && p[2] < 95);
             assert!(has_overload_red, "{scale} 倍率下过载红未绘制出来");
 
@@ -1592,8 +1604,10 @@ fn configure_pos_visibility_check_and_none_anchor_position() -> Result<()> {
     let max_right = monitors.iter().map(|m| m.2).max().unwrap_or(primary.2);
     // 找一个肯定在所有显示器之外的失效坐标。
     let bad = [max_right + 20_000, primary.1 + 50];
-    let mut opts = OverlaySettings::default();
-    opts.pos = Some(bad);
+    let mut opts = OverlaySettings {
+        pos: Some(bad),
+        ..OverlaySettings::default()
+    };
     overlay.configure(&opts, true, 0xff8067);
     {
         let w = overlay.window.borrow();

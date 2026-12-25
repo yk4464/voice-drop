@@ -158,8 +158,7 @@ impl RealFft {
 
     fn run(&self, re: &mut [f32], im: &mut [f32], inverse: bool) {
         let n = self.n;
-        for i in 0..n {
-            let j = self.bitrev[i];
+        for (i, &j) in self.bitrev.iter().enumerate().take(n) {
             if j > i {
                 re.swap(i, j);
                 im.swap(i, j);
@@ -853,7 +852,7 @@ pub fn apply_clear_voice(samples: &mut [i16], rate: u32) {
     }
     let target_peak = 10f32.powf(-1.5 / 20.0); // 约 -1.5 dBFS，低于 -1.0 dBFS
     let scale = target_peak / peak;
-    for (dst, v) in samples.iter_mut().zip(buf.into_iter()) {
+    for (dst, v) in samples.iter_mut().zip(buf) {
         let scaled = (v * scale * 32768.0).round();
         *dst = scaled.clamp(-27600.0, 27600.0) as i16;
     }

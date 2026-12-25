@@ -389,7 +389,9 @@ unsafe extern "system" fn enum_monitor_proc(
     BOOL(1)
 }
 
-fn monitor_work_areas() -> (Vec<(i32, i32, i32, i32)>, (i32, i32, i32, i32)) {
+type WorkAreas = (Vec<(i32, i32, i32, i32)>, (i32, i32, i32, i32));
+
+fn monitor_work_areas() -> WorkAreas {
     unsafe {
         let mut monitors: Vec<(i32, i32, i32, i32)> = Vec::new();
         let _ = EnumDisplayMonitors(

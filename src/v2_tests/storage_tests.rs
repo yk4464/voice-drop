@@ -209,7 +209,7 @@ fn library_metadata_trash_restore_and_reload_in_tempdir() {
         lib.items().iter().find(|c| c.id == id2).unwrap().tags,
         vec!["团队".to_string(), "需求".to_string()]
     );
-    assert!(lib.add_tags_many(&[id1.clone()], &["坏,标签".to_string()]).is_err());
+    assert!(lib.add_tags_many(std::slice::from_ref(&id1), &["坏,标签".to_string()]).is_err());
     assert_eq!(lib.set_favorite_many(&[id1.clone(), id2.clone()], false).unwrap(), 2);
     assert_eq!(lib.set_favorite_many(&["不存在的ID".to_string()], true).unwrap(), 0);
     assert!(lib.items().iter().all(|c| !c.favorite));

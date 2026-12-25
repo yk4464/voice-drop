@@ -462,14 +462,13 @@ pub fn build_items(
 
     // 6. 导出预设：用户设置中的预设优先，再补未包含的内置预设，按预设 id 去重。
     let mut seen_presets = HashSet::new();
-    let mut preset_index = 0usize;
     let builtins = builtin_presets();
     let presets = settings
         .export_presets
         .iter()
         .chain(builtins.iter())
         .filter(|p| seen_presets.insert(p.id.clone()));
-    for p in presets {
+    for (preset_index, p) in presets.enumerate() {
         let mut parts = vec![p.format.name().to_string()];
         if p.clear_voice {
             parts.push("清晰人声".to_string());
@@ -494,7 +493,6 @@ pub fn build_items(
             "",
             PaletteAction::ApplyExportPreset(p.id.clone()),
         );
-        preset_index += 1;
     }
 
     // 7. 最近录音（最多 50 条，保持传入顺序）
@@ -1114,9 +1112,9 @@ mod tests {
 
     #[test]
     fn build_items_merges_presets_and_caps_recordings() {
-        let mut settings = Settings::default();
         // 自定义预设 + 与内置预设同 id 的覆盖项
-        settings.export_presets = vec![
+        let settings = Settings {
+            export_presets: vec![
             crate::config::ExportPreset {
                 id: "my-custom".to_string(),
                 name: "我的自定义".to_string(),
@@ -1133,7 +1131,9 @@ mod tests {
                 name: "重复自定义".to_string(),
                 ..Default::default()
             },
-        ];
+        ],
+            ..Settings::default()
+        };
         let recordings: Vec<(String, String)> = (0..60)
             .map(|i| (format!("clip-{i}"), format!("录音 {i}")))
             .collect();

@@ -321,15 +321,15 @@ impl InputStream {
         let device = unsafe { enumerator.GetDefaultAudioEndpoint(eRender, eConsole) }
             .context("找不到系统声音输出设备，请确认扬声器或耳机已连接并启用。")?;
         let probe = Self::activate(&device)?;
-        if let Ok(mix) = format_from_mix(&probe) {
-            if let Ok(s) = Self::init(
+        if let Ok(mix) = format_from_mix(&probe)
+            && let Ok(s) = Self::init(
                 &device,
                 &mix.header,
                 AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
                 mix,
-            ) {
-                return Ok(s);
-            }
+            )
+        {
+            return Ok(s);
         }
         let flags = AUDCLNT_STREAMFLAGS_LOOPBACK
             | AUDCLNT_STREAMFLAGS_EVENTCALLBACK
@@ -808,16 +808,15 @@ pub fn record_sources(
                 let _ = mic_read;
 
                 sys_raw.clear();
-                if let Some(s) = sys_stream.as_mut() {
-                    if let Err(e) = s.drain(&mut sys_raw) {
-                        let _ = e;
-                        s.stop_reset();
-                        sys_stream = None;
-                        if use_sys {
-                            on_event(MixEvent::DeviceInterrupted(
-                                "系统声音输出设备已断开，系统音轨暂时保留静音。".to_string(),
-                            ));
-                        }
+                if let Some(s) = sys_stream.as_mut()
+                    && s.drain(&mut sys_raw).is_err()
+                {
+                    s.stop_reset();
+                    sys_stream = None;
+                    if use_sys {
+                        on_event(MixEvent::DeviceInterrupted(
+                            "系统声音输出设备已断开，系统音轨暂时保留静音。".to_string(),
+                        ));
                     }
                 }
 
@@ -905,7 +904,7 @@ pub fn record_sources(
                             mic_info
                                 .as_ref()
                                 .map(|(_, _, s)| s.ready_raw)
-                                .unwrap_or(HANDLE::default()),
+                                .unwrap_or_default(),
                             10,
                         );
                     }
@@ -1052,7 +1051,7 @@ mod tests {
         assert_eq!(mixed.len(), 100);
         assert!(mixed[0].abs() < 50);
         assert!(mixed[80] > 15_000);
-        let loud = mix_pair(&vec![30_000; 4], &vec![30_000; 4], 1.0, 1.0);
+        let loud = mix_pair(&[30_000; 4], &[30_000; 4], 1.0, 1.0);
         assert!(loud.iter().all(|&s| s > 0 && s < 32_500));
     }
 

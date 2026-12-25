@@ -1,7 +1,7 @@
 //! 环境诊断中心：一键检查麦克风权限与连接、热键冲突、本地编码组件、磁盘剩余空间与投递环境。
 //! 所有检查在本机完成，绝不写入剪贴板、不改动真实录音库文件。
 
-use std::path::PathBuf;
+use std::path::Path;
 use std::time::Instant;
 
 use windows_sys::Win32::System::Registry::{
@@ -56,7 +56,7 @@ impl DiagReport {
 pub fn check_microphone(settings: &Settings) -> DiagItem {
     if consent_is_deny() {
         return DiagItem {
-            id: "microphone".into(),
+            id: "microphone",
             name: "麦克风权限与设备".into(),
             status: DiagStatus::Error,
             detail: "系统隐私设置中桌面应用访问麦克风已被关闭。".into(),
@@ -65,7 +65,7 @@ pub fn check_microphone(settings: &Settings) -> DiagItem {
     }
     match crate::audio::devices() {
         Ok(list) if list.is_empty() => DiagItem {
-            id: "microphone".into(),
+            id: "microphone",
             name: "麦克风权限与设备".into(),
             status: DiagStatus::Error,
             detail: "未枚举到任何处于活动状态的录音设备。".into(),
@@ -76,7 +76,7 @@ pub fn check_microphone(settings: &Settings) -> DiagItem {
                 && !list.iter().any(|d| &d.id == id)
             {
                 return DiagItem {
-                    id: "microphone".into(),
+                    id: "microphone",
                     name: "麦克风权限与设备".into(),
                     status: DiagStatus::Warn,
                     detail: format!("当前选择的麦克风（共 {} 个可用输入设备）未连接，录音时将使用自动回退设备。", list.len()),
@@ -84,7 +84,7 @@ pub fn check_microphone(settings: &Settings) -> DiagItem {
                 };
             }
             DiagItem {
-                id: "microphone".into(),
+                id: "microphone",
                 name: "麦克风权限与设备".into(),
                 status: DiagStatus::Ok,
                 detail: format!("检测到 {} 个可用录音设备，麦克风隐私权限正常。", list.len()),
@@ -92,7 +92,7 @@ pub fn check_microphone(settings: &Settings) -> DiagItem {
             }
         }
         Err(e) => DiagItem {
-            id: "microphone".into(),
+            id: "microphone",
             name: "麦克风权限与设备".into(),
             status: DiagStatus::Error,
             detail: format!("枚举录音设备失败：{e:#}"),
@@ -133,7 +133,7 @@ pub fn check_hotkeys(settings: &Settings) -> DiagItem {
     for (_, shortcut) in &entries {
         if let Err(e) = shortcut.check_conflict() {
             return DiagItem {
-                id: "hotkeys".into(),
+                id: "hotkeys",
                 name: "全局快捷键冲突".into(),
                 status: DiagStatus::Error,
                 detail: format!("快捷键「{}」不可用：{e:#}", shortcut.display_name()),
@@ -142,7 +142,7 @@ pub fn check_hotkeys(settings: &Settings) -> DiagItem {
         }
     }
     DiagItem {
-        id: "hotkeys".into(),
+        id: "hotkeys",
         name: "全局快捷键冲突".into(),
         status: DiagStatus::Ok,
         detail: format!("{} 组快捷键均无系统独占冲突（仅检测冲突，不吞按键）。", entries.len()),
@@ -155,7 +155,7 @@ pub fn check_encoders() -> DiagItem {
         Ok(d) => d,
         Err(e) => {
             return DiagItem {
-                id: "encoders".into(),
+                id: "encoders",
                 name: "本地音频编码组件".into(),
                 status: DiagStatus::Error,
                 detail: format!("无法创建临时测试目录：{e}"),
@@ -172,7 +172,7 @@ pub fn check_encoders() -> DiagItem {
     }
     if let Err(e) = write_test_wav(&wav, &samples) {
         return DiagItem {
-            id: "encoders".into(),
+            id: "encoders",
             name: "本地音频编码组件".into(),
             status: DiagStatus::Error,
             detail: format!("写入测试 WAV 失败：{e:#}"),
@@ -186,7 +186,7 @@ pub fn check_encoders() -> DiagItem {
             Ok(()) => ok_formats.push(format.name()),
             Err(e) => {
                 return DiagItem {
-                    id: "encoders".into(),
+                    id: "encoders",
                     name: "本地音频编码组件".into(),
                     status: DiagStatus::Error,
                     detail: format!("{} 编码自检失败：{e:#}", format.name()),
@@ -196,7 +196,7 @@ pub fn check_encoders() -> DiagItem {
         }
     }
     DiagItem {
-        id: "encoders".into(),
+        id: "encoders",
         name: "本地音频编码组件".into(),
         status: DiagStatus::Ok,
         detail: format!("{} 本地编码端到端测试全部通过，无需 FFmpeg。", ok_formats.join("、")),
@@ -227,37 +227,40 @@ fn write_test_wav(path: &std::path::Path, samples: &[i16]) -> anyhow::Result<()>
     Ok(())
 }
 
-pub fn check_disk(folder: &PathBuf) -> DiagItem {
+pub fn check_disk(folder: &Path) -> DiagItem {
     let path = if folder.exists() {
-        folder.clone()
+        folder.to_path_buf()
     } else {
-        folder.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| folder.clone())
+        folder
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| folder.to_path_buf())
     };
     let free = crate::library2::free_space_bytes(&path);
     match free {
         Some(bytes) if bytes < 100 * 1024 * 1024 => DiagItem {
-            id: "disk".into(),
+            id: "disk",
             name: "磁盘剩余空间".into(),
             status: DiagStatus::Error,
             detail: format!("录音目录所在磁盘剩余空间仅 {} MB。", bytes / (1024 * 1024)),
             fix: "请立即清理磁盘或在录音台迁移录音文件夹，避免录音写盘失败。".into(),
         },
         Some(bytes) if bytes < 1024 * 1024 * 1024 => DiagItem {
-            id: "disk".into(),
+            id: "disk",
             name: "磁盘剩余空间".into(),
             status: DiagStatus::Warn,
             detail: format!("录音目录所在磁盘剩余空间约 {} MB。", bytes / (1024 * 1024)),
             fix: "建议清理「录音库 → 最近删除」或更换剩余空间更大的录音目录。".into(),
         },
         Some(bytes) => DiagItem {
-            id: "disk".into(),
+            id: "disk",
             name: "磁盘剩余空间".into(),
             status: DiagStatus::Ok,
             detail: format!("录音目录可用空间约 {:.1} GB。", bytes as f64 / (1024.0 * 1024.0 * 1024.0)),
             fix: "无需处理。".into(),
         },
         None => DiagItem {
-            id: "disk".into(),
+            id: "disk",
             name: "磁盘剩余空间".into(),
             status: DiagStatus::Warn,
             detail: "无法读取录音目录磁盘剩余空间。".into(),
@@ -270,7 +273,7 @@ pub fn check_delivery() -> DiagItem {
     let hwnd = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }.0 as isize;
     if hwnd == 0 {
         return DiagItem {
-            id: "delivery".into(),
+            id: "delivery",
             name: "目标应用投递环境".into(),
             status: DiagStatus::Warn,
             detail: "当前无前台窗口。".into(),
@@ -285,7 +288,7 @@ pub fn check_delivery() -> DiagItem {
         CodexMode::Attach,
     );
     DiagItem {
-        id: "delivery".into(),
+        id: "delivery",
         name: "目标应用投递环境".into(),
         status: DiagStatus::Ok,
         detail: format!(

@@ -119,6 +119,7 @@ pub fn play_range(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 /// 在指定片段播放的基础上支持选区循环与试听倍速（倍速通过 WSOLA 不变调处理）。
 /// `progress.position` 与 `progress.duration` 始终基于所播放文件的时间轴，位置比 `position / duration`
 /// 与波形上的分数位置一一对应（未编辑时即原始文件时间轴，应用 `EditDoc` 时为渲染后时间线）。

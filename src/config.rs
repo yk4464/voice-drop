@@ -296,7 +296,7 @@ impl Default for HotkeySettings {
 
 impl HotkeySettings {
     pub fn all(&self, main: &Shortcut) -> Vec<(&'static str, Shortcut)> {
-        let mut list = vec![("常规录音", main.clone())];
+        let mut list = vec![("常规录音", *main)];
         for (name, key) in [
             ("录音后打开剪辑台", &self.studio),
             ("混音快捷录音", &self.mix),
@@ -307,7 +307,7 @@ impl HotkeySettings {
             ("录音中临时改道", &self.reroute),
         ] {
             if let Some(key) = key {
-                list.push((name, key.clone()));
+                list.push((name, *key));
             }
         }
         list
@@ -768,11 +768,15 @@ mod tests {
         for preset in builtin_presets() {
             preset.validate().unwrap();
         }
-        let mut audio = AudioSettings::default();
-        audio.mic_gain = 9.0;
+        let audio = AudioSettings {
+            mic_gain: 9.0,
+            ..AudioSettings::default()
+        };
         assert!(audio.validate().is_err());
-        audio = AudioSettings::default();
-        audio.gate_threshold_db = -120.0;
+        let audio = AudioSettings {
+            gate_threshold_db: -120.0,
+            ..AudioSettings::default()
+        };
         assert!(audio.validate().is_err());
     }
 
@@ -781,7 +785,7 @@ mod tests {
         let main = Shortcut::default();
         let mut keys = HotkeySettings::default();
         assert!(keys.validate(&main).is_ok());
-        keys.pause_all = Some(main.clone());
+        keys.pause_all = Some(main);
         assert!(keys.validate(&main).is_err());
         keys.pause_all = Some(Shortcut {
             key: 0x70,

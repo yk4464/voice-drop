@@ -798,6 +798,7 @@ impl Canvas {
     }
 
     /// 用一条连续路径描边圆弧（圆帽连接），避免多段直线拼接产生粗细接缝。
+    #[allow(clippy::too_many_arguments)]
     fn arc(&self, cx: f32, cy: f32, r: f32, start_deg: f32, sweep_deg: f32, argb: u32, width: f32) {
         if sweep_deg.abs() < 0.05 || r <= 0.0 {
             return;
@@ -945,6 +946,7 @@ impl Canvas {
         self.stroke_rr(rect, radius, border, 1.0);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn paint_pill_view(
         &self,
         view: &View,

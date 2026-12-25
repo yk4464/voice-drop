@@ -156,7 +156,7 @@ unsafe fn editor_usable(el: &IUIAutomationElement, target_pid: u32) -> bool {
         if el.CurrentProcessId().unwrap_or_default() != target_pid as i32 {
             return false;
         }
-        if el.CurrentIsEnabled().map(|b| b.as_bool()).unwrap_or(false) == false {
+        if !el.CurrentIsEnabled().map(|b| b.as_bool()).unwrap_or(false) {
             return false;
         }
         if el.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(true) {
@@ -165,10 +165,10 @@ unsafe fn editor_usable(el: &IUIAutomationElement, target_pid: u32) -> bool {
         if el.CurrentIsOffscreen().map(|b| b.as_bool()).unwrap_or(true) {
             return false;
         }
-        match el.CurrentControlType() {
-            Ok(ct) if ct == UIA_EditControlTypeId || ct == UIA_DocumentControlTypeId => true,
-            _ => false,
-        }
+        matches!(
+            el.CurrentControlType(),
+            Ok(ct) if ct == UIA_EditControlTypeId || ct == UIA_DocumentControlTypeId
+        )
     }
 }
 
@@ -207,10 +207,10 @@ unsafe fn tree_contains(ui: &IUIAutomation2, hwnd: isize, needle: &str) -> bool 
         let lower = needle.to_lowercase();
         for i in 0..count {
             let Ok(el) = items.GetElement(i) else { continue };
-            if let Ok(name) = el.CurrentName() {
-                if name.to_string().to_lowercase().contains(&lower) {
-                    return true;
-                }
+            if let Ok(name) = el.CurrentName()
+                && name.to_string().to_lowercase().contains(&lower)
+            {
+                return true;
             }
             if let Some(val) = editor_value(&el)
                 && val.to_lowercase().contains(&lower)
@@ -257,7 +257,7 @@ unsafe fn find_send_button(ui: &IUIAutomation2, hwnd: isize, pid: u32) -> Option
 }
 
 fn press_enter() -> bool {
-    let inputs = [key(VK_RETURN as u16, false), key(VK_RETURN as u16, true)];
+    let inputs = [key(VK_RETURN, false), key(VK_RETURN, true)];
     let count = unsafe {
         windows_sys::Win32::UI::Input::KeyboardAndMouse::SendInput(
             2,
@@ -329,7 +329,7 @@ fn paste_route(
         return Ok(outcome(DeliveryStatus::Failed, "焦点已变化，录音已保留"));
     }
 
-    if !paste(&mut clip, &safe) {
+    if !paste(&clip, safe) {
         if clip.restore()? {
             return Ok(outcome(DeliveryStatus::Failed, "未能发送粘贴按键，已恢复原剪贴板，录音已保留"));
         }

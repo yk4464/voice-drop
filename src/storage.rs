@@ -889,7 +889,7 @@ impl Library {
     }
 
     pub fn set_tags(&mut self, id: &str, tags: Vec<String>) -> Result<()> {
-        let tags = clean_tags(tags.into_iter())?;
+        let tags = clean_tags(tags)?;
         self.update(id, |item| item.tags = tags)
     }
 
@@ -898,7 +898,7 @@ impl Library {
         self.update_many(ids, |item| {
             let mut merged = item.tags.clone();
             merged.extend(tags.iter().cloned());
-            if let Ok(cleaned) = clean_tags(merged.into_iter()) {
+            if let Ok(cleaned) = clean_tags(merged) {
                 item.tags = cleaned;
             }
         })
@@ -983,7 +983,7 @@ impl Library {
             let clip = clip.clone();
             let mut ok = true;
             let output = clip.file();
-            match remove_checked(&output, |info| regular(info)) {
+            match remove_checked(&output, regular) {
                 Ok(_) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => {
@@ -993,14 +993,14 @@ impl Library {
             }
             if !clip.pending {
                 let source = self.source(&clip);
-                if let Err(e) = remove_checked(&source, |info| regular(info))
+                if let Err(e) = remove_checked(&source, regular)
                     && e.kind() != std::io::ErrorKind::NotFound
                 {
                     failed.push(format!("{}  {e}", source.display()));
                 }
             } else {
                 let source = self.source(&clip);
-                let _ = remove_checked(&source, |info| regular(info));
+                let _ = remove_checked(&source, regular);
             }
             if ok {
                 removed.push(clip.id);
