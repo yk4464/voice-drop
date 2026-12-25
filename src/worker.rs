@@ -29,7 +29,7 @@ use voice_drop::{
     model::{AudioFormat, CodexMode},
     overlay::Phase,
     settings::Selection,
-    storage::{Clip, Library, Settings},
+    storage::{Clip, Library, Settings, remove_if_present},
 };
 
 use crate::{
@@ -347,7 +347,12 @@ impl Runner {
 
             let tag = task_tag(&item.task);
             let guard_token = task_guard_token(&item.task);
-            if outcome.is_err()
+            let was_cancelled = outcome
+                .as_ref()
+                .err()
+                .is_some_and(|e| e.chain().any(|c| c.is::<audio::ExportCancelled>()));
+            if !was_cancelled
+                && outcome.is_err()
                 && let Some(retry_task) = retry_task(&item.task)
                 && self.failed_jobs.len() < 64
             {
@@ -1005,11 +1010,23 @@ impl Runner {
             None
         };
         let pcm = audio::render::render_selection_pcm(&src_path, src_original, &final_doc, slice_sel, &cancelled)?;
+        ensure!(!cancelled(), audio::ExportCancelled);
         ensure!(!pcm.is_empty(), "所选片段没有可导出的音频。");
         let wav = self.library.source(&fragment);
         audio::render::write_pcm_wav(&pcm, &wav)?;
+        if cancelled() {
+            let _ = remove_if_present(&wav);
+            return Err(audio::ExportCancelled.into());
+        }
         self.library.track(fragment.clone())?;
         let ready = self.library.prepare_encoded(fragment, None, None, bitrate)?;
+        if cancelled() {
+            let _ = remove_if_present(&ready.file());
+            let _ = remove_if_present(&self.library.source(&ready));
+            self.library.trash(&ready.id)?;
+            self.library.purge_ids(std::slice::from_ref(&ready.id))?;
+            return Err(audio::ExportCancelled.into());
+        }
         apply_naming(&mut self.library, &ready.id, &self.settings, &clip.target_app)?;
         Ok(ready)
     }
@@ -1181,7 +1198,6 @@ fn retry_task(task: &Task) -> Option<Task> {
             deliver,
             mode,
             session,
-            interrupted,
             expected_clipboard,
             ..
         } => Some(Task::Export {
@@ -1192,7 +1208,7 @@ fn retry_task(task: &Task) -> Option<Task> {
             mode: *mode,
             session: session.clone(),
             guard_token: 0,
-            interrupted: interrupted.clone(),
+            interrupted: Arc::new(AtomicBool::new(false)),
             expected_clipboard: *expected_clipboard,
         }),
         Task::SaveCopy { id, destination } => Some(Task::SaveCopy {

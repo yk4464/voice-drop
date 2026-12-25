@@ -198,6 +198,7 @@ struct Desktop {
     last_anchor: isize,
     active_preset: Option<ExportPreset>,
     popover: Option<ActivePopover>,
+    last_export_interrupt: Arc<AtomicBool>,
     position_handle: Arc<Mutex<Option<[i32; 2]>>>,
 }
 
@@ -266,6 +267,8 @@ impl Desktop {
                 last_anchor: 0,
                 active_preset: None,
                 popover: None,
+                last_export_interrupt: Arc::new(AtomicBool::new(false)),
+                position_handle,
             },
             receiver,
         ))
@@ -888,7 +891,10 @@ impl Desktop {
                 }
             }
             Action::CancelRecording => self.cancel(),
-            Action::CancelExport => self.history.stop(&mut self.window),
+            Action::CancelExport => {
+                self.history.stop(&mut self.window);
+                self.last_export_interrupt.store(true, Ordering::Release);
+            }
             Action::PauseHotkey(paused) => {
                 self.paused = paused;
             }
@@ -1287,6 +1293,8 @@ impl Desktop {
         } else {
             (None, 0)
         };
+        let interrupt = Arc::new(AtomicBool::new(false));
+        self.last_export_interrupt = interrupt.clone();
         self.submit_task(Task::Export {
             selection,
             destination,
@@ -1295,7 +1303,7 @@ impl Desktop {
             mode,
             session,
             guard_token,
-            interrupted: Arc::new(AtomicBool::new(false)),
+            interrupted: interrupt,
             expected_clipboard: delivery::clipboard_sequence(),
         });
     }
@@ -1806,6 +1814,16 @@ impl Desktop {
         match done.outcome {
             Ok(result) => self.handle_task_success(tag, result)?,
             Err(e) => {
+                if e.chain().any(|c| c.is::<audio::ExportCancelled>()) {
+                    self.present(Phase::Cancel, "导出已取消");
+                    if self.window.is_visible() {
+                        self.window.feedback("导出已取消", false);
+                    }
+                    sound::play(&self.settings.sound, SoundEvent::Cancel);
+                    self.refresh_history();
+                    self.sync_input();
+                    return Ok(());
+                }
                 let text = format!("{e:#}");
                 self.last_error = Some(text.clone());
                 let gentle = matches!(tag, TaskTag::Meta | TaskTag::Cleanup);
