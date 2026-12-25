@@ -96,21 +96,33 @@ impl Control {
         self.reroute().unwrap_or(base)
     }
 
+    /// 临时改道仅在本次录音有效：从当前生效模式出发依次切换另外三种模式，转完一圈回到默认模式。
     pub fn cycle_reroute(&self, base: CodexMode) -> CodexMode {
-        let current = self.effective_mode(base);
-        let next = match current {
-            CodexMode::Local => CodexMode::CopyOnly,
-            CodexMode::CopyOnly => CodexMode::Attach,
-            CodexMode::Attach => CodexMode::Send,
-            CodexMode::Send => CodexMode::Local,
-        };
-        let next = if next == base && next != CodexMode::Local {
-            CodexMode::Local
-        } else {
-            next
-        };
-        self.set_reroute(Some(next));
-        next
+        let order = [
+            CodexMode::Local,
+            CodexMode::CopyOnly,
+            CodexMode::Attach,
+            CodexMode::Send,
+        ];
+        match self.reroute() {
+            None => {
+                let idx = order.iter().position(|m| *m == base).unwrap_or(0);
+                let next = order[(idx + 1) % order.len()];
+                self.set_reroute(Some(next));
+                next
+            }
+            Some(cur) => {
+                let idx = order.iter().position(|m| *m == cur).unwrap_or(0);
+                let next = order[(idx + 1) % order.len()];
+                if next == base {
+                    self.set_reroute(None);
+                    base
+                } else {
+                    self.set_reroute(Some(next));
+                    next
+                }
+            }
+        }
     }
 
     pub fn add_marker(&self) -> usize {
@@ -687,5 +699,86 @@ pub fn delivery_feedback(
             .restore_error
             .map(|error| format!("{}。\n{error}", outcome.message)),
         message: outcome.message,
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn aged(mut c: Capture, ms: u64) -> Capture {
+        c.start = Instant::now() - Duration::from_millis(ms);
+        c
+    }
+
+    #[test]
+    fn reroute_cycles_all_modes_and_returns_to_default() {
+        for base in CodexMode::ALL {
+            let c = Control::default();
+            assert_eq!(c.effective_mode(base), base);
+            let mut seen = Vec::new();
+            for _ in 0..3 {
+                seen.push(c.cycle_reroute(base));
+            }
+            for (i, m) in seen.iter().enumerate() {
+                assert!(!seen[..i].contains(m), "改道模式不应重复: {seen:?}");
+            }
+            assert!(!seen.contains(&base));
+            let back = c.cycle_reroute(base);
+            assert_eq!(back, base);
+            assert_eq!(c.reroute(), None);
+            assert_eq!(c.effective_mode(base), base);
+        }
+    }
+
+    #[test]
+    fn marker_throttling_and_reroute_reset() {
+        let c = Control::default();
+        assert_eq!(c.add_marker(), 1);
+        assert_eq!(c.add_marker(), 1, "150ms 内重复打标记被防抖忽略");
+        c.set_reroute(Some(CodexMode::CopyOnly));
+        assert_eq!(c.effective_mode(CodexMode::Attach), CodexMode::CopyOnly);
+    }
+
+    #[test]
+    fn capture_short_press_vs_normal_finish_and_cancel() {
+        let short = Capture::new(TalkMode::Hold);
+        assert!(short.handle(Signal::Released));
+        assert!(short.control.short.load(Ordering::Acquire));
+        assert!(!short.recording());
+
+        let normal = aged(Capture::new(TalkMode::Toggle), 600);
+        assert!(normal.handle(Signal::Pressed(123)));
+        assert!(!normal.control.short.load(Ordering::Acquire));
+        assert!(normal.control.stop_at.get().is_some());
+
+        let cancel = aged(Capture::new(TalkMode::Toggle), 600);
+        cancel.cancel();
+        assert!(!cancel.recording());
+        assert!(cancel.control.cancelled.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn studio_origin_action_handles_hold_release_and_toggle_press() {
+        let hold = aged(
+            Capture::with_origin(TalkMode::Hold, Some(HotkeyAction::RecordStudio)),
+            500,
+        );
+        assert!(hold.handle(Signal::Action {
+            action: HotkeyAction::RecordStudio,
+            pressed: false,
+            window: 0,
+        }));
+        assert!(hold.control.stop_at.get().is_some());
+
+        let toggle = aged(
+            Capture::with_origin(TalkMode::Toggle, Some(HotkeyAction::RecordMix)),
+            500,
+        );
+        assert!(toggle.handle(Signal::Action {
+            action: HotkeyAction::RecordMix,
+            pressed: true,
+            window: 0,
+        }));
+        assert!(toggle.control.stop_at.get().is_some());
     }
 }
