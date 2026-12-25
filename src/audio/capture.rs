@@ -87,7 +87,7 @@ pub fn record(
 
 #[derive(Default)]
 pub struct CaptureClock {
-    changes: AtomicU32,
+    pub(crate) changes: AtomicU32,
     millis: AtomicU32,
 }
 

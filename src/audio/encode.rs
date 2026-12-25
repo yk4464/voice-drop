@@ -35,10 +35,29 @@ pub fn encode(source: &Path, dest: &Path, format: AudioFormat) -> Result<()> {
     encode_checked(source, dest, format, None)
 }
 
+pub fn encode_with_bitrate(
+    source: &Path,
+    dest: &Path,
+    format: AudioFormat,
+    bitrate_kbps: u32,
+) -> Result<()> {
+    encode_opts(source, dest, format, bitrate_kbps, None)
+}
+
 pub(super) fn encode_checked(
     source: &Path,
     dest: &Path,
     format: AudioFormat,
+    cancelled: Option<&dyn Fn() -> bool>,
+) -> Result<()> {
+    encode_opts(source, dest, format, 0, cancelled)
+}
+
+pub(super) fn encode_opts(
+    source: &Path,
+    dest: &Path,
+    format: AudioFormat,
+    bitrate_kbps: u32,
     cancelled: Option<&dyn Fn() -> bool>,
 ) -> Result<()> {
     let mut input = File::open(source)?;
@@ -62,7 +81,7 @@ pub(super) fn encode_checked(
             temp.into_temp_path()
         }
         AudioFormat::Ogg => {
-            opus::encode(&mut input, temp.as_file_mut(), &wave, cancelled)?;
+            opus::encode(&mut input, temp.as_file_mut(), &wave, bitrate_kbps, cancelled)?;
             temp.into_temp_path()
         }
         AudioFormat::Mp3 | AudioFormat::M4a => {
@@ -70,11 +89,11 @@ pub(super) fn encode_checked(
             let mp3 = matches!(format, AudioFormat::Mp3);
             if mp3 && wave.is_pcm() {
                 let padded = pad_mp3(&mut input, &wave, dir, cancelled)?;
-                transcode(&padded, &path, true, cancelled)?;
+                transcode(&padded, &path, true, bitrate_kbps, cancelled)?;
                 trim_mp3(&path, &wave)?;
             } else {
                 drop(input);
-                transcode(source, &path, mp3, cancelled)?;
+                transcode(source, &path, mp3, bitrate_kbps, cancelled)?;
             }
             path
         }
@@ -98,19 +117,33 @@ fn transcode(
     source: &Path,
     destination: &Path,
     mp3: bool,
+    bitrate_kbps: u32,
     cancelled: Option<&dyn Fn() -> bool>,
 ) -> Result<()> {
     let _apartment = Apartment::enter()?;
     let input = storage_file(source)?;
     let output = storage_file(destination)?;
     let quality = AudioEncodingQuality::High;
+    let bitrate = if bitrate_kbps > 0 {
+        bitrate_kbps.saturating_mul(1000)
+    } else {
+        0
+    };
     let profile = if mp3 {
         let profile = MediaEncodingProfile::CreateMp3(quality)?;
-        profile.SetAudio(&AudioEncodingProperties::CreateMp3(RATE, 1, MP3_BITRATE)?)?;
+        profile.SetAudio(&AudioEncodingProperties::CreateMp3(
+            RATE,
+            1,
+            if bitrate > 0 { bitrate } else { MP3_BITRATE },
+        )?)?;
         profile
     } else {
         let profile = MediaEncodingProfile::CreateM4a(quality)?;
-        profile.SetAudio(&AudioEncodingProperties::CreateAac(RATE, 1, 96_000)?)?;
+        profile.SetAudio(&AudioEncodingProperties::CreateAac(
+            RATE,
+            1,
+            if bitrate > 0 { bitrate } else { 96_000 } as _,
+        )?)?;
         profile
     };
     let transcoder = MediaTranscoder::new()?;

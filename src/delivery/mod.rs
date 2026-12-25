@@ -1,6 +1,8 @@
 mod clipboard;
 mod composer;
 mod focus;
+pub mod profiles;
+pub mod drag;
 mod probe;
 
 use anyhow::{Context, Result};

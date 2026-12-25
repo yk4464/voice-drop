@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) const OPUS_BITRATE: i32 = 18_000;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum AudioFormat {
     #[default]
     M4a,
@@ -49,10 +49,23 @@ pub enum TalkMode {
     Toggle,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CodexMode {
     Local,
     CopyOnly,
     Attach,
     Send,
+}
+
+impl CodexMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Local => "仅保存",
+            Self::CopyOnly => "仅复制",
+            Self::Attach => "仅附加",
+            Self::Send => "自动发送",
+        }
+    }
+
+    pub const ALL: [Self; 4] = [Self::Local, Self::CopyOnly, Self::Attach, Self::Send];
 }

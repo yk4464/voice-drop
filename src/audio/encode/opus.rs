@@ -52,21 +52,28 @@ pub(super) fn encode(
     input: &mut File,
     output: &mut File,
     wave: &Wave,
+    bitrate_kbps: u32,
     cancelled: Option<&dyn Fn() -> bool>,
 ) -> Result<()> {
     let samples = sample_count(wave)?;
     input.seek(SeekFrom::Start(wave.offset))?;
-    write_stream(input, output, [Progress::Finish(samples)], cancelled)
+    write_stream(input, output, [Progress::Finish(samples)], bitrate_kbps, cancelled)
 }
 
 fn write_stream(
     input: &mut File,
     output: &mut File,
     updates: impl IntoIterator<Item = Progress>,
+    bitrate_kbps: u32,
     cancelled: Option<&dyn Fn() -> bool>,
 ) -> Result<()> {
     let mut encoder = Encoder::new(RATE, Channels::Mono, Application::Voip)?;
-    encoder.set_bitrate(Bitrate::Bits(OPUS_BITRATE))?;
+    let target = if bitrate_kbps > 0 {
+        (bitrate_kbps.min(512)) as i32 * 1000
+    } else {
+        OPUS_BITRATE
+    };
+    encoder.set_bitrate(Bitrate::Bits(target))?;
     encoder.set_signal(Signal::Voice)?;
     encoder.set_max_bandwidth(Bandwidth::Wideband)?;
     encoder.set_vbr(true)?;
@@ -159,6 +166,7 @@ impl LiveOpus {
                 &mut input,
                 &mut output,
                 std::iter::once(first).chain(updates),
+                0,
                 Some(&|| stop.load(Ordering::Relaxed)),
             )?;
             Ok(output)

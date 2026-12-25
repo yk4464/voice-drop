@@ -23,15 +23,45 @@ use windows_sys::Win32::{
 
 use crate::{
     audio,
+    config::{
+        AppProfile, AudioSettings, ExportPreset, HotkeySettings, LibrarySettings, Marker,
+        OverlaySettings, SoundSettings, ThemeMode, AccentColor, clean_tags,
+    },
     input::Shortcut,
     model::{AudioFormat, CodexMode, TalkMode},
 };
+
+/// 便携模式标记：程序同级存在 `portable` 文件或目录（Windows 标记文件/目录名不区分大小写）。
+pub fn portable_marker_present(exe_dir: &Path) -> bool {
+    if exe_dir.join("portable").symlink_metadata().is_ok() {
+        return true;
+    }
+    // 兼容用户手建 `PORTABLE` 目录（非 Windows 大小写敏感卷）。
+    exe_dir.join("PORTABLE").symlink_metadata().is_ok()
+}
+
+pub fn data_dir_for(exe_path: &Path, local_app_data: &Path) -> PathBuf {
+    if let Some(dir) = exe_path.parent()
+        && portable_marker_present(dir)
+    {
+        return dir.join("VoiceDropData");
+    }
+    local_app_data.join("VoiceDrop")
+}
+
+pub fn is_portable() -> bool {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(portable_marker_present))
+        .unwrap_or(false)
+}
 
 pub fn data_dir() -> Result<PathBuf> {
     let root =
         PathBuf::from(std::env::var_os("LOCALAPPDATA").context("无法确定本地应用数据目录。")?);
     ensure!(root.is_absolute(), "本地应用数据目录无效。");
-    Ok(root.join("VoiceDrop"))
+    let exe = std::env::current_exe().context("无法确定程序路径，请检查便携目录权限。")?;
+    Ok(data_dir_for(&exe, &root))
 }
 
 fn load<T: DeserializeOwned>(path: &Path) -> Result<T> {
@@ -60,7 +90,7 @@ fn local_folder(path: &Path) -> bool {
         })
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "PascalCase")]
 pub struct Settings {
     pub hotkey: Shortcut,
@@ -74,6 +104,20 @@ pub struct Settings {
     pub allowed_apps: Vec<String>,
     pub folder: PathBuf,
     pub keep_days: u32,
+    pub audio: AudioSettings,
+    pub profiles: Vec<AppProfile>,
+    pub hotkeys: HotkeySettings,
+    pub overlay: OverlaySettings,
+    pub library_prefs: LibrarySettings,
+    pub export_presets: Vec<ExportPreset>,
+    pub theme: ThemeMode,
+    pub accent: AccentColor,
+    pub sound: SoundSettings,
+    pub onboarded: bool,
+}
+
+fn default_onboarded() -> bool {
+    false
 }
 
 impl Default for Settings {
@@ -90,6 +134,16 @@ impl Default for Settings {
             allowed_apps: vec!["Codex".to_string()],
             folder: data_dir().unwrap_or_default().join("Recordings"),
             keep_days: 7,
+            audio: AudioSettings::default(),
+            profiles: Vec::new(),
+            hotkeys: HotkeySettings::default(),
+            overlay: OverlaySettings::default(),
+            library_prefs: LibrarySettings::default(),
+            export_presets: crate::config::builtin_presets(),
+            theme: ThemeMode::default(),
+            accent: AccentColor::default(),
+            sound: SoundSettings::default(),
+            onboarded: default_onboarded(),
         }
     }
 }
@@ -117,7 +171,21 @@ impl Settings {
     pub fn load(root: &Path) -> Result<Self> {
         let path = root.join("settings.json");
         let settings: Self = if path.try_exists()? {
-            load(&path)?
+            let raw = fs::read(&path)?;
+            let has_onboarded = serde_json::from_slice::<serde_json::Value>(
+                raw.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&raw),
+            )
+            .ok()
+            .is_some_and(|v| v.get("Onboarded").is_some());
+            let mut parsed: Self = serde_json::from_slice(
+                raw.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&raw),
+            )
+            .with_context(|| format!("文件内容无效 {}", path.display()))?;
+            // 旧版升级用户已熟悉流程，不弹首次引导；全新安装才进入引导。
+            if !has_onboarded {
+                parsed.onboarded = true;
+            }
+            parsed
         } else {
             Self {
                 folder: root.join("Recordings"),
@@ -160,6 +228,29 @@ impl Settings {
                 .is_none_or(|id| !id.contains('\0')),
             "麦克风设备标识无效。"
         );
+        self.audio.validate()?;
+        self.overlay.validate()?;
+        self.library_prefs.validate()?;
+        self.sound.validate()?;
+        self.hotkeys.validate(&self.hotkey)?;
+        let mut profile_ids = HashSet::new();
+        for profile in &self.profiles {
+            profile.validate()?;
+            ensure!(
+                profile_ids.insert(profile.id.clone()),
+                "投递规则标识重复：{}",
+                profile.id
+            );
+        }
+        let mut preset_ids = HashSet::new();
+        for preset in &self.export_presets {
+            preset.validate()?;
+            ensure!(
+                preset_ids.insert(preset.id.clone()),
+                "导出预设标识重复：{}",
+                preset.id
+            );
+        }
         Ok(())
     }
 
@@ -194,7 +285,7 @@ impl Settings {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct Clip {
     pub id: String,
@@ -208,18 +299,30 @@ pub struct Clip {
     #[serde(default = "pending")]
     pub pending: bool,
     #[serde(default)]
-    size: u64,
+    pub(crate) size: u64,
     #[serde(default)]
-    modified_ticks: u64,
+    pub(crate) modified_ticks: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    source_stamp: Option<SourceStamp>,
+    pub(crate) source_stamp: Option<SourceStamp>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub target_app: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleted_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub markers: Vec<Marker>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit_doc: Option<audio::render::EditDoc>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
-struct SourceStamp {
-    size: u64,
-    modified_ticks: u64,
+pub(crate) struct SourceStamp {
+    pub(crate) size: u64,
+    pub(crate) modified_ticks: u64,
 }
 
 impl SourceStamp {
@@ -288,6 +391,12 @@ impl Clip {
             size: 0,
             modified_ticks: 0,
             source_stamp: None,
+            tags: Vec::new(),
+            note: String::new(),
+            target_app: String::new(),
+            deleted_at: None,
+            markers: Vec::new(),
+            edit_doc: None,
         }
     }
 
@@ -401,6 +510,12 @@ impl Library {
                 size: 0,
                 modified_ticks: 0,
                 source_stamp: Some(stamp),
+                tags: Vec::new(),
+                note: String::new(),
+                target_app: String::new(),
+                deleted_at: None,
+                markers: Vec::new(),
+                edit_doc: None,
             });
         }
         library
@@ -416,7 +531,11 @@ impl Library {
     pub fn latest(&self) -> Option<&Clip> {
         self.items
             .iter()
-            .find(|clip| self.available_path(clip).is_some())
+            .find(|clip| clip.deleted_at.is_none() && self.available_path(clip).is_some())
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
     }
 
     pub fn source(&self, clip: &Clip) -> PathBuf {
@@ -620,9 +739,15 @@ impl Library {
             clip.source_stamp = Some(self.check_source(&clip)?);
         }
         if let Some(item) = self.items.iter_mut().find(|item| item.id == clip.id) {
-            // 编码或重试持有的快照可能早于用户对标题和收藏的修改。
+            // 编码或重试持有的快照可能早于用户在界面上做的元数据修改。
             clip.title = std::mem::take(&mut item.title);
             clip.favorite = item.favorite;
+            clip.tags = std::mem::take(&mut item.tags);
+            clip.note = std::mem::take(&mut item.note);
+            clip.target_app = std::mem::take(&mut item.target_app);
+            clip.deleted_at = item.deleted_at;
+            clip.markers = std::mem::take(&mut item.markers);
+            clip.edit_doc = item.edit_doc.clone();
             *item = clip;
         } else {
             clip.title = normalized_title(&clip.title)?.to_owned();
@@ -723,6 +848,279 @@ impl Library {
         self.update(id, |item| item.favorite = value)
     }
 
+    pub fn set_tags(&mut self, id: &str, tags: Vec<String>) -> Result<()> {
+        let tags = clean_tags(tags.into_iter())?;
+        self.update(id, |item| item.tags = tags)
+    }
+
+    pub fn add_tags_many(&mut self, ids: &[String], tags: &[String]) -> Result<usize> {
+        clean_tags(tags.iter().cloned())?;
+        self.update_many(ids, |item| {
+            let mut merged = item.tags.clone();
+            merged.extend(tags.iter().cloned());
+            if let Ok(cleaned) = clean_tags(merged.into_iter()) {
+                item.tags = cleaned;
+            }
+        })
+    }
+
+    pub fn set_favorite_many(&mut self, ids: &[String], value: bool) -> Result<usize> {
+        self.update_many(ids, |item| item.favorite = value)
+    }
+
+    pub fn set_note(&mut self, id: &str, note: &str) -> Result<()> {
+        ensure!(
+            !note.chars().any(char::is_control) && note.chars().count() <= 500,
+            "备注不能超过 500 字，且不能包含换行或控制字符。"
+        );
+        let note = note.trim().to_string();
+        self.update(id, |item| item.note = note)
+    }
+
+    pub fn set_target_app(&mut self, id: &str, app: &str) -> Result<()> {
+        ensure!(
+            !app.chars().any(char::is_control) && app.chars().count() <= 80,
+            "目标应用名称过长或包含非法字符。"
+        );
+        let app = app.trim().to_string();
+        self.update(id, |item| item.target_app = app)
+    }
+
+    pub fn set_markers(&mut self, id: &str, mut markers: Vec<Marker>) -> Result<()> {
+        ensure!(markers.len() <= 500, "标记数量不能超过 500 个。");
+        for marker in &markers {
+            marker.validate()?;
+        }
+        markers.sort_by(|a, b| a.position.total_cmp(&b.position));
+        self.update(id, |item| item.markers = markers)
+    }
+
+    pub fn set_edit_doc(
+        &mut self,
+        id: &str,
+        doc: Option<audio::render::EditDoc>,
+    ) -> Result<()> {
+        self.update(id, |item| item.edit_doc = doc)
+    }
+
+    pub fn trash(&mut self, id: &str) -> Result<()> {
+        let now = Utc::now();
+        self.update(id, |item| {
+            if item.deleted_at.is_none() {
+                item.deleted_at = Some(now);
+            }
+        })
+    }
+
+    pub fn trash_many(&mut self, ids: &[String]) -> Result<usize> {
+        let now = Utc::now();
+        self.update_many(ids, |item| {
+            if item.deleted_at.is_none() {
+                item.deleted_at = Some(now);
+            }
+        })
+    }
+
+    pub fn restore(&mut self, id: &str) -> Result<()> {
+        self.update(id, |item| item.deleted_at = None)
+    }
+
+    pub fn restore_many(&mut self, ids: &[String]) -> Result<usize> {
+        self.update_many(ids, |item| item.deleted_at = None)
+    }
+
+    /// 彻底删除回收站中指定条目（调用方须已确认用户手动操作，非自动清理路径）。
+    pub fn purge_ids(&mut self, ids: &[String]) -> Result<(usize, Vec<String>)> {
+        let mut removed = Vec::new();
+        let mut failed = Vec::new();
+        for id in ids {
+            let Some(clip) = self.items.iter().find(|c| c.id == *id) else {
+                continue;
+            };
+            if clip.deleted_at.is_none() {
+                continue;
+            }
+            let clip = clip.clone();
+            let mut ok = true;
+            let output = clip.file();
+            match remove_checked(&output, |info| regular(info)) {
+                Ok(_) => {}
+                Err(e) => {
+                    ok = false;
+                    failed.push(format!("{}  {e}", output.display()));
+                }
+            }
+            if !clip.pending {
+                let source = self.source(&clip);
+                if let Err(e) = remove_checked(&source, |info| regular(info))
+                    && e.kind() != std::io::ErrorKind::NotFound
+                {
+                    failed.push(format!("{}  {e}", source.display()));
+                }
+            } else {
+                let source = self.source(&clip);
+                let _ = remove_checked(&source, |info| regular(info));
+            }
+            if ok {
+                removed.push(clip.id);
+            }
+        }
+        if !removed.is_empty() {
+            let backup = self.items.clone();
+            self.items.retain(|c| !removed.contains(&c.id));
+            if let Err(e) = self.save() {
+                self.items = backup;
+                return Err(e);
+            }
+        }
+        Ok((removed.len(), failed))
+    }
+
+    /// 回收站到期自动清理。keep_days == 0 表示不自动清理（手动清空仍可用）。
+    pub fn cleanup_trash(&mut self, keep_days: u32, now: DateTime<Utc>) -> Result<usize> {
+        if keep_days == 0 {
+            return Ok(0);
+        }
+        let cutoff = now - TimeDelta::days(i64::from(keep_days));
+        let ids: Vec<String> = self
+            .items
+            .iter()
+            .filter(|c| c.deleted_at.is_some_and(|at| at < cutoff))
+            .map(|c| c.id.clone())
+            .collect();
+        let (count, _) = self.purge_ids(&ids)?;
+        Ok(count)
+    }
+
+    /// 安全迁移已完成编码的成品文件到新目录（Pending 中的原始 WAV 留在受保护暂存区不动）：
+    /// 先复制并逐字节校验大小，再原子写索引，最后才删旧副本。
+    /// 复制/写索引失败或取消时索引不变并清理已复制的目标；索引写成功后若旧文件被占用则保留旧副本并计数返回。
+    pub fn migrate_storage(
+        &mut self,
+        new_folder: &Path,
+        progress: impl Fn(usize, usize),
+        cancelled: impl Fn() -> bool,
+    ) -> Result<(usize, usize)> {
+        ensure!(local_folder(new_folder), "录音存储目录无效。");
+        fs::create_dir_all(new_folder)
+            .with_context(|| format!("无法创建新存储目录 {}", new_folder.display()))?;
+        let new_canon = new_folder.canonicalize()?;
+        let staging = self.root.join("Pending").canonicalize()?;
+        ensure!(
+            new_canon != staging && !new_canon.starts_with(&staging),
+            "新存储目录不能放在临时待处理目录内。"
+        );
+        let mut old_canons: Vec<PathBuf> = Vec::new();
+        for clip in &self.items {
+            if let Ok(canon) = clip.directory.canonicalize()
+                && !old_canons.contains(&canon)
+            {
+                ensure!(
+                    !canon.starts_with(&new_canon) && !new_canon.starts_with(&canon),
+                    "新存储目录不能与现有录音目录互相嵌套（{}）。",
+                    canon.display()
+                );
+                old_canons.push(canon);
+            }
+        }
+
+        let indices: Vec<usize> = self
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| !c.pending && c.size > 0)
+            .map(|(i, _)| i)
+            .collect();
+        let total = indices.len();
+        let mut copied: Vec<(usize, PathBuf, PathBuf)> = Vec::new();
+        let cleanup_copies = |copied: &[(usize, PathBuf, PathBuf)]| {
+            for (_, target, _) in copied {
+                let _ = fs::remove_file(target);
+            }
+        };
+        for (done, &index) in indices.iter().enumerate() {
+            if cancelled() {
+                cleanup_copies(&copied);
+                return Err(anyhow::anyhow!("存储迁移已取消，原目录与索引未改动。"));
+            }
+            progress(done, total);
+            let clip = &self.items[index];
+            let from = clip.file();
+            let to = new_canon.join(from.file_name().context("无法确定录音文件名。")?);
+            if from == to {
+                continue;
+            }
+            if to.try_exists()? {
+                cleanup_copies(&copied);
+                return Err(anyhow::anyhow!(
+                    "新目录已存在同名文件 {}，为避免覆盖已停止迁移，索引未改动。",
+                    file_name_display(&to)
+                ));
+            }
+            let copy_result = copy_file_sync(&from, &to, &cancelled);
+            if let Err(e) = copy_result {
+                cleanup_copies(&copied);
+                let _ = fs::remove_file(&to);
+                return Err(e);
+            }
+            let src_info = fs::metadata(&from)?;
+            let target_info = fs::metadata(&to)?;
+            if !regular(&target_info) || target_info.len() != src_info.len() {
+                cleanup_copies(&copied);
+                let _ = fs::remove_file(&to);
+                return Err(anyhow::anyhow!(
+                    "复制校验失败：{}，已中止迁移并保留原文件。",
+                    file_name_display(&to)
+                ));
+            }
+            copied.push((index, to, from));
+        }
+        progress(total, total);
+
+        let backup = self.items.clone();
+        for (index, to, _) in &copied {
+            if let Some(dir) = to.parent() {
+                self.items[*index].directory = dir.to_path_buf();
+            }
+        }
+        if let Err(e) = self.save() {
+            self.items = backup;
+            cleanup_copies(&copied);
+            return Err(e).context("迁移索引保存失败，已还原原索引并清理副本。");
+        }
+
+        let mut leftover = 0usize;
+        for (_, _, from) in &copied {
+            let removed = remove_checked(from, regular).unwrap_or(false);
+            if !removed {
+                leftover += 1;
+            }
+        }
+        Ok((copied.len(), leftover))
+    }
+
+    fn update_many(
+        &mut self,
+        ids: &[String],
+        change: impl Fn(&mut Clip),
+    ) -> Result<usize> {
+        let backup = self.items.clone();
+        let mut count = 0;
+        for item in &mut self.items {
+            if ids.contains(&item.id) {
+                change(item);
+                count += 1;
+            }
+        }
+        if count > 0
+            && let Err(e) = self.save()
+        {
+            self.items = backup;
+            return Err(e);
+        }
+        Ok(count)
+    }
+
     fn update(&mut self, id: &str, change: impl FnOnce(&mut Clip)) -> Result<()> {
         let index = self
             .items
@@ -752,6 +1150,7 @@ impl Library {
         let mut errors = Vec::new();
         for clip in &self.items {
             if clip.favorite
+                || clip.deleted_at.is_some()
                 || clip.pending
                 || clip.created_utc >= cutoff
                 || clip.size == 0
@@ -832,6 +1231,37 @@ fn remove_checked(path: &Path, matches: impl FnOnce(&Metadata) -> bool) -> std::
         return Err(std::io::Error::last_os_error());
     }
     Ok(true)
+}
+
+fn file_name_display(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
+}
+
+fn copy_file_sync(from: &Path, to: &Path, cancelled: &dyn Fn() -> bool) -> Result<()> {
+    let mut input = open_readonly(from)?;
+    let mut output = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(to)
+        .with_context(|| format!("无法在新目录创建文件 {}", to.display()))?;
+    let mut buffer = vec![0u8; 1024 * 1024];
+    loop {
+        if cancelled() {
+            drop(output);
+            let _ = fs::remove_file(to);
+            return Err(anyhow::anyhow!("存储迁移已取消。"));
+        }
+        let read = input.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        output.write_all(&buffer[..read])?;
+    }
+    output.sync_all()?;
+    Ok(())
 }
 
 fn regular(info: &Metadata) -> bool {

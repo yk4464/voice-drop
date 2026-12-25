@@ -2,7 +2,9 @@ use std::{ops::Range, path::Path};
 
 use anyhow::{Context, Result, ensure};
 
-use super::{Apartment, decode::Decoder, encode::encode_checked, wave::Writer};
+use super::{
+    Apartment, decode::Decoder, encode::encode_checked, render::EditDoc, wave::Writer,
+};
 use crate::model::AudioFormat;
 
 #[cfg(test)]
@@ -14,11 +16,16 @@ const BLOCK: usize = 8192;
 pub struct Excerpt {
     pub range: Range<f32>,
     gain: f32,
+    edit: Option<EditDoc>,
 }
 
 impl From<Range<f32>> for Excerpt {
     fn from(range: Range<f32>) -> Self {
-        Self { range, gain: 1. }
+        Self {
+            range,
+            gain: 1.,
+            edit: None,
+        }
     }
 }
 
@@ -41,12 +48,25 @@ impl Excerpt {
         part
     }
 
+    pub fn with_edit(edit: EditDoc, selection: Option<Range<f32>>) -> Self {
+        let range = selection.unwrap_or_else(|| edit.range());
+        Self {
+            range,
+            gain: 1.,
+            edit: Some(edit),
+        }
+    }
+
+    pub fn edit(&self) -> Option<&EditDoc> {
+        self.edit.as_ref()
+    }
+
     pub fn gain(&self) -> f32 {
         self.gain
     }
 
     pub fn unchanged(&self) -> bool {
-        self.range == (0.0..1.0) && self.gain == 1.
+        self.range == (0.0..1.0) && self.gain == 1. && self.edit.is_none()
     }
 }
 
@@ -118,6 +138,7 @@ pub fn export_range(
     cancelled: impl Fn() -> bool,
 ) -> Result<()> {
     ensure!(!cancelled(), super::ExportCancelled);
+    let range = range.into();
     let folder = destination.parent().context("没有选择保存文件夹。")?;
     ensure!(
         destination
@@ -129,6 +150,17 @@ pub fn export_range(
         !destination.try_exists()?,
         "同名文件已存在，请换一个文件名。"
     );
+    if let Some(doc) = range.edit() {
+        return super::render::export_doc(
+            path,
+            pending_wav,
+            destination,
+            format,
+            doc,
+            Some(range.range.clone()),
+            cancelled,
+        );
+    }
     let _apartment = Apartment::enter()?;
     let mut decoder = Decoder::open_range(path, pending_wav, range)?;
     let start = decoder.position();
