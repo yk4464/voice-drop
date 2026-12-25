@@ -191,6 +191,28 @@ fn render(ui: &Ui, name: &str, dpi: u32, width: i32, height: i32) -> Result<()> 
 }
 
 #[test]
+fn changing_digits_keep_the_same_width() -> Result<()> {
+    use canvas::Font;
+    let canvas = Canvas::new()?;
+    for font in [
+        Font::Counter,
+        Font::Decimal,
+        Font::Time,
+        Font::Mono,
+        Font::Tick,
+    ] {
+        let width = canvas.width("0", font)?;
+        for digit in '1'..='9' {
+            assert!(
+                (canvas.width(&digit.to_string(), font)? - width).abs() < 0.01,
+                "{font:?} 中的 {digit} 会使计时文字移位"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn motion_regions_at_fractional_and_double_scale() -> Result<()> {
     let win = SettingsWindow::new(|_| {})?;
     win.ui.populate(&Settings::default(), false, Vec::new());
@@ -241,6 +263,7 @@ fn settings_pages_and_save() -> Result<()> {
     ui.click(Control::Codex(CodexMode::CopyOnly));
     assert_eq!(ui.form.borrow().settings.codex_mode(), CodexMode::CopyOnly);
     render(ui, "CopyOnly", 96, 662, 422)?;
+    render(ui, "NarrowStorage", 120, 662, 536)?;
     ui.click(Control::Restricted(true));
     render(ui, "Restricted", 144, 736, 536)?;
     assert_eq!(native::text(ui.editors[0]), "Codex");
@@ -513,6 +536,8 @@ fn local_recording_and_meter_are_explicit_and_cancel_on_leave() -> Result<()> {
         events.borrow_mut().pop(),
         Some(Action::PauseRecording)
     ));
+    win.level(Duration::from_secs(6_000), 0.6);
+    render(ui, "LiveLong", 144, 662, 422)?;
     let elapsed = ui.form.borrow().meter.elapsed;
     win.set_activity(Activity::Paused, true);
     win.level(Duration::from_secs(10), 0.9);
@@ -812,6 +837,8 @@ fn selection_handles_time_input_preview_and_export_share_the_same_bounds() -> Re
     win.title_saved("1");
     win.set_metadata("1", "剪辑后的思路", true);
     render(ui, "StudioSmall", 96, 662, 422)?;
+    win.set_waveform("1", Ok((Duration::from_secs(9_000), vec![0.2; 4096])));
+    render(ui, "StudioLong", 144, 662, 422)?;
     ui.key(VK_ESCAPE);
     assert!(ui.form.borrow().studio.is_none());
     assert!(matches!(

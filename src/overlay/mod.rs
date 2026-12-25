@@ -348,6 +348,7 @@ unsafe extern "system" fn window_proc(
                 }
                 WM_NCHITTEST => {
                     let (x, y) = window.screen(coordinates(lparam));
+                    window.pill.pointer(x, y);
                     return LRESULT(if window.pill.contains(x, y) {
                         HTCLIENT as isize
                     } else {

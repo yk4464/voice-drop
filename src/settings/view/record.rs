@@ -1,8 +1,8 @@
 use super::*;
 
 impl View<'_> {
-    pub(super) fn record(&mut self) {
-        self.recorder();
+    pub(super) fn record(&mut self) -> windows::core::Result<()> {
+        self.recorder()?;
         let f = self.form;
         let s = &f.settings;
         let hero = self.layout.hero();
@@ -13,16 +13,12 @@ impl View<'_> {
         let right = LEFT + w - 21.;
         let center = |i: usize| y + (i as f32 + 0.5) * h;
         self.c.panel(rect(LEFT, y, w, h * 4.), 15., BG, EDGE);
-        for i in 1..4 {
-            self.line(y + i as f32 * h);
-        }
 
         let mic = center(0);
-        let small = w < 500.;
-        let picker_x = LEFT + if small { 107. } else { 133. };
         self.label(mic, "\u{e720}", "麦克风");
         let label = f.device_label();
         let end = right - 103.;
+        let picker_x = (end - 290.).clamp(LABEL_X + 58., LABEL_X + 82.);
         self.picker(
             Device,
             rect(picker_x, mic - 20., end - picker_x, 40.),
@@ -55,27 +51,20 @@ impl View<'_> {
         } else {
             ""
         };
-        self.label(
-            bind_y - if hint.is_empty() { 0. } else { 11. },
-            "\u{e765}",
-            "录音快捷键",
-        );
         let name = if f.binding {
             "请按键…".to_owned()
         } else {
             s.hotkey.display_name()
         };
-        let cap_width = (name
-            .chars()
-            .map(|c| if c.is_ascii() { 8. } else { 15. })
-            .sum::<f32>()
-            + 58.)
-            .clamp(106., 205.);
+        let cap_width = (self.c.width(&name, Font::Button)?.ceil() + 58.)
+            .clamp(106., self.layout.segment_width());
         let cap = rect(right - cap_width, bind_y - 20., cap_width, 38.);
-        self.c.text(
-            rect(LEFT + 50., bind_y + 1., cap.x - LEFT - 58., 24.),
+        self.setting(
+            bind_y,
+            "\u{e765}",
+            "录音快捷键",
             hint,
-            Font::Detail,
+            cap.x,
             if f.binding { ACCENT } else { WARN },
         );
         self.item(
@@ -98,7 +87,7 @@ impl View<'_> {
         self.c.text(
             rect(cap.x + 8., cap.y, cap.w - 43., cap.h),
             &name,
-            Font::Primary,
+            Font::Button,
             INK,
         );
         self.c.text(
@@ -122,25 +111,15 @@ impl View<'_> {
             ],
         );
         let format = center(3);
-        self.label(
-            format - if small { 0. } else { 11. },
-            "\u{e8d6}",
-            "音频格式",
-        );
-        if !small {
-            self.c.text(
-                rect(
-                    LEFT + 50.,
-                    format + 2.,
-                    w - self.layout.segment_width() - 77.,
-                    21.,
-                ),
-                s.format.description(),
-                Font::Detail,
-                SUB,
-            );
+        let segment = self.layout.segment_rect(format);
+        let note = s.format.description();
+        if self.c.width(note, Font::Detail)? <= segment.x - LABEL_X - 12. {
+            self.setting(format, "\u{e8d6}", "音频格式", note, segment.x, SUB);
+        } else {
+            self.label(format, "\u{e8d6}", "音频格式");
         }
         self.formats(format, s.format, false);
+        Ok(())
     }
 
     pub(super) fn formats(&mut self, center: f32, selected: AudioFormat, exporting: bool) {
@@ -152,7 +131,7 @@ impl View<'_> {
         );
     }
 
-    pub(super) fn recorder(&mut self) {
+    pub(super) fn recorder(&mut self) -> windows::core::Result<()> {
         let r = self.layout.hero();
         let m = &self.form.meter;
         let mid = r.y + r.h / 2.;
@@ -199,19 +178,15 @@ impl View<'_> {
         );
         let elapsed = if m.tested { 0 } else { m.elapsed.as_millis() };
         let time = format!("{:02}:{:02}", elapsed / 60_000, elapsed / 1_000 % 60);
-        self.c.text(
-            rect(x - 1., mid - 15., 142., 55.),
-            &time,
-            Font::Counter,
-            INK,
-        );
-        let offset = 91. + 21. * (time.len() - 5) as f32;
-        self.c.text(
-            rect(x + offset, mid - 5., 34., 44.),
+        let counter = rect(x - 1., mid - 16., 168., 54.);
+        let width = self.c.text_with_width(counter, &time, Font::Counter, INK)?;
+        let decimal_x = counter.x + width + 2.;
+        let decimal_width = self.c.text_with_width(
+            rect(decimal_x, counter.y, 26., counter.h),
             &format!(".{}", elapsed / 100 % 10),
             Font::Decimal,
-            0xc79e96,
-        );
+            0xd5ada5,
+        )?;
 
         let button_width = if small { 112. } else { 126. };
         let btn = rect(
@@ -220,7 +195,7 @@ impl View<'_> {
             button_width,
             44.,
         );
-        let tx = x + if small { 137. } else { 150. } + if time.len() > 5 { 16. } else { 0. };
+        let tx = (decimal_x + decimal_width + if small { 18. } else { 36. }).ceil();
         let pausable = matches!(m.state, Activity::Recording | Activity::Paused);
         let width = btn.x - tx - if small { 12. } else { 24. } - if pausable { 52. } else { 0. };
         if width > 44. {
@@ -355,5 +330,6 @@ impl View<'_> {
                 },
             );
         }
+        Ok(())
     }
 }

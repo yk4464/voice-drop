@@ -11,7 +11,7 @@ use voice_drop::{
     audio,
     delivery::{self, DeliveryStatus, Session},
     input::Signal,
-    model::{CodexMode, TalkMode},
+    model::{AudioFormat, CodexMode, TalkMode},
     overlay::Phase,
     settings::Selection,
     storage::{Clip, Library, Settings, remove_if_present},
@@ -180,6 +180,8 @@ pub fn record(
 ) -> Result<Feedback> {
     let clip = Clip::new(settings);
     let source = library.source(&clip);
+    // 即使后台编码器无法启动，也先把这次录音完整写进 WAV。
+    let mut opus = (clip.format == AudioFormat::Ogg).then(|| audio::LiveOpus::start(&source));
     let mut max = 0.0f32;
     let mut first = true;
     let result = audio::record_controlled(
@@ -188,6 +190,9 @@ pub fn record(
         &control.clock,
         || control.stopped_at(Instant::now()),
         |level| {
+            if let Some(Ok(encoder)) = &mut opus {
+                encoder.advance(control.clock.elapsed());
+            }
             if first {
                 first = false;
                 control.started.get_or_init(Instant::now);
@@ -200,12 +205,14 @@ pub fn record(
     );
 
     if control.cancelled.load(Ordering::Acquire) {
+        drop(opus);
         remove_if_present(&source).context("已取消，临时文件清理失败。")?;
         return Ok(Feedback::new(Phase::Cancel, "录音已取消"));
     }
     let duration = match result {
         Ok(duration) => duration,
         Err(error) => {
+            drop(opus);
             if source.metadata().is_ok_and(|m| m.len() > 44) {
                 library
                     .track(clip)
@@ -218,12 +225,16 @@ pub fn record(
         }
     };
     if control.short.load(Ordering::Acquire) || duration < MIN_AUDIO {
+        drop(opus);
         remove_if_present(&source)?;
         return Ok(Feedback::new(Phase::Cancel, "录音太短，已忽略"));
     }
     notify(Phase::Processing);
     library.track(clip.clone())?;
-    let ready = library.prepare(clip)?;
+    let opus = opus
+        .transpose()
+        .context("无法启动 Opus 编码，原始录音已保留，可从录音库重试。")?;
+    let ready = library.prepare_recorded(clip, opus)?;
     if settings.codex_mode() == CodexMode::Local {
         return local_feedback(library, &ready, max);
     }

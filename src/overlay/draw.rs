@@ -1,5 +1,5 @@
 use super::Phase;
-use super::pill::{Button, HEIGHT, Pill, WIDTH, ease};
+use super::pill::{Button, HEIGHT, METER_WIDTH, Pill, WIDTH, ease};
 use anyhow::{Result, ensure};
 use std::ptr::null_mut;
 use windows::Win32::Foundation::{HWND, POINT, RECT, SIZE};
@@ -327,67 +327,69 @@ impl Canvas {
 
     fn meter(&self, pill: &Pill, width: f32, x: f32) {
         let open = pill.open();
-        if pill.paused {
-            for dx in [-2., 2.] {
-                self.line((x + dx, -3.), (x + dx, 3.), 0xffffbe86, 2.);
+        if pill.measuring() {
+            let hover = pill.highlight(Button::Toggle) * open;
+            if hover > 0. {
+                let press = pill.pressure(Button::Toggle);
+                let bg = faded(WHITE, hover * (0.08 + press * 0.09));
+                let cap = capsule(width.min(METER_WIDTH) - 3. - 4. * press, 32. - press, 0.);
+                unsafe { self.target.FillRoundedRectangle(&cap, self.paint(bg)) };
             }
-        } else if pill.measuring() {
-            let level = pill.bars[pill.bars.len() - 1].value;
-            self.circle(x, 0.0, 5.2 + level * 1.8, 0x23ff654e);
-            self.circle(x, 0.0, 3.15 + level * 0.7, RED);
+            let pause = pill.pause_icon.value.clamp(0., 1.);
+            let recording = (1. - pause) * (1. - hover);
+            if recording > 0. {
+                let level = pill.bars[pill.bars.len() - 1].value;
+                self.circle(x, 0., 5.2 + level * 1.8, faded(RED, 0.14 * recording));
+                self.circle(x, 0., 3.15 + level * 0.7, faded(RED, recording));
+            }
+            // 暂停符号右侧的竖线从中点折出，连到左端形成继续图标。
+            if recording < 1. {
+                let play = pause * hover;
+                let ink = faded(WHITE, 1. - recording);
+                let left = x - 2. - 0.5 * play;
+                let end = x + 2. - 4.5 * play;
+                let tip = (x + 2. + 2. * play, 0.);
+                let h = 3.5 + 0.5 * play;
+                let stroke = 2. - 0.3 * play;
+                self.line((left, -h), (left, h), ink, stroke);
+                self.line((end, -h), tip, ink, stroke);
+                self.line((end, h), tip, ink, stroke);
+            }
         } else {
             self.circle(x, 0.0, 3.15, MUTED);
         }
         let last = pill.bars.len() - 1;
-        let action = pill.can_pause && pill.measuring() && (pill.paused || pill.reveal() > 0.65);
-        let gap = (width - 85.0).max(0.0) / last as f32;
+        let span = (width - 85.).max(0.);
+        let gap = (span / last as f32).max(3.5);
+        let middle = last as f32 / 2.;
+        let fold = pill.folded();
         for (i, bar) in pill.bars.iter().enumerate() {
-            if gap < 1.0 && i > 0 {
-                break;
-            }
-            let dx = x + 13.0 + gap * i as f32;
-            if action && (dx + 13.).abs() < 14. {
-                continue;
-            }
-            let dy = (2.35 + 19.5 * bar.value.max(0.0) * open - 2.12) / 2.0;
+            // 两端先落下，中央最后收成九个圆点。即使没有声音，也能看到间距变化。
+            let column = i as f32 - middle;
+            let distance = column.abs();
+            let settle = fold * fold + 2. * fold * (1. - fold) * distance / middle;
+            let rest = column * 0.7 + column.clamp(-4., 4.) * 0.5;
+            let offset = gap * (column + (rest - column) * fold);
+            // 按离边缘的距离逐根隐去，完成录音时胶囊还会同时缩短。
+            let visible = ease(1. + (span / 2. - offset.abs()) / gap);
+            let dx = x + 13. + span / 2. + offset;
+            let dy = 0.115 + 9.75 * bar.value.max(0.) * open * (1. - settle);
             let edge = i.min(last - i);
             let alpha = if edge < 3 {
                 0.48 + 0.16 * edge as f32
             } else {
                 1.0
             };
-            self.line((dx, -dy), (dx, dy), faded(WHITE, alpha * open), 2.12);
-        }
-        if action {
-            let ink = if pill.hot == Some(Button::Toggle) {
-                0xff211713
+            let dim = if distance > 4. {
+                ease((fold - edge as f32 * 0.09) / 0.56)
             } else {
-                WHITE
+                (0.22 + distance * 0.08) * settle
             };
-            let bg = if pill.hot == Some(Button::Toggle) {
-                0xffff9b82
-            } else {
-                0xff38383c
-            };
-            self.circle(
-                -13.,
-                0.,
-                if pill.pressed == Some(Button::Toggle) {
-                    10.
-                } else {
-                    11.5
-                },
-                bg,
-            );
-            if pill.paused {
-                self.line((-15.5, -4.), (-15.5, 4.), ink, 1.7);
-                self.line((-15.5, -4.), (-9., 0.), ink, 1.7);
-                self.line((-15.5, 4.), (-9., 0.), ink, 1.7);
-            } else {
-                for x in [-15., -11.] {
-                    self.line((x, -3.6), (x, 3.6), ink, 2.2);
-                }
+            if dim >= 1. || visible <= 0. {
+                continue;
             }
+            let ink = faded(WHITE, alpha * open * visible * (1. - dim));
+            self.line((dx, -dy), (dx, dy), ink, 2.12 + 0.5 * settle);
         }
         if width > 105.0 {
             self.text(
@@ -428,26 +430,13 @@ impl Canvas {
             -pill.offset()
         };
         let opacity = pill.reveal();
-        let hot = pill.hot == Some(button);
-        let fill = if hot && pill.pressed == Some(button) {
-            0xffbcbcbc
-        } else if hot {
-            0xfff6f6f6
-        } else {
-            0xff19191b
-        };
-        let ink = faded(if hot { 0xff131313 } else { WHITE }, opacity);
-        self.circle(x, 1.0, 15.0, faded(0, 0.137 * opacity));
-        self.circle(x, 0.0, 14.0, faded(fill, opacity));
-        let rim = D2D1_ELLIPSE {
-            point: Vector2::new(x, 0.0),
-            radiusX: 13.5,
-            radiusY: 13.5,
-        };
-        unsafe {
-            self.target
-                .DrawEllipse(&rim, self.paint(faded(WHITE, 0.22 * opacity)), 1.0, None);
-        }
+        let hover = pill.highlight(button);
+        let press = pill.pressure(button);
+        let brightness = (51. + 195. * hover - 58. * press).round() as u32;
+        let fill = faded(brightness * 0x010101, opacity);
+        // 底色渐变时在明暗交界切换图标，避免图标和底色一起过渡到相同的灰色。
+        let ink = faded(if brightness >= 124 { 0xff131313 } else { WHITE }, opacity);
+        self.circle(x, 0.0, 14. - 0.6 * press, fill);
         match button {
             Button::Finish => {
                 self.line((x - 6.2, 0.0), (x - 1.9, 4.3), ink, 1.9);
@@ -457,13 +446,12 @@ impl Canvas {
                 self.line((x - 4.4, -4.4), (x + 4.4, 4.4), ink, 1.9);
                 self.line((x - 4.4, 4.4), (x + 4.4, -4.4), ink, 1.9);
             }
-            Button::Toggle => unreachable!("暂停键绘制在电平表内"),
+            Button::Toggle => unreachable!("中段使用录音指示灯提示操作"),
         }
     }
 
     pub fn render(&self, pill: &Pill) -> Result<()> {
-        let width = pill.width.value.clamp(24.0, 308.0);
-        let height = pill.height.value.clamp(18.0, 48.0);
+        let (width, height) = pill.outline();
         let pop = pill.pop.value;
         let target = &self.target;
         unsafe {
@@ -476,10 +464,6 @@ impl Canvas {
                 M32: HEIGHT / 2.0 + (1.0 - pop) * 24.0,
                 ..Default::default()
             });
-            // Windows 会将全透明像素视为穿透区。把按钮和主体之间的缝隙连起来。
-            if pill.hovered {
-                target.FillRoundedRectangle(&capsule(232.0, 36.0, 0.0), self.paint(0x01000000));
-            }
             for i in 0..7 {
                 let extra = (i + 1) as f32 * 2.0;
                 let shadow = capsule(width + extra, height + extra, 2.0 + i as f32 * 0.28);
@@ -491,6 +475,7 @@ impl Canvas {
             self.gradient.SetEndPoint(Vector2::new(0.0, height / 2.0));
             target.FillRoundedRectangle(&body, &self.gradient);
             target.DrawRoundedRectangle(&body, self.paint(0x27ffffff), 0.75, None);
+            let width = pill.width.value;
             let indicator = (17.0 - width / 2.0) * ease((width - 32.0) / 55.0);
             if pill.meter {
                 self.meter(pill, width, indicator);
@@ -512,13 +497,6 @@ impl Canvas {
                     target.PopAxisAlignedClip();
                 }
             }
-            target.SetTransform(&Matrix3x2 {
-                M11: 1.0,
-                M22: 1.0,
-                M31: WIDTH / 2.0,
-                M32: HEIGHT / 2.0,
-                ..Default::default()
-            });
             if pill.reveal() > 0.0 {
                 self.button(pill, Button::Cancel);
                 self.button(pill, Button::Finish);

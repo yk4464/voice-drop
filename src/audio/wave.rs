@@ -10,6 +10,8 @@ use windows::Win32::Media::Audio::{WAVE_FORMAT_PCM, WAVEFORMATEX};
 
 use super::RATE;
 
+pub(super) const HEADER_BYTES: u64 = 44;
+
 pub(super) const FORMAT: WAVEFORMATEX = WAVEFORMATEX {
     wFormatTag: WAVE_FORMAT_PCM as u16,
     nChannels: 1,
@@ -76,7 +78,7 @@ impl Writer {
         self.file.rewind()?;
         self.file.write_all(&pcm_header(self.bytes))?;
         self.file
-            .seek(SeekFrom::Start(44 + u64::from(self.bytes)))?;
+            .seek(SeekFrom::Start(HEADER_BYTES + u64::from(self.bytes)))?;
         self.saved = self.bytes;
         Ok(())
     }
@@ -112,7 +114,7 @@ fn pcm_header(bytes: u32) -> [u8; 44] {
 
 // 只有录音器还没来得及回填长度的固定布局才有尾音，普通 WAV 的附加块不属于音频。
 fn unsaved_tail(input: &mut File) -> Result<Option<u32>> {
-    let bytes = input.metadata()?.len().saturating_sub(44);
+    let bytes = input.metadata()?.len().saturating_sub(HEADER_BYTES);
     if bytes == 0 {
         return Ok(None);
     }
@@ -157,7 +159,7 @@ impl Wave {
     pub(super) fn read_pending(file: &mut File) -> Result<Self> {
         if let Some(bytes) = unsaved_tail(file)? {
             return Ok(Self {
-                offset: 44,
+                offset: HEADER_BYTES,
                 bytes,
                 format: FORMAT,
             });

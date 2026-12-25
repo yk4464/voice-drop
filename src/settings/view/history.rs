@@ -1,15 +1,18 @@
 use super::*;
 
-fn clock(seconds: u64) -> String {
-    if seconds >= 3600 {
+// 进度和总时长使用相同的位数，跨过整十分钟或整小时也不会挤动标题。
+fn clock(seconds: u64, total: u64) -> String {
+    if total >= 3600 {
+        let width = (total / 3600).ilog10() as usize + 1;
         format!(
-            "{}:{:02}:{:02}",
+            "{:0width$}:{:02}:{:02}",
             seconds / 3600,
             seconds / 60 % 60,
             seconds % 60
         )
     } else {
-        format!("{}:{:02}", seconds / 60, seconds % 60)
+        let width = if total >= 600 { 2 } else { 1 };
+        format!("{:0width$}:{:02}", seconds / 60, seconds % 60)
     }
 }
 
@@ -119,7 +122,7 @@ impl View<'_> {
         );
     }
 
-    pub(super) fn history(&mut self) {
+    pub(super) fn history(&mut self) -> windows::core::Result<()> {
         let page = self.layout.page;
         if self.form.list.rows.is_empty() {
             let center = page.y + page.h.min(294.) / 2.;
@@ -153,7 +156,7 @@ impl View<'_> {
                 Font::Button,
                 SUB,
             );
-            return;
+            return Ok(());
         }
         for i in self.layout.row_slots(self.form.list.rows.len()) {
             let row = self.form.row(i).unwrap();
@@ -163,8 +166,12 @@ impl View<'_> {
             }
             let active = self.form.progress(i);
             let playing = active.is_some_and(|p| !p.paused);
-            let edge = if active.is_some() { 0x815046 } else { EDGE };
-            self.c.panel(rect(LEFT, y, page.w, 66.), 14., BG, edge);
+            let area = rect(LEFT, y, page.w, 66.);
+            if active.is_some() {
+                self.c.panel(area, 14., BG, 0x815046);
+            } else {
+                self.c.fill(area, 14., BG);
+            }
             let play = rect(LEFT + 15., y + 14., 38., 38.);
             let hint = if playing {
                 "暂停试听"
@@ -203,7 +210,7 @@ impl View<'_> {
                 Font::Icon,
                 if active.is_some() { 0x291611 } else { INK },
             );
-            self.history_details(i);
+            self.history_details(i)?;
             let right = LEFT + page.w;
             let small = page.w < 495.;
             let copy_w = if small { 61. } else { 86. };
@@ -245,9 +252,10 @@ impl View<'_> {
                 "更多操作 · 定位、另存、编辑标题",
             );
         }
+        Ok(())
     }
 
-    pub(super) fn history_details(&mut self, i: usize) {
+    pub(super) fn history_details(&mut self, i: usize) -> windows::core::Result<()> {
         let row = self.form.row(i).unwrap();
         let y = self.layout.row_y(i);
         let active = self.form.progress(i);
@@ -268,11 +276,8 @@ impl View<'_> {
                     .unwrap_or(progress.position.as_secs_f32() / total)
                     .clamp(0., 1.);
                 let seconds = (fraction * total) as u64;
-                length = format!(
-                    "{} / {}",
-                    clock(seconds),
-                    clock((total.round() as u64).max(1))
-                );
+                let total = (total.round() as u64).max(1);
+                length = format!("{} / {}", clock(seconds, total), clock(total, total));
                 seek = Some(fraction);
             }
         } else {
@@ -288,13 +293,22 @@ impl View<'_> {
             };
             detail = Some(format!("{date}{format}  ·  {}", file_size(row.bytes)));
             match &row.duration {
-                Some(Ok(time)) => length = clock((time.as_secs_f64().round() as u64).max(1)),
+                Some(Ok(time)) => {
+                    let seconds = (time.as_secs_f64().round() as u64).max(1);
+                    length = clock(seconds, seconds);
+                }
                 Some(Err(_)) => length = "时长未知".to_owned(),
                 None => {}
             }
         }
-        let space = (length.len() as f32 * 8. + 6.).max(45.);
-        let label = if row.title.is_empty() && w - space < 113. {
+        let duration_width = self.c.text_with_width(
+            rect(x, y + 9., w, 24.),
+            &length,
+            Font::Time,
+            if active.is_some() { ACCENT } else { SUB },
+        )?;
+        let title_width = w - duration_width.ceil() - 10.;
+        let label = if row.title.is_empty() && self.c.width(&row.label, Font::Body)? > title_width {
             row.label.split_whitespace().next_back().unwrap_or_default()
         } else {
             row.name()
@@ -309,20 +323,18 @@ impl View<'_> {
             },
         );
         self.c.text(
-            rect(x, y + 10., w - space, 23.),
+            rect(x, y + 9., title_width, 24.),
             label,
-            Font::Small,
+            if row.title.is_empty() {
+                Font::Body
+            } else {
+                Font::Emphasis
+            },
             if self.hover == Some(Details(i)) {
                 ACCENT
             } else {
                 INK
             },
-        );
-        self.c.text(
-            rect(x + w - space, y + 10., space, 23.),
-            &length,
-            Font::Time,
-            if active.is_some() { ACCENT } else { SUB },
         );
         if let Some(fraction) = seek {
             let track = rect(x, y + 34., w, 24.);
@@ -341,7 +353,8 @@ impl View<'_> {
             );
         } else if let Some(detail) = detail {
             self.c
-                .text(rect(x, y + 34., w, 22.), &detail, Font::Detail, SUB);
+                .text(rect(x, y + 33., w, 22.), &detail, Font::Detail, SUB);
         }
+        Ok(())
     }
 }

@@ -5,10 +5,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
-use ogg::writing::{PacketWriteEndInfo, PacketWriter};
-use opus::{Application, Bandwidth, Bitrate, Channels, Encoder, Signal};
 use tempfile::{Builder, TempPath};
-use uuid::Uuid;
 use windows::Media::MediaProperties::{
     AudioEncodingProperties, AudioEncodingQuality, MediaEncodingProfile,
 };
@@ -18,6 +15,9 @@ use windows::core::HSTRING;
 
 use super::{Apartment, RATE, wave::Wave, wave::recover_capture};
 use crate::model::AudioFormat;
+
+mod opus;
+pub use opus::LiveOpus;
 
 pub(crate) fn encode_pending(source: &Path, dest: &Path, format: AudioFormat) -> Result<()> {
     let dir = dest.parent().context("缺少录音保存目录。")?;
@@ -62,7 +62,7 @@ pub(super) fn encode_checked(
             temp.into_temp_path()
         }
         AudioFormat::Ogg => {
-            encode_opus(&mut input, temp.as_file_mut(), &wave, cancelled)?;
+            opus::encode(&mut input, temp.as_file_mut(), &wave, cancelled)?;
             temp.into_temp_path()
         }
         AudioFormat::Mp3 | AudioFormat::M4a => {
@@ -86,75 +86,6 @@ pub(super) fn encode_checked(
     );
     // 在同一目录中完成改名，遇到同名文件时保留原始 WAV 和已有成品。
     path.persist_noclobber(dest)?;
-    Ok(())
-}
-
-fn encode_opus(
-    input: &mut File,
-    output: &mut File,
-    wave: &Wave,
-    cancelled: Option<&dyn Fn() -> bool>,
-) -> Result<()> {
-    let fmt = wave.format;
-    ensure!(
-        fmt.wFormatTag == 1
-            && fmt.nChannels == 1
-            && fmt.nSamplesPerSec == RATE
-            && fmt.wBitsPerSample == 16
-            && fmt.nBlockAlign == 2,
-        "Opus 需要 48 kHz、16 位的单声道 PCM 录音。"
-    );
-    let mut encoder = Encoder::new(RATE, Channels::Mono, Application::Voip)?;
-    encoder.set_bitrate(Bitrate::Bits(24_000))?;
-    encoder.set_signal(Signal::Voice)?;
-    encoder.set_max_bandwidth(Bandwidth::Wideband)?;
-    encoder.set_vbr(true)?;
-    encoder.set_vbr_constraint(false)?;
-    encoder.set_complexity(5)?;
-    let delay = u16::try_from(encoder.get_lookahead()?)?;
-
-    let serial = Uuid::new_v4().as_fields().0;
-    let mut writer = PacketWriter::new(output);
-    let mut head = b"OpusHead\x01\x01".to_vec();
-    head.extend(delay.to_le_bytes());
-    head.extend(RATE.to_le_bytes());
-    head.extend([0; 3]);
-    writer.write_packet(head, serial, PacketWriteEndInfo::EndPage, 0)?;
-    writer.write_packet(
-        &b"OpusTags\x09\0\0\0VoiceDrop\0\0\0\0"[..],
-        serial,
-        PacketWriteEndInfo::EndPage,
-        0,
-    )?;
-
-    // 编码器的延迟计入尾页位置。最后一帧仅在编码时补零，解码后保持原始采样数。
-    const FRAME: usize = 960;
-    let samples = wave.bytes as usize / 2;
-    let end = samples + usize::from(delay);
-    input.seek(SeekFrom::Start(wave.offset))?;
-    for pos in (0..end).step_by(FRAME) {
-        ensure!(
-            !cancelled.is_some_and(|stop| stop()),
-            super::ExportCancelled
-        );
-        let count = samples.saturating_sub(pos).min(FRAME);
-        let mut bytes = [0; FRAME * 2];
-        input.read_exact(&mut bytes[..count * 2])?;
-        let mut pcm = [0_i16; FRAME];
-        for (s, &b) in pcm.iter_mut().zip(bytes.as_chunks::<2>().0) {
-            *s = i16::from_le_bytes(b);
-        }
-        let packet = encoder.encode_vec(&pcm, 1275)?;
-        let granule = (pos + FRAME).min(end);
-        let finish = if granule == end {
-            PacketWriteEndInfo::EndStream
-        } else if granule.is_multiple_of(RATE as usize) {
-            PacketWriteEndInfo::EndPage
-        } else {
-            PacketWriteEndInfo::NormalPacket
-        };
-        writer.write_packet(packet, serial, finish, granule as u64)?;
-    }
     Ok(())
 }
 

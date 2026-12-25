@@ -634,6 +634,10 @@ impl Library {
     }
 
     pub fn prepare(&mut self, clip: Clip) -> Result<Clip> {
+        self.prepare_recorded(clip, None)
+    }
+
+    pub fn prepare_recorded(&mut self, clip: Clip, opus: Option<audio::LiveOpus>) -> Result<Clip> {
         let mut clip = self
             .items
             .iter()
@@ -641,6 +645,10 @@ impl Library {
             .cloned()
             .unwrap_or(clip);
         ensure!(clip.valid(), "无效录音路径。");
+        ensure!(
+            opus.is_none() || (clip.format == AudioFormat::Ogg && clip.size == 0),
+            "后台编码结果与录音条目不匹配。"
+        );
         let source = self.source(&clip);
         let file = clip.file();
         if file.try_exists()? {
@@ -674,7 +682,12 @@ impl Library {
             );
             clip.source_stamp = Some(self.check_source(&clip)?);
             fs::create_dir_all(&clip.directory)?;
-            audio::encode_pending(&source, &file, clip.format)?;
+            if let Some(opus) = opus {
+                opus.finish(&source, &file)
+                    .context("Opus 编码失败，原始录音已保留，可从录音库重试。")?;
+            } else {
+                audio::encode_pending(&source, &file, clip.format)?;
+            }
             let info = fs::symlink_metadata(&file)?;
             ensure!(
                 regular(&info) && info.len() != 0,

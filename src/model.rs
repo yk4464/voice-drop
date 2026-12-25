@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+pub(crate) const OPUS_BITRATE: i32 = 18_000;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AudioFormat {
     #[default]
@@ -24,7 +26,7 @@ impl AudioFormat {
     pub fn description(self) -> &'static str {
         match self {
             Self::M4a => "AAC · 约 720 KB / 分钟",
-            Self::Ogg => "语音 · 约 180 KB / 分钟",
+            Self::Ogg => "语音 · 约 135 KB / 分钟",
             Self::Mp3 => "兼容 · 约 960 KB / 分钟",
             Self::Wav => "无损 · 约 5.8 MB / 分钟",
         }
