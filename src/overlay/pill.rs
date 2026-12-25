@@ -18,19 +18,19 @@ pub(super) enum Button {
     Toggle,
 }
 
-#[derive(Default, Clone, Copy)]
+#[derive(Default, Clone, Copy, Debug)]
 pub(super) struct Spring {
     pub value: f32,
     speed: f32,
 }
 
 impl Spring {
-    fn reset(&mut self, value: f32) {
+    pub(super) fn reset(&mut self, value: f32) {
         *self = Self { value, speed: 0.0 };
     }
 
     // 欠阻尼弹簧的解析解，按实际经过的时间推进，避免高刷新率下动效变慢。
-    fn step(&mut self, target: f32, dt: f32, omega: f32, damping: f32) {
+    pub(super) fn step(&mut self, target: f32, dt: f32, omega: f32, damping: f32) {
         let distance = self.value - target;
         let drag = damping * omega;
         let frequency = omega * (1.0 - damping * damping).sqrt();
