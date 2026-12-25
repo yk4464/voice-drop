@@ -103,6 +103,7 @@ impl Rect {
         )
     }
 
+    #[cfg(test)]
     pub fn inside_of(&self, outer: &Rect) -> bool {
         self.x >= outer.x - 0.001
             && self.y >= outer.y - 0.001

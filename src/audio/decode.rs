@@ -119,6 +119,10 @@ impl Decoder {
         self.position
     }
 
+    pub(super) fn end_frame(&self) -> u64 {
+        self.selection.end
+    }
+
     pub(super) fn seek(&mut self, frame: u64) -> Result<()> {
         let frame = frame.clamp(self.selection.start, self.selection.end);
         if frame < self.selection.end {

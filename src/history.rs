@@ -29,6 +29,8 @@ pub enum Update {
 struct Playing {
     id: String,
     range: audio::Excerpt,
+    loop_range: bool,
+    speed: u32,
     commands: Sender<PlaybackCommand>,
     cancelled: Arc<AtomicBool>,
 }
@@ -220,9 +222,25 @@ impl History {
         window: &mut SettingsWindow,
         queue: &Queue,
     ) -> Result<()> {
+        self.play_studio(id, range, false, 1.0, library, window, queue)
+    }
+
+    pub fn play_studio(
+        &mut self,
+        id: String,
+        range: audio::Excerpt,
+        loop_range: bool,
+        speed: f32,
+        library: &Library,
+        window: &mut SettingsWindow,
+        queue: &Queue,
+    ) -> Result<()> {
+        let speed = if speed.is_finite() { speed.clamp(0.5, 2.0) } else { 1.0 };
         if let Some(active) = &self.playing
             && active.id == id
             && active.range == range
+            && active.loop_range == loop_range
+            && active.speed == speed.to_bits()
             && active.commands.send(PlaybackCommand::Toggle).is_ok()
         {
             return Ok(());
@@ -244,10 +262,12 @@ impl History {
                 .spawn(move || {
                     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         finish(old)?;
-                        audio::play_range(
+                        audio::play_with_options(
                             &file.path,
                             file.original,
                             selection,
+                            loop_range,
+                            speed,
                             &receiver,
                             &stop,
                             |progress| {
@@ -264,6 +284,8 @@ impl History {
         self.playing = Some(Playing {
             id,
             range,
+            loop_range,
+            speed: speed.to_bits(),
             commands,
             cancelled,
         });
@@ -308,20 +330,31 @@ pub fn find<'a>(library: &'a Library, id: &str) -> Result<&'a Clip> {
 }
 
 fn rows(library: &Library, current: impl Fn() -> bool) -> (Vec<HistoryRow>, bool) {
-    // 索引已按录制时间排序，分两遍读取使待重试的录音始终靠前。
+    // 普通列表中待重试录音靠前；回收站条目排在最后并通过 deleted_at 交给界面筛选。
+    let mut ordered: Vec<&Clip> = library.items().iter().collect();
+    ordered.sort_by(|a, b| {
+        let group = |c: &Clip| {
+            if c.deleted_at.is_some() {
+                2
+            } else if c.pending {
+                0
+            } else {
+                1
+            }
+        };
+        group(a)
+            .cmp(&group(b))
+            .then_with(|| b.created_utc.cmp(&a.created_utc))
+    });
     let mut unavailable = false;
-    let rows = [true, false]
+    let rows = ordered
         .into_iter()
-        .flat_map(|pending| {
-            library
-                .items()
-                .iter()
-                .filter(move |clip| clip.pending == pending)
-        })
         .take_while(|_| current())
         .filter_map(|clip| {
             let Ok(file) = library.open_recording(clip) else {
-                unavailable = true;
+                if clip.deleted_at.is_none() {
+                    unavailable = true;
+                }
                 return None;
             };
             Some(HistoryRow {
@@ -339,6 +372,13 @@ fn rows(library: &Library, current: impl Fn() -> bool) -> (Vec<HistoryRow>, bool
                 pending: clip.pending,
                 bytes: file.bytes,
                 duration: None,
+                tags: clip.tags.clone(),
+                note: clip.note.clone(),
+                target_app: clip.target_app.clone(),
+                deleted_at: clip.deleted_at,
+                created_utc: clip.created_utc,
+                edit_doc: clip.edit_doc.clone(),
+                markers: clip.markers.clone(),
             })
         })
         .collect();
@@ -457,8 +497,7 @@ mod tests {
 
     #[test]
     fn local_record_and_copy_selection_preserve_the_original_and_clipboard_guard() -> Result<()> {
-        use crate::recording::{Control, export};
-        use voice_drop::{overlay::Phase, settings::Selection};
+        use voice_drop::delivery::{DeliveryStatus, strategy};
         let dir = tempfile::tempdir()?;
         let root = dir.path();
         let mut library = Library::load(root)?;
@@ -472,21 +511,17 @@ mod tests {
         let clip = library.items()[0].clone();
         let data = fs::read(clip.file())?;
         let format = AudioFormat::Wav;
-        let selection = Selection {
-            id: clip.id.clone(),
-            audio: (0.25..0.75).into(),
-            format,
-        };
-        // 零序号必定拒绝写剪贴板。片段仍需进入录音库，原录音的状态不变。
-        let refused = export(
-            &mut library,
-            &settings,
-            &clip,
-            selection.clone(),
-            None,
-            &Control::for_retry(0),
+        let range: audio::Excerpt = (0.25..0.75).into();
+
+        // 与后台导出任务一致：先把选区落成录音库中的片段再复制；零序号必定拒绝写剪贴板。
+        let fragment_clip = library.create_fragment(&clip, &settings, format, range.clone(), || false)?;
+        let outcome = strategy::copy_only(
+            &fragment_clip.file(),
+            &AtomicBool::new(false),
+            0,
+            "已复制到剪贴板",
         )?;
-        assert_eq!(refused.phase, Phase::Warning);
+        assert_eq!(outcome.status, DeliveryStatus::Failed);
         let reopened = Library::load(root)?;
         assert_eq!(reopened.items().len(), 2);
         assert_eq!(reopened.items()[1], clip);
@@ -498,31 +533,19 @@ mod tests {
             Duration::from_secs(1)
         );
         assert_eq!(data, fs::read(clip.file())?);
+
         let destination = root.join("选区.wav");
-        let result = export(
-            &mut library,
-            &settings,
-            &clip,
-            selection.clone(),
-            Some(&destination),
-            &Control::default(),
-        )?;
-        assert_eq!(result.phase, Phase::Success);
+        library.export_range(&clip, &destination, format, range.clone(), || false)?;
         assert_eq!(fs::read(destination)?, fs::read(fragment.file())?);
-        let destination = root.join("原件.ogg");
-        let full = Selection {
-            format: clip.format,
-            audio: (0.0..1.0).into(),
-            ..selection
-        };
-        library.export_range(&clip, &destination, full.format, full.audio.clone(), || {
-            false
-        })?;
-        assert_eq!(fs::read(destination)?, data);
+
+        let full_dest = root.join("原件.ogg");
+        library.export_range(&clip, &full_dest, clip.format, 0.0..1.0, || false)?;
+        assert_eq!(fs::read(full_dest)?, data);
+
         let cancelled = root.join("已取消.ogg");
         assert!(
             library
-                .export_range(&clip, &cancelled, full.format, full.audio, || true)
+                .export_range(&clip, &cancelled, clip.format, 0.0..1.0, || true)
                 .unwrap_err()
                 .is::<audio::ExportCancelled>()
         );

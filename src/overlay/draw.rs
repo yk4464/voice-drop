@@ -1,5 +1,7 @@
 use super::Phase;
-use super::pill::{Button, HEIGHT, METER_WIDTH, Pill, WIDTH, ease};
+use super::pill::{HEIGHT, Pill, WIDTH, ease};
+#[cfg(test)]
+use super::pill::{Button, METER_WIDTH};
 use super::view::{
     Control, Layout, LayoutKind, LevelHealth, Rect, Tone, View, constant_alpha, level_health,
     pop_button_label,
@@ -20,7 +22,9 @@ use windows::core::{Owned, w};
 use windows_numerics::{Matrix3x2, Vector2};
 
 const WHITE: u32 = 0xfff9f9f9;
+#[cfg(test)]
 const MUTED: u32 = 0xffa7a7a7;
+#[cfg(test)]
 const RED: u32 = 0xffff6650;
 
 fn color(argb: u32) -> D2D1_COLOR_F {
@@ -33,10 +37,12 @@ fn color(argb: u32) -> D2D1_COLOR_F {
     }
 }
 
+#[cfg(test)]
 fn faded(argb: u32, opacity: f32) -> u32 {
     ((opacity * 255.0).round() as u32) << 24 | (argb & 0xffffff)
 }
 
+#[cfg(test)]
 fn capsule(width: f32, height: f32, y: f32) -> D2D1_ROUNDED_RECT {
     let radius = height / 2.0;
     D2D1_ROUNDED_RECT {
@@ -284,6 +290,7 @@ impl Canvas {
         }
     }
 
+    #[cfg(test)]
     pub fn size(&self) -> SIZE {
         self.surface.size
     }
@@ -404,6 +411,7 @@ impl Canvas {
         }
     }
 
+    #[cfg(test)]
     fn text(&self, x: f32, y: f32, opacity: f32) {
         if let Some(label) = &self.label {
             unsafe {
@@ -417,6 +425,7 @@ impl Canvas {
         }
     }
 
+    #[cfg(test)]
     fn meter(&self, pill: &Pill, width: f32, x: f32) {
         let open = pill.open();
         if pill.measuring() {
@@ -492,6 +501,7 @@ impl Canvas {
         }
     }
 
+    #[cfg(test)]
     fn status(&self, phase: Phase, x: f32) {
         match phase {
             Phase::Success => {
@@ -515,6 +525,7 @@ impl Canvas {
         }
     }
 
+    #[cfg(test)]
     fn button(&self, pill: &Pill, button: Button) {
         let x = if button == Button::Finish {
             pill.offset()
@@ -542,6 +553,7 @@ impl Canvas {
         }
     }
 
+    #[cfg(test)]
     pub fn render(&self, pill: &Pill) -> Result<()> {
         let (width, height) = pill.outline();
         let pop = pill.pop.value;

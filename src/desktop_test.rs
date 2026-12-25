@@ -1,5 +1,6 @@
 //! 通过当前测试线程的窗口消息操作真实录音库，文件和设置全部位于临时目录。
 use super::*;
+use voice_drop::storage::Clip;
 use std::{fs, ptr::null_mut};
 use windows_sys::Win32::{
     Graphics::Gdi::{InvalidateRect, UpdateWindow},
@@ -132,6 +133,9 @@ fn run(root: PathBuf) -> Result<()> {
     fs::write(library.source(&clip), &data)?;
     let ready = library.prepare(clip)?;
     library.complete(&ready)?;
+    if let Some(worker) = &h.app.worker {
+        worker.replace_library(library);
+    }
     h.app.window.show_new_recording(ready.id.clone());
     h.wait(|a| a.window.editing_clip(&ready.id) && a.window.pending_wave().is_none())?;
     h.click(818., 106.);
@@ -165,7 +169,8 @@ fn run(root: PathBuf) -> Result<()> {
     let output = root.join("独立副本.wav");
     h.app
         .handle(Event::Settings(Action::Export(selection, output.clone())))?;
-    h.wait(|app| app.job.is_none())?;
+    h.wait(|app| app.worker_idle())?;
+    ensure!(output.try_exists()?, "导出文件未生成");
     assert!(h.app.last_error.is_none(), "{:?}", h.app.last_error);
     let wav = fs::read(output)?;
     assert!(wav.len().abs_diff(192_044) < 1_000);

@@ -15,7 +15,7 @@ pub use capture::{CaptureClock, Device, devices, monitor, record, record_control
 pub use edit::{Excerpt, export_range, waveform};
 pub(crate) use encode::encode_pending;
 pub use encode::{LiveOpus, encode, encode_with_bitrate};
-pub use playback::{PlaybackCommand, Progress, duration, play, play_range};
+pub use playback::{PlaybackCommand, Progress, duration, play, play_range, play_with_options};
 
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
 

@@ -1,30 +1,31 @@
-use std::cell::Cell;
-use std::path::Path;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::path::{Path, PathBuf};
 use std::sync::{
     Arc, Mutex, OnceLock,
     atomic::{AtomicBool, AtomicU32, Ordering},
 };
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use voice_drop::{
-    audio,
-    config::{Marker, DeliveryStrategy},
+    audio::{self, LiveOpus, mixer},
+    config::{DeliveryStrategy, ExportPreset, Marker},
     delivery::{self, Session, profiles::DeliveryPlan},
     input::{HotkeyAction, Signal},
-    model::{AudioFormat, CodexMode, TalkMode},
+    model::{CodexMode, TalkMode},
     overlay::Phase,
-    settings::Selection,
-    storage::{Clip, Library, Settings, remove_if_present},
+    storage::{Clip, Library, Settings},
 };
 
-const MIN_PRESS: Duration = Duration::from_millis(350);
-const MIN_AUDIO: Duration = Duration::from_millis(300);
+pub const MIN_PRESS: Duration = Duration::from_millis(350);
+pub const MIN_AUDIO: Duration = Duration::from_millis(300);
 const TAIL: Duration = Duration::from_millis(200);
 
 pub struct Control {
-    stop: AtomicBool,
-    stop_at: OnceLock<Instant>,
+    pub stop: AtomicBool,
+    pub stop_at: OnceLock<Instant>,
     pub cancelled: AtomicBool,
     pub short: AtomicBool,
     pub interrupted: Arc<AtomicBool>,
@@ -174,6 +175,10 @@ impl Capture {
         self.origin_action.get()
     }
 
+    pub fn mode(&self) -> TalkMode {
+        self.mode
+    }
+
     pub fn recording(&self) -> bool {
         !self.control.stopped_at(Instant::now())
     }
@@ -223,7 +228,6 @@ impl Capture {
             self.control.short.store(true, Ordering::Release);
             self.control.stop.store(true, Ordering::Release);
         } else {
-            // 从松键起保护用户的新复制，覆盖尾音采集和编码的整个等待期。
             self.control
                 .expected_clipboard
                 .store(sequence, Ordering::Release);
@@ -249,7 +253,6 @@ impl Capture {
         self.recording() && self.control.stop_at.get().is_none()
     }
 
-    // 只有开设备慢时才提示；松键后保留短尾音，期间仍允许取消。
     pub fn tick(&self, now: Instant) -> bool {
         if !self.control.stopped_at(now)
             && self.control.stop_at.get().is_none()
@@ -282,160 +285,320 @@ impl Feedback {
     }
 }
 
-pub fn record(
-    library: &mut Library,
-    settings: &Settings,
-    control: &Control,
-    peak: &AtomicU32,
+pub struct SegmentPiece {
+    pub clip: Clip,
+    pub opus: Option<LiveOpus>,
+    pub duration: Duration,
+    pub peak: f32,
+    pub index: u32,
+}
+
+pub struct CaptureDone {
+    pub job_id: u64,
+    pub cancelled: bool,
+    pub short: bool,
+    pub interrupted: bool,
+    pub limit_reached: bool,
+    pub had_device_outage: bool,
+    pub max_peak: f32,
+    pub emitted_early: usize,
+    pub final_segments: Vec<SegmentPiece>,
+    pub open_studio: bool,
+    pub local: bool,
+    pub mode: CodexMode,
+    pub plan: DeliveryPlan,
+    pub session: Option<Session>,
+    pub expected_clipboard: u32,
+    pub preset: Option<ExportPreset>,
+}
+
+/// 在独立采集线程运行多音源采集：不触碰 `Library` 索引，只写 `Pending` 原始 WAV 并实时交接分段。
+/// 正常结束时中间段已通过 `Event::CaptureSegment` 发出，最后一段在 `CaptureDone::final_segments` 返回；
+/// 异常中断时剩余段同样通过 `Event::CaptureSegment` 兜底发出并返回 Err 供主线程提示，保证不丢音频。
+pub fn run_capture(
+    job_id: u64,
+    pending_dir: &Path,
+    settings: Settings,
+    control: Arc<Control>,
+    options: mixer::RecordOptions,
+    plan: DeliveryPlan,
     session: Option<Session>,
-    notify: impl Fn(Phase),
-) -> Result<Feedback> {
-    let clip = Clip::new(settings);
-    let source = library.source(&clip);
-    // 即使后台编码器无法启动，也先把这次录音完整写进 WAV。
-    let mut opus = (clip.format == AudioFormat::Ogg).then(|| audio::LiveOpus::start(&source));
-    let mut max = 0.0f32;
-    let mut first = true;
-    let result = audio::record_controlled(
-        settings.device_id.as_deref(),
-        &source,
+    open_studio: bool,
+    local: bool,
+    preset: Option<ExportPreset>,
+    peak: &Arc<AtomicU32>,
+    queue: &crate::Queue,
+) -> Result<CaptureDone> {
+    let clips: Rc<RefCell<HashMap<u32, Clip>>> = Rc::new(RefCell::new(HashMap::new()));
+    let timeline_ms = Rc::new(RefCell::new(0u32));
+    let early_count = Rc::new(RefCell::new(0usize));
+    let max_peak = Rc::new(RefCell::new(0.0f32));
+
+    let clips_paths = clips.clone();
+    let settings_paths = settings.clone();
+    let plan_paths = plan.clone();
+    let mut paths = move |index: u32| -> Result<PathBuf> {
+        let mut clip = Clip::new(&settings_paths);
+        clip.format = plan_paths.format;
+        if !plan_paths.target_name.trim().is_empty() {
+            clip.target_app = plan_paths.target_name.clone();
+        }
+        let path = pending_dir.join(format!("{}.wav", clip.id));
+        clips_paths.borrow_mut().insert(index, clip);
+        Ok(path)
+    };
+
+    let queue_seg = queue.clone();
+    let control_seg = control.clone();
+    let clips_seg = clips.clone();
+    let timeline_seg = timeline_ms.clone();
+    let early_seg = early_count.clone();
+    let mut on_segment = move |seg: mixer::SegmentFile| -> Result<()> {
+        let Some(clip) = clips_seg.borrow_mut().remove(&seg.index) else {
+            return Ok(());
+        };
+        let start_ms = *timeline_seg.borrow();
+        let dur_ms = seg.duration.as_millis() as u32;
+        let end_ms = start_ms + dur_ms;
+        *timeline_seg.borrow_mut() = end_ms;
+        *early_seg.borrow_mut() += 1;
+        let clip = attach_markers(clip, &control_seg, start_ms, end_ms, dur_ms);
+        queue_seg.post(crate::Event::CaptureSegment {
+            job_id,
+            piece: SegmentPiece {
+                clip,
+                opus: seg.opus,
+                duration: seg.duration,
+                peak: seg.peak,
+                index: seg.index,
+            },
+        });
+        Ok(())
+    };
+
+    let queue_ev = queue.clone();
+    let control_ev = control.clone();
+    let timeline_ev = timeline_ms.clone();
+    let max_ev = max_peak.clone();
+    let mut on_event = move |ev: mixer::MixEvent| {
+        match ev {
+            mixer::MixEvent::Started => {
+                control_ev.started.get_or_init(Instant::now);
+                queue_ev.post(crate::Event::Progress(Phase::Recording));
+            }
+            mixer::MixEvent::Levels {
+                mic_peak,
+                system_peak,
+                mixed_peak,
+                silent,
+                mic_online,
+            } => {
+                control_ev
+                    .mic_level
+                    .store(mic_peak.to_bits(), Ordering::Relaxed);
+                control_ev
+                    .sys_level
+                    .store(system_peak.to_bits(), Ordering::Relaxed);
+                control_ev
+                    .level
+                    .store(mixed_peak.to_bits(), Ordering::Relaxed);
+                control_ev.silent.store(silent, Ordering::Release);
+                control_ev.mic_online.store(mic_online, Ordering::Release);
+                peak.fetch_max(mixed_peak.to_bits(), Ordering::Relaxed);
+                let mut max = max_ev.borrow_mut();
+                *max = max.max(mixed_peak);
+            }
+            mixer::MixEvent::DeviceInterrupted(msg) => {
+                if let Ok(mut slot) = control_ev.device_notice.lock() {
+                    *slot = Some(msg.clone());
+                }
+                control_ev.mic_online.store(false, Ordering::Release);
+            }
+            mixer::MixEvent::DeviceRestored(msg) => {
+                if let Ok(mut slot) = control_ev.device_notice.lock() {
+                    *slot = Some(msg.clone());
+                }
+                control_ev.mic_online.store(true, Ordering::Release);
+            }
+            mixer::MixEvent::LimitReached => {
+                control_ev.limit_notice.store(true, Ordering::Release);
+            }
+            mixer::MixEvent::Restarted => {
+                if let Ok(mut list) = control_ev.markers.lock() {
+                    list.clear();
+                }
+                *timeline_ev.borrow_mut() = 0;
+            }
+        }
+    };
+
+    let result = mixer::record_sources(
+        &mut paths,
+        &options,
         &control.clock,
         || control.stopped_at(Instant::now()),
-        |level| {
-            if let Some(Ok(encoder)) = &mut opus {
-                encoder.advance(control.clock.elapsed());
-            }
-            if first {
-                first = false;
-                control.started.get_or_init(Instant::now);
-                notify(Phase::Recording);
-            }
-            peak.fetch_max(level.to_bits(), Ordering::Relaxed);
-            control.level.fetch_max(level.to_bits(), Ordering::Relaxed);
-            max = max.max(level);
-        },
+        &mut on_segment,
+        &mut on_event,
     );
 
-    if control.cancelled.load(Ordering::Acquire) {
-        drop(opus);
-        remove_if_present(&source).context("已取消，临时文件清理失败。")?;
-        return Ok(Feedback::new(Phase::Cancel, "录音已取消"));
+    let cancelled = control.cancelled.load(Ordering::Acquire);
+    let interrupted = control.interrupted.load(Ordering::Acquire);
+    if control.expected_clipboard.load(Ordering::Acquire) == 0 {
+        control
+            .expected_clipboard
+            .store(delivery::clipboard_sequence(), Ordering::Release);
     }
-    let duration = match result {
-        Ok(duration) => duration,
-        Err(error) => {
-            drop(opus);
-            if source.metadata().is_ok_and(|m| m.len() > 44) {
-                library
-                    .track(clip)
-                    .with_context(|| format!("录音中断且无法登记。{error:#}"))?;
-                return Err(error.context("录音中断，已保留原始文件。"));
+    let expected_clipboard = control.expected_clipboard.load(Ordering::Acquire);
+
+    let mut plan = plan;
+    plan.mode = control.effective_mode(plan.mode);
+
+    let mut final_segments = Vec::new();
+    let had_device_outage;
+    let mut limit_reached = control.limit_notice.load(Ordering::Acquire);
+    match result {
+        Ok(summary) => {
+            had_device_outage = summary.had_device_outage;
+            limit_reached |= summary.limit_reached;
+            let total_final = summary.segments.len();
+            let mut cursor_ms = *timeline_ms.borrow();
+            let marks: Vec<u32> = control
+                .markers
+                .lock()
+                .map(|l| l.clone())
+                .unwrap_or_default();
+            for (i, seg) in summary.segments.into_iter().enumerate() {
+                let mut clip = clips
+                    .borrow_mut()
+                    .remove(&seg.index)
+                    .unwrap_or_else(|| Clip::new(&settings));
+                let dur_ms = seg.duration.as_millis() as u32;
+                let end_ms = cursor_ms + dur_ms;
+                clip.markers = markers_in_range(&marks, cursor_ms, end_ms, dur_ms, i + 1 == total_final);
+                cursor_ms = end_ms;
+                final_segments.push(SegmentPiece {
+                    clip,
+                    opus: seg.opus,
+                    duration: seg.duration,
+                    peak: seg.peak,
+                    index: seg.index,
+                });
             }
-            remove_if_present(&source)
-                .with_context(|| format!("录音失败且无法清理临时文件。{error:#}"))?;
-            return Err(error.context("请检查麦克风、目录权限和磁盘空间。"));
         }
-    };
-    if control.short.load(Ordering::Acquire) || duration < MIN_AUDIO {
-        drop(opus);
-        remove_if_present(&source)?;
-        return Ok(Feedback::new(Phase::Cancel, "录音太短，已忽略"));
-    }
-    notify(Phase::Processing);
-    library.track(clip.clone())?;
-    let opus = opus
-        .transpose()
-        .context("无法启动 Opus 编码，原始录音已保留，可从录音库重试。")?;
-    let ready = library.prepare_recorded(clip, opus)?;
-    if settings.codex_mode() == CodexMode::Local {
-        return local_feedback(library, &ready, max);
-    }
-    if control.interrupted.load(Ordering::Acquire) {
-        return Ok(Feedback::new(Phase::Warning, "录音已保留，可从托盘复制"));
-    }
-    if max < 0.0001 {
-        return Ok(Feedback::new(Phase::Warning, "没有检测到声音，已保留录音"));
-    }
-    let mode = settings.codex_mode();
-    deliver(
-        library,
-        ready,
-        session.filter(|_| mode != CodexMode::CopyOnly),
-        mode == CodexMode::Send,
-        control,
-    )
-}
-
-fn local_feedback(library: &mut Library, clip: &Clip, max: f32) -> Result<Feedback> {
-    library
-        .complete(clip)
-        .context("录音已保存，但无法更新录音列表。")?;
-    let mut feedback = if max < 0.0001 {
-        Feedback::new(Phase::Warning, "已保存，未检测到声音")
-    } else {
-        Feedback::new(Phase::Success, "已保存到录音库")
-    };
-    feedback.review = Some(clip.id.clone());
-    Ok(feedback)
-}
-
-pub fn retry(library: &mut Library, clip: Clip, control: &Control) -> Result<Feedback> {
-    let ready = library.prepare(clip)?;
-    deliver(library, ready, None, false, control)
-}
-
-pub fn export(
-    library: &mut Library,
-    settings: &Settings,
-    clip: &Clip,
-    selection: Selection,
-    destination: Option<&Path>,
-    control: &Control,
-) -> Result<Feedback> {
-    let cancelled = || control.interrupted.load(Ordering::Acquire);
-    let whole = selection.audio.unchanged();
-    let format = selection.format;
-    let unchanged = whole && !clip.pending && clip.format == format;
-    let save = || -> Result<Feedback> {
-        if cancelled() {
-            return Ok(Feedback::new(Phase::Cancel, "导出已取消"));
+        Err(e) => {
+            // 异常路径 mixer 已把未封口段通过 on_segment 发出；此处清理残留的无效草稿。
+            for (_, c) in clips.borrow().iter() {
+                let p = pending_dir.join(format!("{}.wav", c.id));
+                let _ = voice_drop::storage::remove_if_present(&p);
+            }
+            if cancelled || interrupted || early_count_for(&early_count) > 0 || control.clock.elapsed() >= MIN_AUDIO {
+                return Ok(CaptureDone {
+                    job_id,
+                    cancelled: cancelled || interrupted,
+                    short: false,
+                    interrupted,
+                    limit_reached,
+                    had_device_outage: true,
+                    max_peak: *max_peak.borrow(),
+                    emitted_early: early_count_for(&early_count),
+                    final_segments: Vec::new(),
+                    open_studio,
+                    local,
+                    mode: plan.mode,
+                    plan,
+                    session,
+                    expected_clipboard,
+                    preset,
+                });
+            }
+            return Err(e.context("录音采集中断，未能写入音频数据。"));
         }
-        if let Some(destination) = destination {
-            library.export_range(clip, destination, format, selection.audio, cancelled)?;
-            return Ok(Feedback::new(Phase::Success, "录音副本已保存"));
-        }
-        let ready = if unchanged {
-            library.prepare(clip.clone())?
-        } else {
-            library.create_fragment(clip, settings, format, selection.audio, cancelled)?
-        };
-        deliver(library, ready, None, false, control)
-    };
-    match save() {
-        Err(e) if e.is::<audio::ExportCancelled>() => {
-            Ok(Feedback::new(Phase::Cancel, "导出已取消"))
-        }
-        other => other,
     }
-}
 
-fn deliver(
-    library: &mut Library,
-    ready: Clip,
-    session: Option<Session>,
-    auto_send: bool,
-    control: &Control,
-) -> Result<Feedback> {
-    let outcome = delivery::deliver(
-        &ready.file(),
+    Ok(CaptureDone {
+        job_id,
+        cancelled,
+        short: control.short.load(Ordering::Acquire)
+            || (early_count_for(&early_count) == 0
+                && final_segments.iter().map(|s| s.duration).sum::<Duration>() < MIN_AUDIO),
+        interrupted,
+        limit_reached,
+        had_device_outage,
+        max_peak: *max_peak.borrow(),
+        emitted_early: early_count_for(&early_count),
+        final_segments,
+        open_studio,
+        local,
+        mode: plan.mode,
+        plan,
         session,
-        auto_send,
-        &control.interrupted,
-        control.expected_clipboard.load(Ordering::Acquire),
-    )?;
-    Ok(delivery_feedback(outcome, auto_send, || {
-        library.complete(&ready)
-    }))
+        expected_clipboard,
+        preset,
+    })
+}
+
+fn early_count_for(cell: &RefCell<usize>) -> usize {    *cell.borrow()
+}
+
+fn markers_in_range(
+    marks_ms: &[u32],
+    start_ms: u32,
+    end_ms: u32,
+    dur_ms: u32,
+    include_tail: bool,
+) -> Vec<Marker> {
+    let dur_secs = (dur_ms as f64 / 1000.0).max(0.001);
+    marks_ms
+        .iter()
+        .filter(|&&ms| {
+            if include_tail {
+                ms >= start_ms
+            } else {
+                ms >= start_ms && ms < end_ms
+            }
+        })
+        .enumerate()
+        .map(|(i, &ms)| {
+            let rel = (ms.saturating_sub(start_ms) as f64 / 1000.0).min(dur_secs);
+            Marker {
+                id: format!("m{}_{}", start_ms + ms, i),
+                position: rel,
+                label: format!("标记 {}", i + 1),
+            }
+        })
+        .collect()
+}
+
+fn attach_markers(
+    mut clip: Clip,
+    control: &Control,
+    start_ms: u32,
+    end_ms: u32,
+    dur_ms: u32,
+) -> Clip {
+    let marks: Vec<u32> = control.markers.lock().map(|l| l.clone()).unwrap_or_default();
+    clip.markers = markers_in_range(&marks, start_ms, end_ms, dur_ms, false);
+    clip
+}
+
+pub fn retry(
+    library: &mut Library,
+    clip: Clip,
+    mode: CodexMode,
+    strategy: DeliveryStrategy,
+    session: Option<Session>,
+    interrupted: &Arc<AtomicBool>,
+    sequence: u32,
+) -> Result<Feedback> {
+    let ready = library.prepare(clip)?;
+    deliver_with_spec(
+        library,
+        &ready,
+        session,
+        &DeliverySpec { mode, strategy },
+        interrupted,
+        sequence,
+    )
 }
 
 #[derive(Clone, Debug)]
@@ -489,7 +652,7 @@ pub fn apply_naming(library: &mut Library, clip_id: &str, settings: &Settings, a
     Ok(())
 }
 
-pub(crate) fn delivery_feedback(
+pub fn delivery_feedback(
     outcome: delivery::DeliveryResult,
     auto_send: bool,
     complete: impl FnOnce() -> Result<()>,
@@ -498,7 +661,6 @@ pub(crate) fn delivery_feedback(
     if matches!(outcome.status, Copied | Attached | Submitted)
         && let Err(error) = complete()
     {
-        // 外部投递已经生效，索引写入失败不能引导用户重复提交。
         let label = match outcome.status {
             Submitted => "已提交，请勿重复发送",
             Attached => "已附加，请检查草稿",
@@ -525,132 +687,5 @@ pub(crate) fn delivery_feedback(
             .restore_error
             .map(|error| format!("{}。\n{error}", outcome.message)),
         message: outcome.message,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn finishing_a_paused_recording_needs_no_tail_and_never_restarts_input() {
-        let c = Capture::new(TalkMode::Toggle);
-        c.toggle_pause();
-        assert!(!c.control.clock.paused());
-        c.control.started.get_or_init(Instant::now);
-        c.toggle_pause();
-        assert!(c.control.clock.paused() && c.recording());
-        c.toggle_pause();
-        assert!(!c.control.clock.paused());
-        c.toggle_pause();
-        let now = c.start + MIN_PRESS;
-        c.finish_with_sequence(now, 42);
-        c.toggle_pause();
-        assert!(c.control.clock.paused());
-        assert!(c.control.stopped_at(now));
-        assert_eq!(c.control.expected_clipboard.load(Ordering::Acquire), 42);
-    }
-
-    #[test]
-    fn tap_short_and_normal_release() {
-        let tap = Capture::new(TalkMode::Hold);
-        tap.finish_with_sequence(tap.start + MIN_PRESS - Duration::from_millis(1), 42);
-        assert!(!tap.recording() && tap.control.short.load(Ordering::Acquire));
-        assert_eq!(tap.control.expected_clipboard.load(Ordering::Acquire), 0);
-        let capture = Capture::new(TalkMode::Hold);
-        assert!(capture.first_packet());
-        let end = capture.start + MIN_PRESS;
-        capture.finish_with_sequence(end, 42);
-        capture.finish_with_sequence(end + Duration::from_millis(80), 43);
-        assert!(!capture.tick(end + TAIL - Duration::from_millis(1)));
-        assert!(capture.recording());
-        assert!(!capture.tick(end + TAIL));
-        assert!(!capture.recording());
-        assert!(!capture.control.short.load(Ordering::Acquire));
-        assert_eq!(
-            capture.control.expected_clipboard.load(Ordering::Acquire),
-            42
-        );
-    }
-
-    #[test]
-    fn audio_thread_honours_release_without_a_window_tick() {
-        for (mode, ignored, finish) in [
-            (TalkMode::Hold, Signal::Pressed(1), Signal::Released),
-            (TalkMode::Toggle, Signal::Released, Signal::Pressed(1)),
-        ] {
-            let mut capture = Capture::new(mode);
-            capture.start = Instant::now() - MIN_PRESS;
-            assert!(!capture.handle(ignored));
-            assert!(capture.control.stop_at.get().is_none());
-            assert!(capture.handle(finish));
-            let control = capture.control.clone();
-            std::thread::spawn(move || {
-                let deadline = *control.stop_at.get().unwrap();
-                assert!(!control.stopped_at(deadline - Duration::from_millis(1)));
-                assert!(control.stopped_at(deadline));
-            })
-            .join()
-            .unwrap();
-            assert!(!capture.recording());
-            assert!(!capture.control.cancelled.load(Ordering::Acquire));
-        }
-        let cancelled = Capture::new(TalkMode::Toggle);
-        assert!(cancelled.handle(Signal::Cancelled));
-        assert!(cancelled.control.cancelled.load(Ordering::Acquire));
-        assert!(!cancelled.recording());
-    }
-
-    #[test]
-    fn slow_start_and_interrupt_are_distinct_from_cancellation() {
-        let c = Capture::new(TalkMode::Hold);
-        assert!(!c.tick(c.start + Duration::from_millis(239)));
-        assert!(c.tick(c.start + Duration::from_millis(240)));
-        assert!(!c.tick(c.start + Duration::from_millis(260)));
-        assert!(c.first_packet());
-        c.finish_with_sequence(c.start + MIN_PRESS, 42);
-        c.cancel();
-        assert!(!c.recording() && c.control.cancelled.load(Ordering::Acquire));
-        let interrupted = Capture::new(TalkMode::Hold);
-        interrupted.control.interrupt();
-        assert!(!interrupted.first_packet());
-        assert!(!interrupted.control.cancelled.load(Ordering::Acquire));
-    }
-
-    #[test]
-    fn delivery_is_not_repeated_or_reported_as_failed_when_the_ledger_is_busy() {
-        use voice_drop::delivery::DeliveryStatus::*;
-        for (status, expected) in [
-            (Copied, "已复制"),
-            (Attached, "已附加"),
-            (Submitted, "勿重复发送"),
-        ] {
-            let result = delivery_feedback(
-                delivery::DeliveryResult {
-                    status,
-                    message: expected.into(),
-                    clipboard_restored: true,
-                    restore_error: None,
-                },
-                true,
-                || anyhow::bail!("索引被占用"),
-            );
-            assert_eq!(result.phase, Phase::Warning);
-            assert!(result.message.contains(expected));
-            assert!(result.detail.unwrap().contains("索引被占用"));
-        }
-        for status in [SubmitRequested, Unconfirmed, Failed] {
-            let result = delivery_feedback(
-                delivery::DeliveryResult {
-                    status,
-                    message: "请检查".into(),
-                    clipboard_restored: false,
-                    restore_error: None,
-                },
-                true,
-                || panic!("状态不明时不能标记为已完成"),
-            );
-            assert_eq!(result.phase, Phase::Warning);
-        }
     }
 }

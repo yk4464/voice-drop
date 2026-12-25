@@ -49,7 +49,7 @@ impl Excerpt {
     }
 
     pub fn with_edit(edit: EditDoc, selection: Option<Range<f32>>) -> Self {
-        let range = selection.unwrap_or_else(|| edit.range());
+        let range = selection.unwrap_or(0.0..1.0);
         Self {
             range,
             gain: 1.,

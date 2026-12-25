@@ -193,7 +193,17 @@ pub fn render_name(
     let out = out.trim().trim_end_matches('.').to_string();
     let short: String = out.chars().take(80).collect();
     if short.is_empty() {
-        label.to_string()
+        let cleaned: String = label
+            .chars()
+            .map(|c| if "<>:\"/\\|?*".contains(c) { '-' } else { c })
+            .collect();
+        let cleaned = cleaned.trim().trim_end_matches('.').to_string();
+        let short: String = cleaned.chars().take(80).collect();
+        if short.is_empty() {
+            "录音".to_string()
+        } else {
+            short
+        }
     } else {
         short
     }

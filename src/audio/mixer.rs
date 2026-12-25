@@ -631,6 +631,7 @@ pub fn record_sources(
     let mut segment = Some(SegmentWriter::open(paths, 0, options.live_opus)?);
     let mut next_seq: u32 = 0;
     let mut segments = Vec::new();
+    let mut completed = Duration::ZERO;
     let mut preprocess = Preprocess::new(options.dsp, RATE);
     let mut epoch = clock.changes.load(Ordering::Acquire);
     let mut running = false;
@@ -680,6 +681,8 @@ pub fn record_sources(
                 silent_for = Duration::ZERO;
                 silent_reported = false;
                 fade_counter = 0;
+                completed = Duration::ZERO;
+                clock.millis.store(0, Ordering::Relaxed);
                 last_tick_wall = Instant::now();
                 on_event(MixEvent::Restarted);
                 continue;
@@ -921,21 +924,28 @@ pub fn record_sources(
                     }
                 }
 
+                let seg_dur = segment.as_ref().unwrap().duration();
+                clock
+                    .millis
+                    .store((completed + seg_dur).as_millis() as u32, Ordering::Relaxed);
                 if !options.max_duration.is_zero()
-                    && total_duration(&segments, segment.as_ref().unwrap()) >= options.max_duration
+                    && completed + seg_dur >= options.max_duration
                 {
                     limit_reached = true;
                     on_event(MixEvent::LimitReached);
                     break;
                 }
-                if !options.segment_duration.is_zero()
-                    && segment.as_ref().unwrap().duration() >= options.segment_duration
-                {
+                if !options.segment_duration.is_zero() && seg_dur >= options.segment_duration {
                     next_seq = next_seq.saturating_add(1);
                     let next_index = next_seq;
                     let next = SegmentWriter::open(paths, next_index, options.live_opus)?;
                     let done = segment.replace(next).unwrap();
-                    on_segment(done.finish()?)?;
+                    let finished = done.finish()?;
+                    completed += finished.duration;
+                    clock
+                        .millis
+                        .store(completed.as_millis() as u32, Ordering::Relaxed);
+                    on_segment(finished)?;
                     fade_counter = 0;
                 }
             } else {
@@ -951,27 +961,23 @@ pub fn record_sources(
             s.stop_reset();
         }
         // 收尾时把预处理器缓冲的余量冲刷到当前段（上限 120ms 防爆音尾音过多）。
-        if !mic_queue.is_empty() {
-            let mut tail = Vec::new();
-            preprocess.finish(&mut tail);
-            for v in tail.into_iter().take(TICK_FRAMES * 12) {
-                mic_queue.push_back(v);
-            }
-            if !mic_queue.is_empty() {
-                let rest: Vec<i16> = mic_queue.drain(..).collect();
-                let empty_sys = vec![0i16; rest.len()];
-                let tail_mixed = if use_mic {
-                    mix_pair(&rest, &empty_sys, options.mic_gain, 1.0)
-                } else {
-                    rest
-                };
-                segment.as_mut().unwrap().push(&tail_mixed)?;
-            }
-        } else {
-            let mut tail = Vec::new();
-            preprocess.finish(&mut tail);
+        let mut tail = Vec::new();
+        preprocess.finish(&mut tail);
+        for v in tail.into_iter().take(TICK_FRAMES * 12) {
+            mic_queue.push_back(v);
+        }
+        let tail_len = mic_queue.len().max(sys_queue.len()).min(TICK_FRAMES * 12);
+        if tail_len > 0 {
+            let mic_rest: Vec<i16> = mic_queue.drain(..tail_len.min(mic_queue.len())).collect();
+            let sys_rest: Vec<i16> = sys_queue.drain(..tail_len.min(sys_queue.len())).collect();
+            let tail_mixed = mix_pair(&mic_rest, &sys_rest, options.mic_gain, 1.0);
+            segment.as_mut().unwrap().push(&tail_mixed)?;
         }
         let last = segment.take().unwrap().finish()?;
+        completed += last.duration;
+        clock
+            .millis
+            .store(completed.as_millis() as u32, Ordering::Relaxed);
         segments.push(last);
         Ok(())
     })();
@@ -993,10 +999,6 @@ pub fn record_sources(
 }
 
 const TICK_FALLBACK: usize = (RATE as usize) / 100;
-
-fn total_duration(done: &[SegmentFile], current: &SegmentWriter) -> Duration {
-    done.iter().map(|s| s.duration).sum::<Duration>() + current.duration()
-}
 
 /// 按优先级列表排序候选设备（纯函数，便于测试和设置页展示）。
 pub fn rank_device_names(preferred: &[String], devices: &[String]) -> Vec<String> {

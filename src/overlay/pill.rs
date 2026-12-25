@@ -99,6 +99,7 @@ impl Pill {
         (self.last - self.since >= SETTLED).then(|| ((deadline - self.last) * 1000.).ceil() as u32)
     }
 
+    #[cfg(test)]
     pub fn open(&self) -> f32 {
         ease(
             (self.width.value - 30.0)
@@ -131,10 +132,12 @@ impl Pill {
         ease((self.offset() - METER_WIDTH / 2.) / 19.) * ease(self.expansion.value / 0.8)
     }
 
+    #[cfg(test)]
     pub fn highlight(&self, button: Button) -> f32 {
         self.highlights[button as usize].value.clamp(0., 1.)
     }
 
+    #[cfg(test)]
     pub fn pressure(&self, button: Button) -> f32 {
         self.pressure.value.clamp(0., 1.) * self.highlight(button)
     }
@@ -163,6 +166,7 @@ impl Pill {
         (dx * dx + dy * dy <= radius * radius).then_some(x)
     }
 
+    #[cfg(test)]
     pub fn contains(&self, x: f32, y: f32) -> bool {
         self.hit_x(x, y).is_some()
     }
@@ -183,6 +187,7 @@ impl Pill {
         })
     }
 
+    #[cfg(test)]
     pub fn release(&mut self, x: f32, y: f32) -> Option<Button> {
         let button = self.pressed.take()?;
         if self.button_at(x, y) != Some(button) {

@@ -54,10 +54,11 @@ fn hotkey_settings_all_returns_eight_named_bindings_when_populated() {
 #[test]
 fn hotkey_settings_validate_conflicts_and_optional_none() {
     let main = Shortcut::default();
-    // derive(Default) 不经过 serde 默认值函数，因此所有可选项均为 None
+    // Default 与 serde 默认值保持一致：默认带 F8/F9/F7
     let mut keys = HotkeySettings::default();
     assert!(keys.validate(&main).is_ok());
-    assert_eq!(keys.all(&main).len(), 1);
+    assert_eq!(keys.all(&main).len(), 4);
+    assert_eq!(keys.marker, Some(shortcut(0x77, 0)));
 
     // serde 反序列化空对象时填充 marker/restart/reroute 默认键，其余可选保持 None
     let from_json: HotkeySettings = serde_json::from_str("{}").unwrap();
@@ -491,10 +492,9 @@ fn clean_tags_trims_dedups_case_insensitively_and_enforces_rules() {
     assert!(clean_tags(["字".repeat(21)]).is_err());
     assert!(clean_tags(["字".repeat(20)]).is_ok());
     assert!(clean_tags(["a,b"]).is_err());
+    assert!(clean_tags(["甲，乙"]).is_err());
     assert!(clean_tags(["a\nb"]).is_err());
     assert!(clean_tags(["a\tb"]).is_err());
-    // 代码只检查 ASCII 逗号，全角逗号允许通过
-    assert_eq!(clean_tags(["甲，乙"]).unwrap(), vec!["甲，乙"]);
 
     // 上限按去重后的 12 个标签计算
     let twelve: Vec<String> = (0..12).map(|i| format!("标签{i}")).collect();

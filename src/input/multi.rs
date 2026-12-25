@@ -314,12 +314,16 @@ mod tests {
         );
         m.enabled = false;
         assert!(press(&mut m, 0x77).is_empty(), "未录音时 F8 不触发标记也不吞键");
+        release(&mut m, 0x77);
+        press(&mut m, 0x5b);
         let (d_pause, sig) = {
             let d = m.handle(key(0x50, true), || 42, |_| true);
             (d.0, d.1)
         };
         assert!(d_pause);
         assert_eq!(sig, Some(Signal::Action { action: HotkeyAction::PauseAll, pressed: true, window: 42 }));
+        release(&mut m, 0x50);
+        release(&mut m, 0x5b);
         m.enabled = true;
         m.recording = true;
         assert_eq!(press(&mut m, 0x77).len(), 1);

@@ -105,20 +105,82 @@ pub fn play_range(
     range: impl Into<super::Excerpt>,
     commands: &Receiver<PlaybackCommand>,
     cancelled: &AtomicBool,
+    update: impl FnMut(Progress),
+) -> Result<()> {
+    play_with_options(
+        path,
+        pending_wav,
+        range,
+        false,
+        1.0,
+        commands,
+        cancelled,
+        update,
+    )
+}
+
+/// 在指定片段播放的基础上支持选区循环与试听倍速（倍速通过 WSOLA 不变调处理）。
+/// `progress.position` 与 `progress.duration` 始终基于所播放文件的时间轴，位置比 `position / duration`
+/// 与波形上的分数位置一一对应（未编辑时即原始文件时间轴，应用 `EditDoc` 时为渲染后时间线）。
+pub fn play_with_options(
+    path: &Path,
+    pending_wav: bool,
+    range: impl Into<super::Excerpt>,
+    loop_range: bool,
+    preview_speed: f32,
+    commands: &Receiver<PlaybackCommand>,
+    cancelled: &AtomicBool,
     mut update: impl FnMut(Progress),
 ) -> Result<()> {
     let stopped = || cancelled.load(Ordering::Acquire);
     if stopped() {
         return Ok(());
     }
+    let range = range.into();
+    let speed = if preview_speed.is_finite() {
+        preview_speed.clamp(0.5, 2.0)
+    } else {
+        1.0
+    };
+    let needs_render = range.edit().is_some() || (speed - 1.0).abs() > 1e-3;
     let _apartment = Apartment::enter()?;
-    let mut decoder = Decoder::open_range(path, pending_wav, range).context("无法读取录音。")?;
+    // 渲染产物放在临时目录，播放结束后先释放解码器再清理临时目录。
+    // (坐标轴总时长秒, 片段起点在坐标轴上的秒数)
+    let coord;
+    let (mut decoder, _temp_dir) = if needs_render {
+        let full_pcm = if let Some(doc) = range.edit() {
+            super::render::render_pcm(path, pending_wav, doc, &stopped)?
+        } else {
+            super::render::decode_pcm(path, pending_wav, &stopped)?
+        };
+        let full_secs = full_pcm.len() as f64 / f64::from(RATE);
+        let slice = super::render::slice_pcm(&full_pcm, Some(range.range.clone()))?;
+        let slice_offset_sec = f64::from(range.range.start) * full_secs;
+        coord = (full_secs, slice_offset_sec);
+        let pcm = if (speed - 1.0).abs() > 1e-3 {
+            super::dsp::time_stretch(&slice, speed, RATE)
+        } else {
+            slice
+        };
+        ensure!(!pcm.is_empty(), "所选片段没有可播放的音频。");
+        let dir = tempfile::tempdir().context("无法创建试听临时目录。")?;
+        let wav_path = dir.path().join("preview.wav");
+        super::render::write_pcm_wav(&pcm, &wav_path)?;
+        let d = Decoder::open(&wav_path, false)?;
+        (d, Some((dir, wav_path)))
+    } else {
+        let d = Decoder::open_range(path, pending_wav, range).context("无法读取录音。")?;
+        let total = f64::from(RATE);
+        coord = (d.frames() as f64 / total, 0.0);
+        (d, None)
+    };
     if stopped() {
         return Ok(());
     }
     let mut output = Output::open().context("无法打开默认播放设备。")?;
-    let duration = time(decoder.frames());
+    let duration = time((coord.0 * f64::from(RATE)).round() as u64);
     let start = decoder.position();
+    let sel_end = decoder.end_frame();
     let mut paused = false;
     let mut eof = false;
     let mut next_update = Instant::now();
@@ -135,9 +197,15 @@ pub fn play_range(
                 PlaybackCommand::Toggle => paused = !paused,
                 PlaybackCommand::Seek(fraction) => {
                     unsafe { output.client.Reset()? };
-                    let frame = (f64::from(fraction.clamp(0., 1.)) * decoder.frames() as f64)
-                        .round() as u64;
-                    decoder.seek(frame)?;
+                    let f = f64::from(fraction.clamp(0., 1.));
+                    let target = if needs_render {
+                        let offset_sec = (f * coord.0 - coord.1).max(0.0) / f64::from(speed);
+                        ((offset_sec * f64::from(RATE)).round() as u64)
+                            .min(sel_end.saturating_sub(1))
+                    } else {
+                        (f * decoder.frames() as f64).round() as u64
+                    };
+                    decoder.seek(target)?;
                     if stopped() {
                         break;
                     }
@@ -152,7 +220,13 @@ pub fn play_range(
             "播放设备返回的缓冲区大小无效。"
         );
         // 减去仍在设备队列中的采样，暂停时进度与实际听到的位置一致。
-        let position = time(decoder.position().saturating_sub(queued as u64).max(start));
+        let played = decoder.position().saturating_sub(queued as u64).max(start) - start;
+        let coord_sec = if needs_render {
+            coord.1 + played as f64 / f64::from(RATE) * f64::from(speed)
+        } else {
+            (start + played) as f64 / f64::from(RATE)
+        };
+        let position = Duration::from_secs_f64(coord_sec.max(0.0));
         let progress = Progress {
             position,
             duration,
@@ -183,6 +257,14 @@ pub fn play_range(
             break;
         }
         if eof && queued == 0 {
+            if loop_range {
+                output.stop()?;
+                unsafe { output.client.Reset()? };
+                decoder.seek(start)?;
+                eof = false;
+                next_update = Instant::now();
+                continue;
+            }
             if !due {
                 update(progress);
             }

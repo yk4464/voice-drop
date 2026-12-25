@@ -42,10 +42,12 @@ pub enum Command {
     History,
     Hold,
     Continue,
+    RetryFailed,
+    Diagnostics,
 }
 
 impl Command {
-    const ALL: [Self; 13] = [
+    const ALL: [Self; 15] = [
         Self::Settings,
         Self::Pause,
         Self::Resume,
@@ -59,6 +61,8 @@ impl Command {
         Self::History,
         Self::Hold,
         Self::Continue,
+        Self::RetryFailed,
+        Self::Diagnostics,
     ];
     fn by_id(id: usize) -> Option<Self> {
         Self::ALL.iter().find(|c| **c as usize == id).copied()
@@ -78,6 +82,8 @@ impl Command {
             Self::Folder => "打开录音文件夹",
             Self::Error => "查看上次错误",
             Self::Exit => "退出 VoiceDrop",
+            Self::RetryFailed => "重试失败的后台任务",
+            Self::Diagnostics => "运行自检与诊断",
         }
     }
 }
@@ -86,6 +92,17 @@ thread_local! {
     static EVENTS: RefCell<Option<Sender<Event>>> = const { RefCell::new(None) };
     static TASKBAR: Cell<u32> = const { Cell::new(0) };
     static INTERRUPT: RefCell<Weak<AtomicBool>> = const { RefCell::new(Weak::new()) };
+    static MENU_LABELS: RefCell<Vec<(usize, String)>> = const { RefCell::new(Vec::new()) };
+}
+
+fn item_text(item: &DRAWITEMSTRUCT, cmd: Command) -> String {
+    let id = item.itemID as usize;
+    MENU_LABELS.with_borrow(|list| {
+        list.iter()
+            .find(|(i, _)| *i == id)
+            .map(|(_, s)| s.clone())
+            .unwrap_or_else(|| cmd.label().to_string())
+    })
 }
 
 pub fn interrupt_on_lock(flag: &Arc<AtomicBool>) {
@@ -225,9 +242,10 @@ fn paint_item(item: &DRAWITEMSTRUCT, cmd: Command) {
         SetBkMode(hdc, TRANSPARENT as i32);
         SetTextColor(hdc, if disabled { 0x918c8c } else { 0xf5f5f5 });
         rect.left += scale(16);
+        let text = item_text(item, cmd);
         DrawTextW(
             hdc,
-            wide(cmd.label()).as_ptr(),
+            wide(&text).as_ptr(),
             -1,
             &mut rect,
             DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
@@ -352,6 +370,16 @@ impl Tray {
     }
 
     pub fn menu(&mut self, items: &[(Command, bool)]) -> Result<()> {
+        self.menu_with_labels(items, &[])
+    }
+
+    pub fn menu_with_labels(&mut self, items: &[(Command, bool)], labels: &[(Command, String)]) -> Result<()> {
+        MENU_LABELS.with_borrow_mut(|list| {
+            list.clear();
+            for (cmd, text) in labels {
+                list.push((*cmd as usize, text.clone()));
+            }
+        });
         unsafe {
             let mut pos = POINT::default();
             ensure!(GetCursorPos(&mut pos) != 0, "无法获取鼠标位置。");
@@ -373,10 +401,15 @@ impl Tray {
             };
             ensure!(SetMenuInfo(self.menu, &info) != 0, "无法设置托盘菜单。");
             for &(command, enabled) in items {
-                if matches!(command, Command::Copy | Command::Retry | Command::Exit) {
+                if matches!(command, Command::Copy | Command::Retry | Command::RetryFailed | Command::Exit) {
                     AppendMenuW(self.menu, MF_SEPARATOR, 0, null());
                 }
-                let mut label = wide(command.label());
+                let text = labels
+                    .iter()
+                    .find(|(c, _)| *c == command)
+                    .map(|(_, s)| s.clone())
+                    .unwrap_or_else(|| command.label().to_string());
+                let mut label = wide(text);
                 let item = MENUITEMINFOW {
                     cbSize: size_of::<MENUITEMINFOW>() as u32,
                     fMask: MIIM_ID | MIIM_FTYPE | MIIM_STATE | MIIM_DATA | MIIM_STRING,

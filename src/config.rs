@@ -81,6 +81,8 @@ pub struct AudioSettings {
     pub highpass: bool,
     pub agc: bool,
     pub gate: bool,
+    #[serde(default)]
+    pub clear_voice: bool,
     pub gate_threshold_db: f32,
     pub preferred_devices: Vec<String>,
     pub max_duration_secs: u32,
@@ -98,6 +100,7 @@ impl Default for AudioSettings {
             highpass: false,
             agc: false,
             gate: false,
+            clear_voice: false,
             gate_threshold_db: -45.0,
             preferred_devices: Vec::new(),
             max_duration_secs: 0,
@@ -115,7 +118,7 @@ impl AudioSettings {
             agc: self.agc,
             gate: self.gate,
             gate_threshold_db: self.gate_threshold_db,
-            clear_voice: false,
+            clear_voice: self.clear_voice,
         }
     }
 
@@ -262,7 +265,7 @@ fn default_reroute_key() -> Option<Shortcut> {
     })
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "PascalCase")]
 pub struct HotkeySettings {
     pub studio: Option<Shortcut>,
@@ -275,6 +278,20 @@ pub struct HotkeySettings {
     pub restart: Option<Shortcut>,
     #[serde(default = "default_reroute_key")]
     pub reroute: Option<Shortcut>,
+}
+
+impl Default for HotkeySettings {
+    fn default() -> Self {
+        Self {
+            studio: None,
+            mix: None,
+            copy_last: None,
+            pause_all: None,
+            marker: default_marker_key(),
+            restart: default_restart_key(),
+            reroute: default_reroute_key(),
+        }
+    }
 }
 
 impl HotkeySettings {
@@ -726,7 +743,8 @@ pub fn clean_tags(tags: impl IntoIterator<Item = impl AsRef<str>>) -> Result<Vec
             !t.is_empty()
                 && t.chars().count() <= 20
                 && !t.chars().any(char::is_control)
-                && !t.contains(','),
+                && !t.contains(',')
+                && !t.contains('，'),
             "单个标签应为 1–20 字且不含逗号或控制字符。"
         );
         if seen.insert(t.to_lowercase()) {

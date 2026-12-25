@@ -224,7 +224,8 @@ fn excerpt_with_edit_boosted_and_marker_splitting() {
 
     let ex = Excerpt::with_edit(doc.clone(), None);
     assert_eq!(ex.edit(), Some(&doc));
-    assert_eq!(ex.range, doc.range());
+    // selection 未指定时覆盖整个剪辑后时间线；源区间 0.1..0.9 已由 doc.spans 决定
+    assert_eq!(ex.range, 0.0..1.0);
     assert_eq!(ex.gain(), 1.0);
     assert!(!ex.unchanged());
 

@@ -538,6 +538,22 @@ impl Library {
         &self.root
     }
 
+    /// 供只读查询使用的轻量快照（克隆索引条目，不共享写入句柄）。
+    pub fn snapshot(&self) -> Self {
+        Self {
+            root: self.root.clone(),
+            items: self.items.clone(),
+        }
+    }
+
+    /// 为外部导入或新片段生成不冲突的 `Pending` 原始 WAV 路径与对应的 `Clip` 草稿。
+    pub fn create_staged_clip(&self, settings: &Settings, format: AudioFormat) -> (Clip, PathBuf) {
+        let mut clip = Clip::new(settings);
+        clip.format = format;
+        let source = self.source(&clip);
+        (clip, source)
+    }
+
     pub fn source(&self, clip: &Clip) -> PathBuf {
         self.root.join("Pending").join(format!("{}.wav", clip.id))
     }
@@ -763,6 +779,25 @@ impl Library {
     }
 
     pub fn prepare_recorded(&mut self, clip: Clip, opus: Option<audio::LiveOpus>) -> Result<Clip> {
+        self.prepare_with(clip, opus, None)
+    }
+
+    pub fn prepare_with(
+        &mut self,
+        clip: Clip,
+        opus: Option<audio::LiveOpus>,
+        doc: Option<audio::render::EditDoc>,
+    ) -> Result<Clip> {
+        self.prepare_encoded(clip, opus, doc, 0)
+    }
+
+    pub fn prepare_encoded(
+        &mut self,
+        clip: Clip,
+        opus: Option<audio::LiveOpus>,
+        doc: Option<audio::render::EditDoc>,
+        bitrate_kbps: u32,
+    ) -> Result<Clip> {
         let mut clip = self
             .items
             .iter()
@@ -807,9 +842,14 @@ impl Library {
             );
             clip.source_stamp = Some(self.check_source(&clip)?);
             fs::create_dir_all(&clip.directory)?;
-            if let Some(opus) = opus {
+            if let Some(doc) = doc {
+                audio::render::export_doc(&source, true, &file, clip.format, &doc, None, || false)
+                    .context("渲染预设导出失败，原始录音已保留，可从录音库重试。")?;
+            } else if let Some(opus) = opus {
                 opus.finish(&source, &file)
                     .context("Opus 编码失败，原始录音已保留，可从录音库重试。")?;
+            } else if bitrate_kbps > 0 && clip.format != AudioFormat::Wav {
+                audio::encode_with_bitrate(&source, &file, clip.format, bitrate_kbps)?;
             } else {
                 audio::encode_pending(&source, &file, clip.format)?;
             }
