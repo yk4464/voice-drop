@@ -2,10 +2,12 @@ use super::*;
 use crate::settings::studio::precise;
 
 impl View<'_> {
-    pub(super) fn studio(&mut self) {
-        let Some(s) = &self.form.studio else { return };
+    pub(super) fn studio(&mut self) -> windows::core::Result<()> {
+        let Some(s) = &self.form.studio else {
+            return Ok(());
+        };
         let Some(row) = self.form.selected() else {
-            return;
+            return Ok(());
         };
         let p = self.layout.page;
         let y = TOP - self.layout.offset;
@@ -15,7 +17,7 @@ impl View<'_> {
             self.c.panel(field, 8., WELL, self.border(Edit(TITLE)));
         } else {
             self.c
-                .text(rect(LEFT, y, p.w - 212., 29.), row.name(), Font::Value, INK);
+                .text(rect(LEFT, y, p.w - 212., 29.), row.name(), Font::Title, INK);
             let date = if row.title.is_empty() {
                 String::new()
             } else {
@@ -84,10 +86,17 @@ impl View<'_> {
                     WARN,
                 );
             }
-            return;
+            return Ok(());
         }
         let t = self.layout.times_y();
         let time_w = self.layout.times_width();
+        let pad = if time_w < 148. { 6. } else { 12. };
+        let value_width = time_w - pad * 2. - 30.;
+        let time_font = if self.c.width(&precise(s.duration), Font::Mono)? <= value_width {
+            Font::Mono
+        } else {
+            Font::Tick
+        };
         for (i, (label, time)) in [
             ("起点", s.range.start),
             ("终点", s.range.end),
@@ -112,17 +121,16 @@ impl View<'_> {
                 self.item(id, area, "点击输入精确时间，I / O 将光标设为起点或终点");
                 self.c.panel(area, 8., WELL, self.border(id));
             }
-            let pad = if time_w < 148. { 6. } else { 12. };
             self.c.text(
-                rect(area.x + pad, area.y, 32., area.h),
+                rect(area.x + pad, area.y, 28., area.h),
                 label,
                 Font::Detail,
                 SUB,
             );
             self.c.text(
-                rect(area.x + pad + 29., area.y, time_w - pad - 31., area.h),
+                rect(area.x + pad + 30., area.y, value_width, area.h),
                 &precise(s.time(time)),
-                Font::Mono,
+                time_font,
                 if i == 2 { ACCENT } else { INK },
             );
         }
@@ -236,9 +244,9 @@ impl View<'_> {
             "恢复整段录音",
             false,
         );
-        self.c.fill(rect(LEFT, cy + 32., p.w, 1.), 0., EDGE);
         self.label(cy + 67., "\u{e8d6}", "导出格式");
         self.formats(cy + 67., s.format, true);
+        Ok(())
     }
 
     pub(super) fn draw_wave(&mut self) {
@@ -289,7 +297,7 @@ impl View<'_> {
             self.c.text(
                 rect(pos - 28., track.y - 25., 56., 23.),
                 &value,
-                Font::Tiny,
+                Font::Tick,
                 SUB,
             );
             self.c.fill(

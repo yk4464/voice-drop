@@ -483,8 +483,9 @@ impl Ui {
                 scale,
                 color,
             )?;
-            view.draw_motion(control);
-            return c.end();
+            let result = view.draw_motion(control);
+            c.end()?;
+            return result;
         }
         c.begin(
             WinHdc(dc),
@@ -496,8 +497,9 @@ impl Ui {
             scale,
             0x1b1b1d,
         )?;
-        *self.hits.borrow_mut() = view.draw();
+        let hits = view.draw();
         c.end()?;
+        *self.hits.borrow_mut() = hits?;
         unsafe {
             DrawIconEx(
                 dc,

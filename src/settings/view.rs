@@ -10,6 +10,7 @@ use crate::model::{AudioFormat, CodexMode, TalkMode};
 pub(super) const DAYS: [u32; 7] = [1, 3, 7, 14, 30, 90, 0];
 pub(super) const TOP: f32 = 82.;
 const LEFT: f32 = 208.;
+const LABEL_X: f32 = LEFT + 50.;
 const FOOT: f32 = 76.;
 const SIDEBAR: u32 = 0x131315;
 const BG: u32 = 0x242426;
@@ -411,11 +412,6 @@ impl View<'_> {
         }
     }
 
-    fn line(&self, y: f32) {
-        self.c
-            .fill(rect(229., y, self.layout.page.w - 42., 1.), 0., EDGE);
-    }
-
     fn label(&self, y: f32, icon: &str, title: &str) {
         match icon {
             "wave" => {
@@ -434,10 +430,24 @@ impl View<'_> {
                 .text(rect(228., y - 14., 20., 28.), icon, Font::Icon, SUB),
         }
         self.c.text(
-            rect(258., y - 14., self.layout.width - 319., 28.),
+            rect(LABEL_X, y - 11., self.layout.width - LABEL_X - 49., 22.),
             title,
             Font::Body,
             INK,
+        );
+    }
+
+    fn setting(&self, center: f32, icon: &str, title: &str, note: &str, right: f32, color: u32) {
+        if note.is_empty() {
+            self.label(center, icon, title);
+            return;
+        }
+        self.label(center - 10., icon, title);
+        self.c.text(
+            rect(LABEL_X, center + 1., right - LABEL_X - 12., 20.),
+            note,
+            Font::Detail,
+            color,
         );
     }
 
@@ -586,12 +596,13 @@ impl View<'_> {
     fn picker(&mut self, id: Control, r: Rect, label: &str, hint: &str) {
         self.item(id, r, hint);
         self.c.panel(r, 9., WELL, self.border(id));
-        self.c.text(
-            rect(r.x + 12., r.y, r.w - 47., r.h),
-            label,
-            Font::Small,
-            INK,
-        );
+        let font = if id == Device && r.w < 290. {
+            Font::Detail
+        } else {
+            Font::Field
+        };
+        self.c
+            .text(rect(r.x + 10., r.y, r.w - 40., r.h), label, font, INK);
         self.c.text(
             rect(r.x + r.w - 31., r.y, 22., r.h),
             "\u{e70d}",
@@ -600,7 +611,7 @@ impl View<'_> {
         );
     }
 
-    fn delivery(&mut self) {
+    fn delivery(&mut self) -> windows::core::Result<()> {
         let s = &self.form.settings;
         let y = TOP - self.layout.offset;
         let w = self.layout.page.w;
@@ -619,17 +630,11 @@ impl View<'_> {
             CodexMode::Send => ("仅在 Codex 空白草稿中尝试发送。其他应用只复制。", WARN),
         };
         self.c.text(
-            rect(
-                LEFT + 21.,
-                y + 54.,
-                w - 42.,
-                if compact { 25. } else { 34. },
-            ),
+            rect(LABEL_X, y + 57., right - LABEL_X, 20.),
             hint,
             Font::Detail,
             color,
         );
-        self.line(y + if compact { 85. } else { 98. });
         let scope = y + if compact { 118. } else { 139. };
         self.label(scope, "\u{e81d}", "快捷键范围");
         self.segment(
@@ -673,50 +678,34 @@ impl View<'_> {
             "选择录音保存位置",
             false,
         );
-        self.line(field.y + if compact { 48. } else { 56. });
         let retention = field.y + if compact { 82. } else { 97. };
-        self.label(
-            retention - if compact { 0. } else { 9. },
-            "\u{e823}",
-            "保留时间",
-        );
-        if !compact {
-            self.c.text(
-                rect(LEFT + 50., retention + 4., w - 224., 24.),
-                "收藏、待处理和正在使用的录音会保留",
-                Font::Detail,
-                SUB,
-            );
-        }
+        let note = "收藏、待处理和正在使用的录音会保留";
+        let days_width =
+            (right - LABEL_X - self.c.width(note, Font::Detail)?.ceil() - 12.).clamp(118., 148.);
+        let days = rect(right - days_width, retention - 19., days_width, 38.);
+        self.setting(retention, "\u{e823}", "保留时间", note, days.x, SUB);
         self.picker(
             Days,
-            rect(right - 148., retention - 19., 148., 38.),
+            days,
             &day_label(s.keep_days),
             "收藏、待处理或剪贴板仍在使用的录音会保留",
         );
+        Ok(())
     }
 
-    pub fn draw_motion(&mut self, target: Control) {
-        if target == MeterArea {
-            self.recorder();
-            return;
+    pub fn draw_motion(&mut self, target: Control) -> windows::core::Result<()> {
+        match target {
+            MeterArea => return self.recorder(),
+            Seek(index) => return self.history_details(index),
+            Wave => self.draw_wave(),
+            Startup => self.startup(),
+            Codex(_) => self.codex(),
+            _ => self.navigation(),
         }
-        if target == Wave {
-            self.draw_wave();
-            return;
-        }
-        if let Seek(index) = target {
-            self.history_details(index);
-            return;
-        }
-        if target == Startup {
-            self.startup();
-            return;
-        }
-        if matches!(target, Codex(_)) {
-            self.codex();
-            return;
-        }
+        Ok(())
+    }
+
+    fn navigation(&mut self) {
         let f = self.form;
         let c = self.c;
         c.fill(
@@ -746,13 +735,13 @@ impl View<'_> {
             c.text(
                 rect(56., r.y, 109., r.h),
                 id.title(),
-                if active { Font::Selected } else { Font::Body },
+                if active { Font::Emphasis } else { Font::Body },
                 color,
             );
         }
     }
 
-    pub fn draw(mut self) -> Vec<Hit> {
+    pub fn draw(mut self) -> windows::core::Result<Vec<Hit>> {
         let f = self.form;
         let w = self.layout.width;
         let h = self.layout.height;
@@ -760,11 +749,11 @@ impl View<'_> {
         c.fill(rect(0., 0., 180., h), 0., SIDEBAR);
         c.fill(rect(179., 0., 1., h), 0., 0x28282a);
         c.text(rect(62., 0., 116., 78.), "VoiceDrop", Font::Brand, INK);
-        self.draw_motion(Nav(f.page));
+        self.navigation();
         c.text(
             rect(22., h - FOOT, 90., FOOT),
             "开机自启",
-            Font::Small,
+            Font::Field,
             0xd5d4d8,
         );
         self.startup();
@@ -831,11 +820,12 @@ impl View<'_> {
                 Font::Heading,
                 INK,
             );
+            let note_x = LEFT + 76.;
             if f.page == Page::History {
                 c.text(
-                    rect(LEFT + 82., 4., 105., TOP - 4.),
+                    rect(note_x, 2., 105., TOP - 2.),
                     &format!("{} 条", f.list.rows.len()),
-                    Font::Small,
+                    Font::Detail,
                     SUB,
                 );
                 self.library_tools();
@@ -847,7 +837,7 @@ impl View<'_> {
                     CodexMode::Attach => ("快捷键 · 仅附加", SUB),
                     CodexMode::Send => ("快捷键 · 自动发送", WARN),
                 };
-                let area = rect(LEFT + 88., 26., 144., 32.);
+                let area = rect(note_x - 8., 26., 144., 32.);
                 self.item(
                     HotkeyPolicy,
                     area,
@@ -878,13 +868,14 @@ impl View<'_> {
             "关闭设置，保留托盘运行",
         );
         c.clip(self.layout.page);
-        match f.page {
+        let result = match f.page {
             Page::Record => self.record(),
             Page::Delivery => self.delivery(),
             Page::History if self.layout.studio => self.studio(),
             Page::History => self.history(),
-        }
+        };
         c.unclip();
+        result?;
         if self.layout.limit > 0. {
             let r = self.layout.thumb();
             self.item(Scroll, r.inset(-4.), "");
@@ -900,7 +891,7 @@ impl View<'_> {
         }
         c.fill(rect(LEFT, h - FOOT, self.layout.page.w, 1.), 0., EDGE);
         self.footer();
-        self.hits
+        Ok(self.hits)
     }
 
     fn footer(&mut self) {
