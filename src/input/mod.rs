@@ -1,8 +1,10 @@
+mod multi;
 mod shortcut;
 mod state;
 #[cfg(test)]
 mod tests;
 
+pub use multi::HotkeyAction;
 pub use shortcut::Shortcut;
 
 use anyhow::{Context, Result, ensure};
@@ -28,10 +30,16 @@ pub enum Signal {
     Cancelled,
     Interrupted,
     Bound(Option<Shortcut>),
+    Action {
+        action: HotkeyAction,
+        pressed: bool,
+        window: isize,
+    },
 }
 
 struct Handler {
     state: State,
+    multi: multi::MultiState,
     callback: Box<dyn Fn(Signal)>,
     applies: Box<dyn Fn(isize) -> bool>,
     recovery: Option<Instant>,
@@ -39,7 +47,7 @@ struct Handler {
 
 impl Handler {
     fn publish(&mut self, signal: Option<Signal>) {
-        if !self.state.needs_recovery() {
+        if !self.state.needs_recovery() && !self.multi.needs_recovery() {
             self.recovery = None;
         } else if self.recovery.is_none() || matches!(signal, Some(Signal::Pressed(_))) {
             self.recovery = Some(Instant::now());
@@ -55,6 +63,7 @@ impl Handler {
             .is_some_and(|start| now.duration_since(start) >= Duration::from_secs(300))
         {
             self.recovery = Some(now);
+            self.multi.recover(&is_down);
             let signal = self.state.recover(is_down);
             self.publish(signal);
         }
@@ -78,14 +87,18 @@ fn process(event: Event) -> bool {
         let Ok(mut handler) = handler.try_borrow_mut() else {
             return false;
         };
-        let Handler { state, applies, .. } = &mut *handler;
-        let Decision(suppress, signal) = state.handle(
-            event,
-            || unsafe { GetForegroundWindow() as isize },
-            applies.as_ref(),
-        );
-        handler.publish(signal);
-        suppress
+        let foreground = || unsafe { GetForegroundWindow() as isize };
+        let Handler { state, multi, applies, .. } = &mut *handler;
+        let Decision(suppress_main, signal_main) =
+            state.handle(event, foreground, applies.as_ref());
+        multi.binding = state.binding_active();
+        multi.enabled = state.enabled;
+        multi.recording = state.recording;
+        let Decision(suppress_multi, signal_multi) =
+            multi.handle(event, foreground, applies.as_ref());
+        handler.publish(signal_main);
+        handler.publish(signal_multi);
+        suppress_main || suppress_multi
     }))
     .unwrap_or_else(|_| {
         eprintln!("处理快捷键时出现异常，已放行按键。");
@@ -158,6 +171,7 @@ impl Listener {
         let keyboard = Hook::install(WH_KEYBOARD_LL, Some(keyboard))?;
         let handler = Rc::new(RefCell::new(Handler {
             state: State::new(),
+            multi: multi::MultiState::new(),
             callback: Box::new(callback),
             applies: Box::new(|_| false),
             recovery: None,
@@ -190,18 +204,45 @@ impl Listener {
         handler.applies = Box::new(applies);
         let signal = handler.state.configure(shortcut, key_down);
         handler.publish(signal);
-        if !handler.state.needs_mouse() {
+        if !handler.state.needs_mouse() && !handler.multi.needs_mouse() {
+            self.mouse = None;
+        }
+        Ok(())
+    }
+
+    /// 配置主热键之外的场景热键（录音进剪辑台、混音录音、复制上一条、暂停全部、录音中标记/重录/改道）。
+    pub fn configure_multi(
+        &mut self,
+        bindings: Vec<(HotkeyAction, Shortcut)>,
+        hold: bool,
+        main: &Shortcut,
+    ) -> Result<()> {
+        for (_, shortcut) in &bindings {
+            shortcut.validate()?;
+            if shortcut.is_mouse() {
+                self.ensure_mouse()?;
+            }
+        }
+        let mut handler = self.handler.borrow_mut();
+        handler
+            .multi
+            .configure(bindings, hold, main);
+        if !handler.state.needs_mouse() && !handler.multi.needs_mouse() {
             self.mouse = None;
         }
         Ok(())
     }
 
     pub fn set_enabled(&mut self, enabled: bool) {
-        self.handler.borrow_mut().state.enabled = enabled;
+        let mut handler = self.handler.borrow_mut();
+        handler.state.enabled = enabled;
+        handler.multi.enabled = enabled;
     }
 
     pub fn set_recording(&mut self, recording: bool) {
-        self.handler.borrow_mut().state.recording = recording;
+        let mut handler = self.handler.borrow_mut();
+        handler.state.recording = recording;
+        handler.multi.recording = recording;
     }
 
     pub fn set_binding(&mut self, active: bool) -> Result<()> {
@@ -220,7 +261,8 @@ impl Listener {
         };
         let mut handler = self.handler.borrow_mut();
         handler.state.set_binding(window);
-        if !handler.state.needs_mouse() {
+        handler.multi.binding = window.is_some();
+        if !handler.state.needs_mouse() && !handler.multi.needs_mouse() {
             self.mouse = None;
         }
         Ok(())
@@ -228,9 +270,10 @@ impl Listener {
 
     pub fn reset(&mut self) {
         let mut handler = self.handler.borrow_mut();
+        handler.multi.reset();
         let signal = handler.state.reset();
         handler.publish(signal);
-        if !handler.state.needs_mouse() {
+        if !handler.state.needs_mouse() && !handler.multi.needs_mouse() {
             self.mouse = None;
         }
     }
@@ -239,7 +282,7 @@ impl Listener {
         let mut handler = self.handler.borrow_mut();
         handler.tick(Instant::now(), key_down);
         // 录入或切换快捷键后，等旧侧键抬起再移除监听。
-        if !handler.state.needs_mouse() {
+        if !handler.state.needs_mouse() && !handler.multi.needs_mouse() {
             self.mouse = None;
         }
     }

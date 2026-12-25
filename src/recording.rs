@@ -1,7 +1,7 @@
 use std::cell::Cell;
 use std::path::Path;
 use std::sync::{
-    Arc, OnceLock,
+    Arc, Mutex, OnceLock,
     atomic::{AtomicBool, AtomicU32, Ordering},
 };
 use std::time::{Duration, Instant};
@@ -9,8 +9,9 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use voice_drop::{
     audio,
-    delivery::{self, DeliveryStatus, Session},
-    input::Signal,
+    config::{Marker, DeliveryStrategy},
+    delivery::{self, Session, profiles::DeliveryPlan},
+    input::{HotkeyAction, Signal},
     model::{AudioFormat, CodexMode, TalkMode},
     overlay::Phase,
     settings::Selection,
@@ -21,17 +22,50 @@ const MIN_PRESS: Duration = Duration::from_millis(350);
 const MIN_AUDIO: Duration = Duration::from_millis(300);
 const TAIL: Duration = Duration::from_millis(200);
 
-#[derive(Default)]
 pub struct Control {
     stop: AtomicBool,
     stop_at: OnceLock<Instant>,
-    cancelled: AtomicBool,
-    short: AtomicBool,
+    pub cancelled: AtomicBool,
+    pub short: AtomicBool,
     pub interrupted: Arc<AtomicBool>,
     pub level: AtomicU32,
+    pub mic_level: AtomicU32,
+    pub sys_level: AtomicU32,
+    pub silent: AtomicBool,
+    pub mic_online: AtomicBool,
+    pub limit_notice: AtomicBool,
     pub clock: Arc<audio::CaptureClock>,
     pub started: OnceLock<Instant>,
-    expected_clipboard: AtomicU32,
+    pub expected_clipboard: AtomicU32,
+    pub markers: Arc<Mutex<Vec<u32>>>,
+    pub restart: Arc<AtomicBool>,
+    reroute: Mutex<Option<CodexMode>>,
+    pub device_notice: Mutex<Option<String>>,
+}
+
+impl Default for Control {
+    fn default() -> Self {
+        Self {
+            stop: AtomicBool::new(false),
+            stop_at: OnceLock::new(),
+            cancelled: AtomicBool::new(false),
+            short: AtomicBool::new(false),
+            interrupted: Arc::new(AtomicBool::new(false)),
+            level: AtomicU32::new(0),
+            mic_level: AtomicU32::new(0),
+            sys_level: AtomicU32::new(0),
+            silent: AtomicBool::new(false),
+            mic_online: AtomicBool::new(true),
+            limit_notice: AtomicBool::new(false),
+            clock: Arc::new(audio::CaptureClock::default()),
+            started: OnceLock::new(),
+            expected_clipboard: AtomicU32::new(0),
+            markers: Arc::new(Mutex::new(Vec::new())),
+            restart: Arc::new(AtomicBool::new(false)),
+            reroute: Mutex::new(None),
+            device_notice: Mutex::new(None),
+        }
+    }
 }
 
 impl Control {
@@ -45,6 +79,60 @@ impl Control {
     pub fn interrupt(&self) {
         self.interrupted.store(true, Ordering::Release);
         self.stop.store(true, Ordering::Release);
+    }
+
+    pub fn set_reroute(&self, mode: Option<CodexMode>) {
+        if let Ok(mut slot) = self.reroute.lock() {
+            *slot = mode;
+        }
+    }
+
+    pub fn reroute(&self) -> Option<CodexMode> {
+        self.reroute.lock().ok().and_then(|v| *v)
+    }
+
+    pub fn effective_mode(&self, base: CodexMode) -> CodexMode {
+        self.reroute().unwrap_or(base)
+    }
+
+    pub fn cycle_reroute(&self, base: CodexMode) -> CodexMode {
+        let current = self.effective_mode(base);
+        let next = match current {
+            CodexMode::Local => CodexMode::CopyOnly,
+            CodexMode::CopyOnly => CodexMode::Attach,
+            CodexMode::Attach => CodexMode::Send,
+            CodexMode::Send => CodexMode::Local,
+        };
+        let next = if next == base && next != CodexMode::Local {
+            CodexMode::Local
+        } else {
+            next
+        };
+        self.set_reroute(Some(next));
+        next
+    }
+
+    pub fn add_marker(&self) -> usize {
+        let ms = self.clock.elapsed().as_millis() as u32;
+        if let Ok(mut list) = self.markers.lock() {
+            if list.last().is_none_or(|last| ms.saturating_sub(*last) >= 150) {
+                list.push(ms);
+            }
+            list.len()
+        } else {
+            0
+        }
+    }
+
+    pub fn take_device_notice(&self) -> Option<String> {
+        self.device_notice
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
+    }
+
+    pub fn stopped_at_public(&self, now: Instant) -> bool {
+        self.stopped_at(now)
     }
 
     fn stopped_at(&self, now: Instant) -> bool {
@@ -63,17 +151,27 @@ pub struct Capture {
     pub control: Arc<Control>,
     start: Instant,
     mode: TalkMode,
+    origin_action: Cell<Option<HotkeyAction>>,
     waiting: Cell<bool>,
 }
 
 impl Capture {
     pub fn new(mode: TalkMode) -> Self {
+        Self::with_origin(mode, None)
+    }
+
+    pub fn with_origin(mode: TalkMode, origin: Option<HotkeyAction>) -> Self {
         Self {
             control: Arc::default(),
             start: Instant::now(),
             mode,
+            origin_action: Cell::new(origin),
             waiting: Cell::new(true),
         }
+    }
+
+    pub fn origin(&self) -> Option<HotkeyAction> {
+        self.origin_action.get()
     }
 
     pub fn recording(&self) -> bool {
@@ -82,9 +180,23 @@ impl Capture {
 
     pub fn handle(&self, signal: Signal) -> bool {
         match signal {
-            Signal::Pressed(_) if self.mode == TalkMode::Toggle => self.finish(Instant::now()),
-            Signal::Released if self.mode == TalkMode::Hold => self.finish(Instant::now()),
+            Signal::Pressed(_) if self.mode == TalkMode::Toggle && self.origin_action.get().is_none() => {
+                self.finish(Instant::now())
+            }
+            Signal::Released if self.mode == TalkMode::Hold && self.origin_action.get().is_none() => {
+                self.finish(Instant::now())
+            }
             Signal::Cancelled => self.cancel(),
+            Signal::Action { action, pressed, .. }
+                if self.origin_action.get() == Some(action)
+                    && matches!(action, HotkeyAction::RecordStudio | HotkeyAction::RecordMix) =>
+            {
+                match (self.mode, pressed) {
+                    (TalkMode::Hold, false) => self.finish(Instant::now()),
+                    (TalkMode::Toggle, true) => self.finish(Instant::now()),
+                    _ => return true,
+                }
+            }
             _ => return false,
         }
         true
@@ -326,12 +438,63 @@ fn deliver(
     }))
 }
 
-fn delivery_feedback(
+#[derive(Clone, Debug)]
+pub struct DeliverySpec {
+    pub mode: CodexMode,
+    pub strategy: DeliveryStrategy,
+}
+
+pub fn deliver_with_spec(
+    library: &mut Library,
+    ready: &Clip,
+    session: Option<Session>,
+    spec: &DeliverySpec,
+    interrupted: &Arc<AtomicBool>,
+    sequence: u32,
+) -> Result<Feedback> {
+    let outcome = delivery::deliver_routed(
+        &ready.file(),
+        session,
+        spec.mode,
+        spec.strategy,
+        interrupted,
+        sequence,
+    )?;
+    let auto_send = spec.mode == CodexMode::Send;
+    Ok(delivery_feedback(outcome, auto_send, || {
+        library.complete(ready)
+    }))
+}
+
+pub fn apply_naming(library: &mut Library, clip_id: &str, settings: &Settings, app: &str) -> Result<()> {
+    let template = settings.library_prefs.naming_template.trim();
+    if template.is_empty() || template == "{label}" {
+        return Ok(());
+    }
+    let Some(clip) = library.items().iter().find(|c| c.id == clip_id).cloned() else {
+        return Ok(());
+    };
+    let label = clip.label();
+    let rendered = voice_drop::library2::render_name(
+        template,
+        &clip.created_utc,
+        app,
+        clip.format,
+        &label,
+        &clip.id,
+    );
+    if !rendered.is_empty() && rendered != clip.title {
+        library.set_title(clip_id, &rendered)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn delivery_feedback(
     outcome: delivery::DeliveryResult,
     auto_send: bool,
     complete: impl FnOnce() -> Result<()>,
 ) -> Feedback {
-    use DeliveryStatus::*;
+    use voice_drop::delivery::DeliveryStatus::*;
     if matches!(outcome.status, Copied | Attached | Submitted)
         && let Err(error) = complete()
     {
@@ -456,7 +619,7 @@ mod tests {
 
     #[test]
     fn delivery_is_not_repeated_or_reported_as_failed_when_the_ledger_is_busy() {
-        use DeliveryStatus::*;
+        use voice_drop::delivery::DeliveryStatus::*;
         for (status, expected) in [
             (Copied, "已复制"),
             (Attached, "已附加"),

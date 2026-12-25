@@ -15,7 +15,7 @@ use windows_sys::Win32::{
     },
 };
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Target {
     pub is_codex: bool,
     pub executable: String,
@@ -37,6 +37,18 @@ fn is_codex(executable: &str, family: &str) -> bool {
 }
 
 impl Target {
+    pub fn hwnd(&self) -> isize {
+        self.hwnd
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    pub fn family(&self) -> &str {
+        &self.family
+    }
+
     pub fn read(hwnd: isize) -> Self {
         let pid = process_id(hwnd);
         let mut executable = String::new();
@@ -118,8 +130,7 @@ impl Watch {
     }
 
     pub fn current(&self) -> bool {
-        self.target.is_codex
-            && self.target.current()
+        self.target.current()
             && self.state.lock().is_ok_and(|state| *state != State::Lost)
     }
 
@@ -151,6 +162,12 @@ unsafe extern "system" fn changed(
     let Some(watch) = WATCHES.with(|all| all.borrow().get(&hook).cloned()) else {
         return;
     };
+    if !watch.target.is_codex {
+        if hwnd as isize != watch.target.hwnd {
+            watch.lose();
+        }
+        return;
+    }
     if event == EVENT_OBJECT_FOCUS && watch.target.current() {
         let root = unsafe { GetAncestor(hwnd, GA_ROOT) } as isize;
         // 同一进程可能有主对话、快捷对话两个窗口，忽略另一个后台窗口。
@@ -205,7 +222,9 @@ impl Guard {
             WATCHES.with(|all| all.borrow_mut().insert(hook, guard.watch.clone()));
             guard.hooks.push(hook);
         }
-        guard.reader = Reader::start(guard.watch.clone());
+        if guard.watch.target.is_codex {
+            guard.reader = Reader::start(guard.watch.clone());
+        }
         guard
     }
 
@@ -227,12 +246,21 @@ impl Drop for Guard {
     }
 }
 
+#[derive(Clone)]
 pub struct Session {
     pub(super) watch: Arc<Watch>,
     pub(super) reader: Option<Reader>,
 }
 
 impl Session {
+    pub fn target(&self) -> Target {
+        self.watch.target.clone()
+    }
+
+    pub fn is_current(&self) -> bool {
+        self.watch.current()
+    }
+
     pub(super) fn probe(target: Target) -> Self {
         let watch = Watch::new(target);
         Self {

@@ -192,6 +192,9 @@ pub fn resolve_profile(target: &TargetInfo, custom: &[AppProfile]) -> Option<App
         }
     }
     for p in builtin_profiles() {
+        if custom.iter().any(|c| !c.builtin && c.id == p.id && !c.enabled) {
+            continue;
+        }
         if profile_matches(&p, target) {
             return Some(p);
         }
@@ -274,6 +277,9 @@ pub fn is_hotkey_disabled(target: &TargetInfo, custom: &[AppProfile]) -> bool {
         }
     }
     for p in builtin_profiles() {
+        if custom.iter().any(|c| !c.builtin && c.id == p.id && !c.enabled) {
+            continue;
+        }
         if profile_matches(&p, target) {
             return p.hotkey_disabled;
         }

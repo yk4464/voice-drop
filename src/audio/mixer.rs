@@ -39,6 +39,8 @@ pub struct RecordOptions {
     pub segment_duration: Duration,
     pub live_opus: bool,
     pub force_device_change: Arc<AtomicBool>,
+    /// 置 true 时立即丢弃当前尚未完成的分段并重开一段新录音（一键重录）。
+    pub restart: Option<Arc<AtomicBool>>,
 }
 
 impl Default for RecordOptions {
@@ -55,6 +57,7 @@ impl Default for RecordOptions {
             segment_duration: Duration::ZERO,
             live_opus: false,
             force_device_change: Arc::new(AtomicBool::new(false)),
+            restart: None,
         }
     }
 }
@@ -72,6 +75,7 @@ pub enum MixEvent {
     DeviceInterrupted(String),
     DeviceRestored(String),
     LimitReached,
+    Restarted,
 }
 
 pub struct SegmentFile {
@@ -625,6 +629,7 @@ pub fn record_sources(
     };
 
     let mut segment = Some(SegmentWriter::open(paths, 0, options.live_opus)?);
+    let mut next_seq: u32 = 0;
     let mut segments = Vec::new();
     let mut preprocess = Preprocess::new(options.dsp, RATE);
     let mut epoch = clock.changes.load(Ordering::Acquire);
@@ -657,6 +662,27 @@ pub fn record_sources(
         loop {
             if stop() {
                 break;
+            }
+            // 一键重录：丢弃当前未封口段（删除临时文件，不影响已交付分段），重开新一段。
+            let restart_flag = options.restart.as_ref().is_some_and(|r| r.swap(false, Ordering::AcqRel));
+            if restart_flag {
+                if let Some(cur) = segment.take() {
+                    let path = cur.path.clone();
+                    drop(cur);
+                    let _ = std::fs::remove_file(&path);
+                }
+                let next_index = next_seq.saturating_add(1);
+                next_seq = next_index;
+                segment = Some(SegmentWriter::open(paths, next_index, options.live_opus)?);
+                mic_queue.clear();
+                sys_queue.clear();
+                preprocess = Preprocess::new(options.dsp, RATE);
+                silent_for = Duration::ZERO;
+                silent_reported = false;
+                fade_counter = 0;
+                last_tick_wall = Instant::now();
+                on_event(MixEvent::Restarted);
+                continue;
             }
             // 处理手动切换设备请求或定期重试断开的麦克风。
             let force_change = options.force_device_change.swap(false, Ordering::AcqRel);
@@ -905,7 +931,8 @@ pub fn record_sources(
                 if !options.segment_duration.is_zero()
                     && segment.as_ref().unwrap().duration() >= options.segment_duration
                 {
-                    let next_index = segment.as_ref().unwrap().index + 1;
+                    next_seq = next_seq.saturating_add(1);
+                    let next_index = next_seq;
                     let next = SegmentWriter::open(paths, next_index, options.live_opus)?;
                     let done = segment.replace(next).unwrap();
                     on_segment(done.finish()?)?;
@@ -950,11 +977,11 @@ pub fn record_sources(
     })();
 
     if let Err(e) = result {
-        // 即使中途发生未预期的采集异常，也尽力把已写内容封口保留，绝不丢弃录音。
+        // 即使中途发生未预期的采集异常，也尽力把已写内容封口并立即交给调用方落盘，绝不丢弃录音。
         if let Some(rest) = segment.take()
             && let Ok(done) = rest.finish()
         {
-            segments.push(done);
+            let _ = on_segment(done);
         }
         return Err(e);
     }

@@ -3,6 +3,7 @@ mod composer;
 mod focus;
 pub mod profiles;
 pub mod drag;
+pub mod strategy;
 mod probe;
 
 use anyhow::{Context, Result};
@@ -17,6 +18,21 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 pub use clipboard::{contains, sequence as clipboard_sequence};
 pub use focus::{Guard, Session, Target};
 pub use probe::probe;
+pub use strategy::{DeliveryRoute, choose_route};
+
+/// 按目标应用与投递模式执行投递：Codex 走专用 UIA 管线，其它应用按策略执行并安全回退复制。
+pub fn deliver_routed(
+    file: &Path,
+    session: Option<Session>,
+    mode: crate::model::CodexMode,
+    strategy: crate::config::DeliveryStrategy,
+    interrupted: &std::sync::Arc<AtomicBool>,
+    expected: u32,
+) -> Result<DeliveryResult> {
+    let codex_target = session.as_ref().is_some_and(|s| s.target().is_codex);
+    let route = choose_route(codex_target, mode, strategy);
+    strategy::execute(route, file, session, interrupted, expected)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeliveryStatus {

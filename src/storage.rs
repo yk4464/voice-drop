@@ -945,6 +945,7 @@ impl Library {
             let output = clip.file();
             match remove_checked(&output, |info| regular(info)) {
                 Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => {
                     ok = false;
                     failed.push(format!("{}  {e}", output.display()));

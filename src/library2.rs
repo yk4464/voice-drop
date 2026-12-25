@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Result, bail, ensure};
+use anyhow::{Result, ensure};
 use chrono::{DateTime, Local, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -374,7 +374,11 @@ pub fn summarize_changes(old: &Settings, new: &Settings) -> Vec<String> {
         list.push(format!("默认音频格式：{} → {}", old.format.name(), new.format.name()));
     }
     if old.codex_mode() != new.codex_mode() {
-        list.push(format!("默认投递模式已调整（{:?} → {:?}）", old.codex_mode(), new.codex_mode()));
+        list.push(format!(
+            "默认投递模式已调整（{} → {}）",
+            old.codex_mode().label(),
+            new.codex_mode().label()
+        ));
     }
     if old.audio != new.audio {
         list.push("音频采集、多音源比例与实时音质开关已更新".to_string());
@@ -421,9 +425,4 @@ pub fn apply_config_bundle(current: &Settings, incoming: Settings) -> Result<Set
         merged.export_presets = crate::config::builtin_presets();
     }
     Ok(merged)
-}
-
-#[allow(dead_code)]
-fn unused_bail_marker() -> Result<()> {
-    bail!("unused")
 }

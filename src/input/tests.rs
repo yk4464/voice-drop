@@ -400,6 +400,7 @@ fn expired_modifier_does_not_interrupt_toggle_recording() {
     assert_eq!(step(&mut s, 0x5d, false), RELEASE);
     let mut handler = Handler {
         state: s,
+        multi: super::multi::MultiState::new(),
         callback: Box::new(|signal| panic!("意外的快捷键信号 {signal:?}")),
         applies: Box::new(|_| true),
         recovery: None,
@@ -434,6 +435,7 @@ fn timeout_keeps_active_shortcut_and_binding_protections() {
 fn recovery_timer_only_runs_while_keys_are_down() {
     let mut handler = Handler {
         state: state(5, 0),
+        multi: super::multi::MultiState::new(),
         callback: Box::new(|_| ()),
         applies: Box::new(|_| true),
         recovery: None,

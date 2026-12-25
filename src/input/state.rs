@@ -1,7 +1,7 @@
 use super::{Shortcut, Signal, shortcut::modifier};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Event {
     pub key: u32,
     pub down: bool,
@@ -46,7 +46,7 @@ impl Event {
 }
 
 // 左右各用四位。组合匹配时合并，松开时区分最初按下的那一侧。
-fn side_of(key: u32) -> u32 {
+pub(super) fn side_of(key: u32) -> u32 {
     modifier(key)
         << if matches!(key, 0xa1 | 0xa3 | 0xa5 | 0x5c) {
             4
@@ -97,6 +97,10 @@ impl State {
             enabled: true,
             ..Self::default()
         }
+    }
+
+    pub fn binding_active(&self) -> bool {
+        self.binding.is_some()
     }
 
     pub fn needs_mouse(&self) -> bool {
